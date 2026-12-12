@@ -1,5 +1,7 @@
 # Credits
 
+The animated editions in `sculpt/animated`, `materials/animated`, `volumes/animated` and `interfaces/animated` share the study IDs and attribution records of the corresponding `lib` files. The WebP previews are renders of the procedural shaders. Earlier reference images and benchmark results describe the revisions in which they were recorded.
+
 The entries identify what each external contributor supplied: shader code, a published method, computed data, a photograph, a specimen or a drawing. A named natural subject identifies what was depicted. The linked commit records the repository contribution. [Project history](https://github.com/gokayfem/glsl-studies/commits/main/) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 The [MIT License](LICENSE) covers the project’s shader source, documentation, and project-rendered images, including gallery previews and review sheets. When redistributing a shader, include the project license and any [third-party notices](THIRD_PARTY_NOTICES.md) that apply to its code. Linked photographs, papers, and other external works retain their own terms.

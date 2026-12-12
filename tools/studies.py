@@ -36,48 +36,58 @@ def defaults(key):
 
 
 def catalog():
-    """Cross-check the three published indexes against the numbered sources."""
+    """Cross-check collection pages, numbered sources, offline posters and credits."""
     readme, credits = read("README.md"), read("credit.md")
+    rows = re.findall(r"^\| \[[^]]+\]\((\w+)/README.md\) \| (\d+) \|", readme, re.M)
     files = {p.relative_to(ROOT).as_posix() for p in ROOT.glob("*/lib/*.glsl")
              if not p.name.startswith("00_")}
-    titles = {path: title for title, path in
-              re.findall(r"\[([^\[\]\n]+)\]\((\w+/lib/[^()]+\.glsl)\)", readme)}
-    pairs = re.findall(r"\[!\[[^\]]*\]\(([^)]+)\)\]\(([^)]+\.glsl)\)", readme)
-    errors = []
-    for label, paths in (("gallery", [src for _, src in pairs]), ("titles", titles)):
-        for path in sorted(files.symmetric_difference(paths)):
-            errors.append(f"{label} disagrees with library: {path}")
-    if len(dict(pairs)) != len(pairs) or len(pairs) != len(files):
-        errors.append("Expected exactly one linked preview per study")
-    counts = Counter()
-    studies = {}
-    for preview, path in pairs:
-        if path not in files:
-            continue
-        group, _, filename = path.split("/")
-        stem = Path(filename).stem
-        if not re.fullmatch(r"\d{2}_[a-z0-9_]+", stem):
-            errors.append(f"Invalid study filename: {path}")
-            continue
-        key = f"{group}/{stem[:2]}"
-        if key in studies:
-            errors.append(f"Duplicate study ID: {key}")
-        counts[group] += 1
-        if preview != f"previews/{group}/{stem}.jpg" or not (ROOT / preview).is_file():
-            errors.append(f"Wrong or missing preview for {path}: {preview}")
-        if path not in credits:
-            errors.append(f"Missing credit: {path}")
-        studies[key] = dict(path=path, preview=preview, title=titles.get(path))
-    # The summary table and the first occurrence of each collection share order.
-    rows = re.findall(r"^\| \[([^]]+)\]\(#[^)]+\) \| (\d+) \|", readme, re.M)
-    if len(rows) != len(counts) or f"\n{len(files)} procedural graphics studies " not in readme:
-        errors.append(f"Expected {len(files)} studies across {len(counts)} collections")
-    for (label, total), (group, count) in zip(rows, counts.items()):
-        if int(total) != count:
-            errors.append(f"{label} lists {total}, found {count} in {group}")
+    prefix = "https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/"
+    errors, studies = [], {}
+    for group, total in rows:
+        pages = [ROOT / group / "README.md", *sorted((ROOT / group).glob("gallery-*.md"))]
+        count = 0
+        for page in pages:
+            text = read(page)
+            pairs = re.findall(r"\[!\[[^\]]*\]\(([^)]+)\)\]\(([^)]+\.glsl)\)", text)
+            titles = re.findall(r"\[([^\[\]\n]+)\]\(((?:lib|animated)/\d\d_[a-z0-9_]+\.glsl)\)", text)
+            if not pairs or len(pairs) > 9:
+                errors.append(f"Expected one to nine previews in {page}")
+            if page.name != "README.md" and f"]({page.name})" not in read(pages[0]):
+                errors.append(f"Unlinked gallery: {page}")
+            for animation, dest in pairs:
+                stem = Path(dest).stem
+                key = f"{group}/{stem[:2]}"
+                path = f"{group}/lib/{stem}.glsl"
+                preview = f"previews/{group}/{stem}.jpg"
+                if key in studies or path not in files or not re.fullmatch(r"\d{2}_[a-z0-9_]+", stem):
+                    errors.append(f"Invalid or duplicate study: {key}")
+                    continue
+                live = path if read(path).startswith("#version") else path.replace("/lib/", "/animated/")
+                if live != f"{group}/{dest}" or not (ROOT / live).is_file():
+                    errors.append(f"Wrong runnable source for {key}: {dest}")
+                if animation != prefix + key.replace("/", "-") + ".webp":
+                    errors.append(f"Wrong animation for {key}: {animation}")
+                if not (ROOT / preview).is_file() or path not in credits:
+                    errors.append(f"Missing offline preview or credit for {path}")
+                title = next((label for label, link in titles if link == dest), None)
+                if not title:
+                    errors.append(f"Missing title for {key}")
+                studies[key] = dict(path=path, live=live, preview=preview, title=title, animation=animation)
+                count += 1
+        if count != int(total):
+            errors.append(f"{group} lists {total}, found {count}")
+    for missing in sorted(files - {item["path"] for item in studies.values()}):
+        errors.append(f"Missing study: {missing}")
+    if f"\n{len(files)} procedural graphics studies " not in readme:
+        errors.append("Incorrect study count in README")
     if errors:
         raise SystemExit("\n".join(errors))
     return studies
+
+
+def animated(studies, key):
+    item = studies[key]
+    return read(item["live"]), "Standalone" if item["path"] == item["live"] else "Hosted"
 
 
 def join(*paths):
@@ -144,6 +154,9 @@ def compile_all(studies, bundles):
 
         for key, (source, kind) in bundles.items():
             add(key, source + STUB if kind == "Module" else source)
+            if kind == "Hosted":
+                library, kind = assemble(studies, key)
+                add(key + "-library", library + STUB if kind == "Module" else library)
             if kind == "Camera":
                 add(key, HEADER + join("interfaces/lib/00_common.glsl", studies[key]["path"],
                                        "interfaces/examples/transport.glsl",
@@ -171,6 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["check", "gallery", "source"])
     parser.add_argument("key", nargs="?", help="study ID, e.g. volumes/23")
+    parser.add_argument("--library", action="store_true", help="export the reusable library assembly")
     parser.add_argument("--webgl", action="store_true", help="also run numerical WebGL2 checks")
     parser.add_argument("--render-all", action="store_true", help="also draw every runnable study")
     args = parser.parse_args()
@@ -180,11 +194,11 @@ def main():
     if args.command == "source":
         if args.key not in studies:
             parser.error("Choose a valid ID, e.g. volumes/23")
-        print(assemble(studies, args.key)[0], end="")
+        print((assemble if args.library else animated)(studies, args.key)[0], end="")
         return
-    if args.key or (args.command != "check" and (args.webgl or args.render_all)):
+    if args.library or args.key or (args.command != "check" and (args.webgl or args.render_all)):
         parser.error("Use 'source collection/NN', 'gallery' or 'check [--webgl | --render-all]'")
-    bundles = {key: assemble(studies, key) for key in studies}
+    bundles = {key: animated(studies, key) for key in studies}
     print(f"{len(studies)} studies:", dict(Counter(kind for _, kind in bundles.values())))
     if args.command == "gallery":
         for key, (source, kind) in bundles.items():

@@ -23,8 +23,8 @@
       <input id="query" type="search" placeholder="Search studies or IDs…" aria-label="Search studies">
       <select id="collection" aria-label="Collection"><option value="">All collections</option></select>
       <select id="kind" aria-label="Type">
-        <option value="">All types</option><option value="live">Live shaders</option>
-        <option value="module">Function modules</option>
+        <option value="">All types</option><option value="live">Standalone shaders</option>
+        <option value="hosted">Shaders with modules</option>
       </select>
       <span id="count" role="status"></span>
     </div>
@@ -53,7 +53,9 @@
           <button id="save">Save PNG</button>
         </div>
         <div class="links">
-          <a id="original" target="_blank" rel="noopener">Original GLSL ↗</a>
+          <a id="original" target="_blank" rel="noopener">Shader source ↗</a>
+          <a id="library" target="_blank" rel="noopener">Library source ↗</a>
+          <a id="animation" target="_blank" rel="noopener">Animated WebP ↗</a>
           <a id="download">Download source ↓</a>
         </div>
       </aside>

@@ -1,5 +1,21 @@
 # Fibre Rendering & Relighting Studies
 
+[All collections](../README.md#collections) · [Library](lib/) · [Technical guide](README.md#technical-guide)
+
+Studies **01–09** · [10–11](gallery-02.md)
+
+| [Milkweed seed tuft](lib/01_milkweed_seed.glsl) | [Dew on spider web](lib/02_spider_web_dew.glsl) | [Translucent silk membrane](lib/03_silk_membrane.glsl) |
+| :---: | :---: | :---: |
+| [![Milkweed seed tuft animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-01.webp)](lib/01_milkweed_seed.glsl) | [![Dew on spider web animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-02.webp)](lib/02_spider_web_dew.glsl) | [![Translucent silk membrane animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-03.webp)](lib/03_silk_membrane.glsl) |
+| [Torn paper edge](lib/04_torn_paper_edge.glsl) | [Bent glass-fibre bundle](lib/05_glass_fibre_bundle.glsl) | [Copper wire wool](lib/06_copper_wire_wool.glsl) |
+| [![Torn paper edge animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-04.webp)](lib/04_torn_paper_edge.glsl) | [![Bent glass-fibre bundle animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-05.webp)](lib/05_glass_fibre_bundle.glsl) | [![Copper wire wool animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-06.webp)](lib/06_copper_wire_wool.glsl) |
+| [Splayed carbon-fibre tow](lib/07_carbon_fibre_tow.glsl) | [Dry grass awns](lib/08_dry_grass_awns.glsl) | [Frayed hemp rope end](lib/09_hemp_rope_end.glsl) |
+| [![Splayed carbon-fibre tow animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-07.webp)](lib/07_carbon_fibre_tow.glsl) | [![Dry grass awns animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-08.webp)](lib/08_dry_grass_awns.glsl) | [![Frayed hemp rope end animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/fibres-09.webp)](lib/09_hemp_rope_end.glsl) |
+
+Studies **01–09** · [10–11](gallery-02.md)
+
+## Technical guide
+
 Eleven standalone GLSL ES 3.00 fragment shaders. Each one models a different fibre architecture and responds clearly when you relight it. Everything is procedural: no textures, baked atlases, external geometry or trained weights.
 
 Ambition reference: Yuri Artiukh, [Cocoon](https://akella.github.io/codevember-2026/20/) ([notes](https://akella.github.io/codevember-2026/20/notes.html)). Cocoon's silk is convincing for three reasons. First, individual fibres of several kinds lie over a supporting shell. Second, every fibre is drawn at least one pixel wide, and a thinner one fades in proportion instead of vanishing. Third, light from outside and light from inside are kept separate until the final mix. Cocoon learns its transport with neural PRT. These studies keep the same structural ideas but replace the learned transport with analytic fibre lobes, Beer–Lambert transmission and SDF shadows.

@@ -10,9 +10,10 @@ This repository (`glsl-studies`) contains **standalone and modular procedural gr
   - Matching 4:3 hero preview JPGs live at `previews/<collection>/NN_descriptive_name.jpg` with the **exact same filename stem**.
   - Includes `mechanical`, `construction`, `textiles`, `wear`, `liquids`, `ice`, `plants`, `animal`, `minerals`, `print`, `optics`, `deformation`, `skin`, `ceramics`, `food`, `granular`, `thermal`, `metals`, `foams`, `electronics`, `fungi_marine`, `urban`, `vfx_palette`, `vfx_stylized`, `vfx_realistic`, and `vfx_animated` (plus `fur`, `fibres`, `leaves`, `terrain`).
 - **Function-module collections**: `sculpt/`, `materials/`, `volumes/`, `interfaces/`
+  - Keep the complete playable edition in `<collection>/animated/` with the same filename as its module.
   - Composed from `00_common.glsl` (and `00_fibre.glsl` where applicable) plus numbered modules. **Never break** public `*Spec` structs, default constructors, or function signatures in these collections.
 - **Documentation & Governance**:
-  - `README.md` — Master collection table, total study count, usage instructions, and 3-column preview galleries.
+  - `README.md` — Master collection table, total study count, usage instructions, and links to three-column galleries in each collection README and its numbered gallery pages.
   - `credit.md` — Per-shader provenance, physical/mathematical methods, look references, local helpers, and first-commit links.
   - `THIRD_PARTY_NOTICES.md` — Upstream license notices for adapted snippets (Hoskins hash, Narkowicz/Hill ACES, Quilez SDF/smin/Voronoi/normals, Appleby MurmurHash3, Jimenez IGN) and non-bundled visual reference disclosures.
   - `prompt.md` — Measured GPU optimization patterns and GLSL ES 3.00 / WebGL2 / SwiftShader pitfalls. **Read `prompt.md` before writing or optimizing any shader.**
@@ -72,8 +73,8 @@ For automated coverage, see [the repository checker](tools/README.md). Use the f
    - **Never commit** scratch QA scripts, 6-panel contact sheets, temporary GIFs, or external look-development moodboard images (e.g., Seedream reference PNGs) into the repository.
 3. **Update `README.md`**:
    - Increment the total study count on line 3.
-   - Add the collection row to the top summary table and add its folder name to the standalone collections list under `## Running a study`.
-   - Add a 3-column preview gallery section matching the existing link format.
+   - Update the collection row in the top summary table.
+   - Add a three-column gallery entry to the collection README or a linked gallery page. Keep each page to nine studies or fewer. Link the animated release asset and complete fragment. Keep a matching JPEG for offline use.
 4. **Update `credit.md` and `THIRD_PARTY_NOTICES.md`**:
    - Audit every new shader's source code for adapted snippets (Hoskins hash, Narkowicz/Hill ACES, Quilez SDF primitives / `smin` / Voronoi / `normalsSDF`, Jimenez IGN, Appleby MurmurHash3) and list them accurately per file in `credit.md`.
    - Disclose any non-bundled external look-development tools or references in both `credit.md` and `THIRD_PARTY_NOTICES.md`.
