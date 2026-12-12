@@ -1,12 +1,14 @@
 #version 300 es
 // Hash adapted from David Hoskins, Hash without Sine. See THIRD_PARTY_NOTICES.md.
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-plants-lib-01-bark-lenticels
-// Cherry periderm | raised cork margins rupture the satin bark of a young limb.
-// uResolution: viewport in pixels. No optional uniforms.
+// Cherry periderm | tangential expansion and broken cork
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
 precision highp float;
+precision highp int;
 uniform vec2 uResolution;
+uniform float uTime, uOpen;
+uniform int uCamMode, uLightMode;
 out vec4 fragColor;
-
 const float PI=3.14159265;
 const float TAU=6.28318531;
 float hash(vec2 p){
@@ -26,84 +28,134 @@ float fbm(vec2 p){
          +.13*noise2(p*4.57-9.)+.05*noise2(turn*p*9.12);
 }
 float gauss(float x){return exp(-x*x);}
-float pixel(){return 2./min(uResolution.x,uResolution.y);}
-vec2 viewport(){return (2.*gl_FragCoord.xy-uResolution)*(.5*pixel());}
-float cover(float d){return 1.-smoothstep(-pixel()*.65,pixel()*.65,d);}
-// All primitives are intersected along the camera's z axis. Shading uses the
-// foremost intersection, including across separate whorls and branch junctions.
-struct Hit { float z; vec3 normal; vec2 uv; float id; float seed; };
-struct Vertex { vec3 pos; vec2 uv; };
-vec3 backdrop(vec2 p,vec3 dark,vec3 light,float seed){
-    // Defocused canopy gaps and out-of-focus branches at two depth planes.
-    vec2 q=mat2(.8,.6,-.6,.8)*p+seed;
-    float shade=.48*noise2(q*1.25)+.34*noise2(p*2.7-seed)+.18*noise2(q*5.3+6.);
-    vec3 c=mix(dark,light,smoothstep(.25,.77,shade));
-    for(int i=0;i<8;i++){
-        float k=float(i),r=hash(vec2(k,seed));
-        float x=-1.9+.48*k+.37*r+(.18-r*.59)*p.y+.026*sin(4.*p.y+k);
-        c=mix(c,dark,.22*gauss((p.x-x)/(.027+.073*r)));
+vec3 grove(vec2 p){
+    vec2 q=p+vec2(.31,.08);
+    float canopy=fbm(q*1.45)+.14*q.y;
+    float trunk=gauss((q.x-.78+.32*q.y)/.23)+gauss((q.x+1.02-.15*q.y)/.12);
+    float f=smoothstep(.1,.92,canopy-.28*trunk);
+    vec3 c=mix(vec3(.006,.019,.018),vec3(.16,.22,.068),f*f);
+    for(int i=0;i<3;i++){
+        vec2 g=q*(1.75+float(i)*1.27)+float(i)*32.4;
+        vec2 cell=floor(g);
+        for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++){
+            vec2 id=cell+vec2(x,y);
+            vec2 r=g-id-vec2(hash(id+7.),hash(id+27.));
+            float rad=.12+.32*hash(id+18.);
+            float lens=1.-smoothstep(rad*.65,rad+.13,length(r));
+            c+=lens*mix(vec3(.28,.38,.095),vec3(1.,.96,.67),hash(id+90.))
+                *smoothstep(.59,1.,hash(id+1.5))*f*(.12+.57*f);
+        }
     }
-    vec2 grid=q*3.1,cell=floor(grid);
-    vec2 d=fract(grid)-.24-.50*vec2(hash(cell),hash(cell+13.));
-    float bokeh=1.-smoothstep(.085,.215,length(d));
-    c+=vec3(.078,.075,.049)*bokeh*smoothstep(.52,.90,hash(cell+9.))*(.35+.65*shade);
     return c;
 }
-vec3 lit(vec3 albedo,vec3 n,float gloss,float power){
-    vec3 key=normalize(vec3(-.57,.68,.62));
-    float diffuse=max(dot(n,key),0.);
-    float sky=.45+.16*n.y;
-    float spec=pow(max(dot(n,normalize(key+vec3(0,0,1))),0.),power);
-    return albedo*(sky+vec3(.66,.59,.49)*diffuse+.10*max(-n.x,0.))
-          +vec3(1.,.91,.73)*gloss*spec;
-}
-
-vec4 periderm(vec2 uv){
-    float stripes=fbm(uv*vec2(8.,45.));
-    float fibers=fbm(uv*vec2(35.,112.));
-    float axial=fbm(uv*vec2(14.,2.7));
-    vec3 skin=mix(vec3(.27,.135,.10),vec3(.56,.337,.245),.60*stripes+.40*axial);
-    skin+=vec3(.11,.086,.068)*smoothstep(.47,.71,fibers);
-    float height=.0017*stripes+.0007*fibers;
-    vec2 field=uv*vec2(2.6,5.7);
-    vec2 cell=floor(field);
+// Track the widest rupture where expanding pores coalesce.
+vec4 bark(vec2 p,out float rough){
+    float weather=fbm(p*vec2(5.,3.));
+    vec2 uv=p;
+    uv.y+=.045*(weather-.5)+.005*(noise2(p*vec2(26,12))-.5);
+    float line=noise2(uv*vec2(6.,115.));
+    float grain=noise2(uv*vec2(32.,382.));
+    float fleck=noise2(p*314.);
+    float fold=fbm(uv*vec2(3.,27.));
+    float stain=fbm(uv*vec2(14.,5.));
+    float flake=smoothstep(.58,.69,.62*fold+.38*stain+.05*(grain-.5));
+    vec3 c=mix(vec3(.048,.013,.009),vec3(.225,.067,.033),smoothstep(.23,.8,.5*fold+.5*weather));
+    c=mix(c,vec3(.24,.16,.12),flake*.47);
+    c*=.48+.37*line+.34*grain+.33*fleck+.45*(stain-.5);
+    float h=.008*fold+.001*line+.00045*grain+.00036*fleck+.002*flake;
+    // A thin surface layer loosens along the grain. Its edge rises
+    // on one side only and breaks off at a sharp change of colour.
+    float tear=.62*noise2(uv*vec2(3.,16.))+.23*fold+.10*line+.026*fleck-.74;
+    float lifted=smoothstep(-.022,.022,tear);
+    float curl=gauss((tear+.026)/.052)*(1.-lifted);
+    h+=.0032*curl-.0017*lifted;
+    c=mix(c,c*vec3(.57,.45,.42),lifted);
+    c=mix(c,vec3(.32,.18,.09),.33*curl);
+    float best=-1.,shoulder=0.,seam=0.;
+    vec2 g=uv*vec2(2.35,5.3),cell=floor(g);
+    float bend=noise2(p*vec2(11,6))-.5;
+    float chip=noise2(p*vec2(95,48))-.5;
+    float split=noise2(p*vec2(192,38));
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
         vec2 id=cell+vec2(x,y);
         float seed=hash(id+9.3);
-        vec2 q=field-id-.20-.60*vec2(hash(id+3.),hash(id+8.));
-        float width=.11+.62*pow(seed,1.7);
-        q.y+=.047*sin(6.*q.x+seed*15.)+.039*q.x+.025*(noise2(uv*97.)-.5);
-        float s=q.x/width;
-        float taper=pow(max(0.,1.-s*s),.72);
-        float aperture=(.029+.086*seed)*taper;
-        float exposed=(abs(q.y)-aperture)/5.7;
-        float ends=max(abs(s)-1.,0.)*.10;
-        float boundary=max(exposed,ends-.028);
-        float mouth=cover(max(exposed,abs(q.x)-width));
-        float lip=gauss((abs(q.y)-aperture-.033)/.035)*smoothstep(.0,.30,taper);
-        float lower=1.-smoothstep(-.013,.011,q.y);
-        float debris=fbm(vec2(q.x*96.,q.y*38.)+seed);
-        vec3 cork=mix(vec3(.31,.211,.156),vec3(.76,.57,.40),smoothstep(.25,.75,debris));
-        skin=mix(skin,cork,mouth);
-        skin=mix(skin,vec3(.77,.57,.40),lip*(.39+.31*lower));
-        height+=.0025*lip-.0019*mouth+.001*(debris-.5)*mouth;
-        skin*=1.-.11*gauss((boundary-.013)/.006)*taper;
+        vec2 q=(g-id-.12-.76*vec2(hash(id+3.),hash(id+8.)))/vec2(2.35,5.3);
+        float w=.016+.255*seed*seed;
+        float t=q.x/w;
+        float a=.004+.021*seed*(.55+.72*hash(id+21.));
+        float dy=q.y+q.x*(hash(id+17.)-.5)*.15+.012*bend+.004*chip+.002*(fleck-.5);
+        float d=a*(1.-abs(t)*t*t*(.78+.42*hash(id+43.)))-abs(dy)+a*(.35*chip+.19*(split-.5)+.46*bend);
+        best=max(best,d);
+        shoulder=max(shoulder,gauss(d/(.007+.63*a)));
+        seam=max(seam,gauss((dy+.004*chip)/(.0014+.002*split))*smoothstep(.0,.007,d));
     }
-    return vec4(skin,height);
+    float rim=gauss((best+.002)/(.004+.002*line));
+
+    float core=smoothstep(-.002,.003,best);
+    float pit=smoothstep(.55,.8,split+.42*(fleck-.5));
+    seam*=smoothstep(.41,.8,noise2(p*vec2(22.,47.)));
+    float plug=smoothstep(-.002,.007,best)*(.36+.64*noise2(p*vec2(53,66)));
+    float grit=noise2(p*vec2(618,531)+chip);
+    h+=.00088*(grit-.5)*core;
+    h+=.007*shoulder+.005*rim+.008*plug-.004*core+.0017*core*(fleck-pit)-.0025*core*seam;
+    c=mix(c,vec3(.46,.213,.076),rim*(.42+.39*line));
+    c=mix(c,vec3(.46,.265,.138)*(.26+.66*fleck+.5*grit)*(.41+plug)*(1.-.69*pit)*(1.-.8*seam),core);
+    c*=1.-.53*gauss((best-.003)/.0026);
+    rough=clamp(.14+.11*stain+.16*flake+.56*shoulder,0.,1.);
+    return vec4(c,h);
+}
+vec3 film(vec3 c){
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
 }
 void main(){
-    vec2 p=mat2(.946,-.324,.324,.946)*viewport();
-    float radius=.74-.050*p.y;
-    float axis=.082*sin(1.5*p.y)-.10;
-    float sx=clamp((p.x-axis)/radius,-.99999,.99999);
-    float z=sqrt(1.-sx*sx),angle=asin(sx);
-    vec2 uv=vec2(angle*.84,p.y+.035*sin(3.*angle));
-    vec4 bark=periderm(uv);
-    vec2 slope=vec2(dFdx(bark.a),dFdy(bark.a))/pixel();
-    vec3 normal=normalize(vec3(sx-slope.x,z*.21-slope.y,z));
-    vec3 skin=lit(bark.rgb,normal,.11,23.);
-    skin+=.072*gauss((sx+.40)/.20)*fbm(uv*vec2(8.,74.));
-    vec3 sky=backdrop(p,vec3(.135,.19,.19),vec3(.63,.68,.59),13.);
-    float coverage=cover(abs(p.x-axis)-radius);
-    fragColor=vec4(mix(sky,skin,coverage),1.);
+    float phase=TAU*fract(uTime/3.);
+    float zoom=uCamMode==1?.4:1.;
+    float px=2.*zoom/uResolution.y;
+    vec2 screen=(gl_FragCoord.xy-.5*uResolution)*px;
+    vec2 p=mat2(.9285,-.3714,.3714,.9285)*screen;
+    float axis=-.056+.061*sin(1.83*p.y);
+    float radius=.81-.057*p.y+.009*noise2(vec2(12.*p.y,5.));
+    if(abs(p.x-axis)>radius+px){
+        vec3 bg=film(grove(screen));
+        if(uLightMode==1)bg=vec3(dot(bg,vec3(.2126,.7152,.0722)));
+        fragColor=vec4(bg,1.);
+        return;
+    }
+    float x=clamp((p.x-axis)/radius,-.99999,.99999);
+    float z=sqrt(1.-x*x);
+    vec2 uv=vec2(.81*asin(x),p.y+.16*z);
+    float rough;
+    vec4 b=bark(uv,rough);
+    vec3 base=normalize(vec3(x,.16*z+.057-.112*x*cos(1.83*p.y),z));
+    vec3 tangent=normalize(vec3(z,0.,-x));
+    vec3 up=cross(base,tangent);
+    float tmp;
+    vec2 e=vec2(max(.00083,px*.64),0.);
+    vec2 slope=vec2(bark(uv+e.xy,tmp).a-bark(uv-e.xy,tmp).a,
+                    bark(uv+e.yx,tmp).a-bark(uv-e.yx,tmp).a)/(2.*e.x);
+    slope*=.72/(1.+.55*length(slope));
+    vec3 n=normalize(base-slope.x*tangent-slope.y*up);
+    float az=.98*cos(phase)-.08;
+    vec3 L=normalize(vec3(sin(az),.68+.31*sin(phase),cos(az)));
+    if(uLightMode==2)L=normalize(vec3(-1.,.42+.33*sin(phase),.11+.13*cos(phase)));
+    if(uLightMode==3)L=normalize(vec3(.91,.28+.42*sin(phase),-.56+.18*cos(phase)));
+    float cosL=dot(base,L);
+    vec2 along=vec2(dot(tangent,L),dot(up,L));
+    float vis=1.;
+    for(int i=1;i<=4;i++){
+        float dist=.0016*float(i*i);
+        float block=bark(uv+dist*along,tmp).a-b.a-.0005;
+        vis=min(vis,smoothstep(-.32,.43,cosL-block/dist));
+    }
+    float direct=max(0.,dot(n,L))*(.18+.82*vis)*smoothstep(-.18,.12,cosL);
+    float dap=.38+.65*smoothstep(.27,.61,fbm(uv*1.91+3.));
+    vec3 H=normalize(L+vec3(0,0,1));
+    float sheen=exp(-((n.x-H.x)*(n.x-H.x)+.32*(n.y-H.y)*(n.y-H.y))/(rough*rough));
+    vec3 c=b.rgb*(vec3(.19,.255,.34)+vec3(1.42,1.13,.82)*direct*dap)
+        +vec3(1.,.89,.72)*sheen*.19*(1.-rough)*direct*dap
+        +vec3(.022,.034,.044)*gauss((n.x-.92)/.23)*(1.-rough);
+    float mask=1.-smoothstep(-px,px,abs(p.x-axis)-radius);
+    c=film(mix(grove(screen),c,mask));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

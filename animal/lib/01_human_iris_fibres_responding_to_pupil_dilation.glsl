@@ -24,11 +24,7 @@ float fbm(vec2 p){
     return .56*noise2(p)+.28*noise2(p*2.07+11.)+.16*noise2(p*4.13-5.);
 }
 mat2 turn(float a){ float c=cos(a),s=sin(a); return mat2(c,s,-s,c); }
-vec3 bump(float height){
-    return normalize(vec3(-dFdx(height)/pixel(),-dFdy(height)/pixel(),1.));
-}
-
-const float limbus=.80;
+const float limbus=.91;
 float periodicNoise(float angle,float cells,float radius){
     float u=angle*cells/6.2831853;
     vec2 id=vec2(mod(floor(u),cells),floor(radius));
@@ -37,54 +33,146 @@ float periodicNoise(float angle,float cells,float radius){
     return mix(mix(hash(id),hash(nextID),f.x),
                mix(hash(id+vec2(0,1)),hash(nextID+vec2(0,1)),f.x),f.y);
 }
+precision highp int;
+uniform float uTime;
+uniform int uCamMode,uLightMode;
+const float tau=6.283185307;
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float pn(float a,float n,float y){return periodicNoise(a,n,y)-.5;}
+float pore(vec2 p,float count,float seed){
+    float x=p.x*count/tau, d=3.;
+    for(int i=-1;i<=1;i++){
+        float k=floor(x)+float(i);
+        vec2 id=vec2(mod(k,count),seed);
+        float u=(x-k-.15-.7*hash(id))/(.13+.46*hash(id+11.));
+        float v=(p.y-.21*pn(k*tau/count,17.,seed)-.16*(hash(id+2.)-.5))/(.038+.16*hash(id+5.));
+        d=min(d,length(vec2(u,v))+.66*smoothstep(.5,.9,hash(id+4.)));
+    }
+    return d;
+}
+
+// A displaced network with two independent families of bridging fascicles.
+vec4 layer(float a,float t,vec2 uv){
+    float broad=pn(a,22.,t*3.);
+    float grain=fbm(uv*85.)-.5;
+    float b=a+.057*broad+.021*pn(a,49.,6.*t)+.008*pn(a,93.,t*14.)+.004*grain;
+    float y=t+.051*pn(b,66.,t*9.)+.017*pn(b,133.,t*22.)+.016*grain;
+    float collar=.284+.19*pn(a,16.,.5)+.108*pn(b,43.,2.)+.04*pn(b,97.,4.);
+    float h=y-collar;
+    float d=pore(vec2(b+.009*pn(a,181.,t*8.),y-.37),37.,19.)
+         +.43*pn(b,201.,t*19.)+.52*grain+.32*pn(b,111.,t*7.);
+    float hole=1.-smoothstep(.26,1.16,d);
+    float lip=bell((d-.93)*4.);
+    float lace=bell(h*40.)+.45*bell((h+.048+.08*broad)*61.);
+    float strand=pn(b,182.,t*5.2)+.51*pn(b+.011*broad,334.,8.*y);
+    float silk=pn(b+.005*strand,558.,t*11.);
+    float root=pn(a-.02*pn(a,29.,t*4.),112.,t*4.);
+    float mesh=smoothstep(-.17,.37,strand+.42*silk+.17*broad);
+    float fold=0.;
+    for(int i=0;i<4;i++){
+        float j=float(i);
+        float gap=t-.64-.078*j-.092*pn(a,8.,j+9.)-.025*pn(a,32.,j)-.009*root-.007*grain;
+        fold+=bell(gap*87.)*smoothstep(-.09,.31,pn(a,9.,j*5.)+grain*.38);
+    }
+    float arc=pn(b+.032*pn(a,39.,y*6.),83.,5.*y)+.26*pn(b,214.,y*9.);
+    float cable=bell((arc-.05)*8.)*smoothstep(-.4,.28,root+strand*.4);
+    float bridge=bell((pn(b-.04*broad,135.,t*8.)+.28*grain)*10.)*smoothstep(-.26,.36,strand);
+    // Slender superficial fibres arch over deeper discontinuities.
+    float web=0.;
+    for(int i=0;i<2;i++){
+        float j=float(i);
+        float path=a+.046*broad+.038*pn(a,37.,4.*t+j*13.)+.014*pn(a,88.,8.*t+j)+.004*grain;
+        float u=path*(197.+52.*j)/tau;
+        float id=mod(floor(u),197.+52.*j);
+        float offset=.21+.58*hash(vec2(id,13.));
+        float width=.074+.083*hash(vec2(id,77.));
+        web+=bell((fract(u)-offset)/width)*smoothstep(-.16,.36,pn(path,75.,y*8.+j*27.));
+    }
+    float ridge=.27*web+lace*(.56+.55*strand)+.43*lip+.6*cable+.47*bridge;
+    float depth=.004*mesh+.002*silk+.006*root+.008*ridge-.014*hole-.005*fold+.014*broad+.0022*grain;
+    float pigment=smoothstep(-.21,.18,-h+.18*strand+.092*root+.16*grain);
+    float tone=.43+.31*root+.28*broad+.16*strand+.134*mesh+.1*silk+.17*grain;
+    return vec4(depth,pigment,tone*(1.-.56*hole-.38*fold),ridge);
+}
+float vessels(float a,float r){
+    float x=a*17./tau;
+    float veins=0.;
+    for(int i=-1;i<=1;i++){
+        float k=floor(x)+float(i);
+        vec2 id=vec2(mod(k,17.),71.);
+        float v=r-1.;
+        float f=.16+.23*hash(id+4.);
+        float z=x-k-hash(id)-.77*(hash(id+2.)-.5)*v;
+        z+=.47*(fbm(vec2(id.x*2.,r*5.))-.5)+.067*pn(a,75.,r*30.);
+        float branch=z+(v-f)*mix(-1.6,1.6,hash(id+3.))+.1*min(0.,v-f)*pn(a,17.,r*12.);
+        veins+=bell(z/.018)*smoothstep(.01,.33,v)+.67*bell(branch/.012)*smoothstep(.04,f,v)*(1.-smoothstep(f,f+.013,v));
+    }
+    return veins;
+}
+vec3 eye(vec2 p,float dilation,float px){
+    float r=length(p);
+    float a=atan(p.y,p.x+1.e-7);
+    float R=mix(.27,.665,dilation);
+    float pupil=R+.006*pn(a,13.,1.)+.003*pn(a,81.,7.);
+    float s=sat((r-pupil)/(1.-pupil));
+    // Inverse radial strain map. Both margins remain material boundaries.
+    float t=s-.36*dilation*s*(1.-s);
+    vec2 uv=vec2(cos(a),sin(a))*(.35+.65*t);
+    vec3 L=normalize(vec3(-.62,.66,.72));
+    if(uLightMode==2)L=normalize(vec3(.98,.2,.14));
+    if(uLightMode==3)L=normalize(vec3(.22,-.83,.4));
+
+    vec2 radial=vec2(cos(a),sin(a));
+    float delta=.003;
+    float da=dot(vec2(-radial.y,radial.x),L.xy)*delta/max(r,.25);
+    float dt=dot(radial,L.xy)*delta*(1.-.36*dilation*(1.-2.*s))/(1.-pupil);
+    vec4 g=layer(a,t,uv);
+    vec4 side=layer(a+da,t+dt,uv+da*vec2(-uv.y,uv.x)+radial*(.65*dt));
+    float slope=(g.x-side.x)/delta;
+    float light=.87+.30*tanh(slope*1.15);
+    // Partial shadow from tissue standing above the crypt floor.
+    light*=1.-.32*smoothstep(.002,.012,side.x-g.x);
+    float fine=fbm(uv*210.)-.5;
+    float value=sat(g.z+.14*fine);
+    vec3 base=mix(vec3(.017,.055,.087),vec3(.58,.696,.628),value);
+    base=mix(base,mix(vec3(.09,.042,.026),vec3(.85,.561,.226),value),g.y);
+    base+=vec3(.233,.224,.167)*g.w;
+    base*=light*(.99+.18*fine);
+    float spots=smoothstep(.72,.875,fbm(uv*32.)+.16*fine)*smoothstep(.28,.5,t);
+    base=mix(base,vec3(.17,.076,.032),.44*spots);
+    base*=1.-.29*dot(L.xy,p);
+    base*=1.-.79*smoothstep(.774,1.,t+.039*pn(a,142.,t*8.));
+    float cuff=pn(a,196.,t*5.);
+    base=mix(vec3(.092,.052,.039)*(1.12+.87*cuff),base,smoothstep(.01,.054,t+.024*cuff));
+    vec3 col=mix(vec3(.019,.026,.031),base,smoothstep(-px,px,r-pupil));
+    float vein=vessels(a,r);
+    vec3 white=vec3(.93,.839,.779)*(.98-.24*dot(p-L.xy*.52,p-L.xy*.52)*.52+.084*fbm(p*15.));
+    white*=1.-.34*exp(-14.*abs(r-1.));
+    white*=1.-vec3(.06,.196,.20)*vein;
+    col=mix(col,white,smoothstep(.967,1.057,r+.014*pn(a,89.,.1)));
+    vec2 q=p-.56*L.xy;
+    vec2 w=turn(-.36)*q; w.y+=.71*sq(w.x);
+    float card=length(max(abs(w)-vec2(.077,.029),0.))-.009;
+    float glint=(1.-smoothstep(-.006,.009,card))*(.95-.74*bell((w.x-.043)*154.));
+    col+=vec3(.14,.179,.207)*exp(-9.*dot(q,q))+.13*exp(-120.*dot(q,q));
+    float sky=bell((length(p+vec2(.10,.18))-.94)*10.)*smoothstep(.28,.86,p.y);
+    col+=vec3(.068,.091,.114)*sky;
+    col=mix(col,vec3(.99,.99,.976),glint);
+    if(uLightMode==3)col+=vec3(.20,.08,.024)*bell((r-pupil)*11.);
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    vec3 excess=max(col-.8,0.);
+    return min(col,.8)+.20*(1.-exp(-5.*excess));
+}
 void main(){
-    vec2 p=screen(),dir=normalize(p+vec2(.00001));
-    float r=length(p),a=atan(dir.y,dir.x),ctrl=sat(uDilation);
-    float pupil=mix(.216,.532,ctrl);
-    float t=sat((r-pupil)/(limbus-pupil));
-    float collar=.31+.15*(periodicNoise(a,21.,.3)-.5)+.052*sin(8.*a);
-    // Long bundles divide around irregular radial crypts. Tissue-space t
-    // carries both crypts and trabeculae when the pupil margin moves.
-    float whorl=.070*sin(5.*a+2.2*t)+.064*(periodicNoise(a,19.,2.8*t)-.5);
-    float streak=a+whorl+.027*sin(15.*a+6.*t)*sin(3.14*t);
-    float bundles=periodicNoise(streak,157.,4.*t);
-    float fibre=periodicNoise(streak+.012*sin(a*19.+7.*t),391.,6.4*t);
-    float crypts=periodicNoise(streak,57.,1.5+5.8*t);
-    float crypt=smoothstep(.51,.78,crypts)*exp(-24.*pow(abs(t-collar-.12),2.));
-    float ridge=1.-smoothstep(.04,.16,abs(t-collar));
-    float cuff=exp(-43.*abs(t-collar-.03));
-    float furrowAngle=t*103.+4.3*periodicNoise(a,9.,.6)+1.9*sin(4.*a);
-    float furrow=pow(.5+.5*cos(furrowAngle),9.)*smoothstep(.64,.88,t)
-               *smoothstep(.15,.64,periodicNoise(a,11.,2.))*mix(.37,1.,ctrl);
-    float laceAngle=streak+.023*sin(17.*a+11.*t)+.014*sin(31.*a-7.*t);
-    float ridges=periodicNoise(laceAngle,243.,10.*t);
-    float lace=smoothstep(.48,.84,ridges)*smoothstep(.08,.67,bundles);
-    float threadAngle=streak+.050*crypt*sin(18.*a+1.3);
-    float threads=cos(223.*threadAngle+3.1*bundles+1.3*sin(9.*t+a));
-    float resolved=1.-smoothstep(.6,2.7,223.*fwidth(threadAngle));
-    lace+=.42*resolved*pow(.5+.5*threads,5.)*(1.-crypt);
-    float relief=.0033*lace+.007*bundles+.0042*fibre+.014*cuff-.010*crypt-.009*furrow;
-    vec3 n=bump(relief);vec3 L=normalize(vec3(-.55,.59,.65));
-    vec3 green=mix(vec3(.18,.265,.235),vec3(.58,.62,.46),.68*bundles+.32*fibre);
-    float honey=(1.-smoothstep(collar-.13,collar+.17,t))*(.48+.40*periodicNoise(a,13.,1.));
-    vec3 stroma=mix(green,mix(vec3(.37,.24,.11),vec3(.76,.51,.235),fibre),honey);
-    stroma*=(.65+.4*max(dot(n,L),0.))*(1.-.53*crypt-.29*furrow);
-    stroma+=vec3(.105,.105,.071)*lace;
-    stroma+=vec3(.13,.107,.062)*(cuff+.18*ridge)*(.33+.60*bundles);
-    stroma*=1.-.66*smoothstep(.86,1.,t);
-    stroma=mix(vec3(.115,.080,.052),stroma,smoothstep(.009,.045,t+.01*(bundles-.5)));
-    // Damp sclera and a soft peripheral shadow from the corneoscleral border.
-    vec3 sclera=mix(vec3(.70,.63,.57),vec3(.91,.87,.78),.6+.22*fbm(p*8.));
-    float vessel=abs(sin(14.*a+1.9*sin(5.*r+7.*a)+1.1*sin(13.*r+3.*a)));
-    sclera=mix(sclera,vec3(.65,.34,.31),.22*exp(-23.*vessel)*smoothstep(.83,1.29,r));
-    sclera*=.90-.15*exp(-18.*abs(r-limbus))+.04*p.y;
-    vec3 col=mix(stroma,sclera,smoothstep(limbus-.009,limbus+.013,r));
-    col=mix(vec3(.014,.019,.018),col,smoothstep(pupil-pixel(),pupil+pixel(),r));
-    // The catchlight stays on the cornea as the pupil moves beneath it.
-    vec2 w=turn(-.32)*(p-vec2(-.252,.278));
-    float box=length(max(abs(w)-vec2(.050,.021),vec2(0.)))-.009;
-    float reflection=(1.-smoothstep(-.002,.009,box))*(.64+.16*w.y/.04);
-    col=mix(col,vec3(.985,.98,.91),sat(reflection));
-    col+=vec3(.115,.132,.125)*exp(-17.*dot(p+vec2(.22,-.27),p+vec2(.22,-.27)));
-    fragColor=vec4(col,1);
+    float phase=tau*fract(uTime/3.);
+    float response=.5-.5*cos(phase-.49*(1.-cos(phase)));
+    // uDilation sets a baseline, with full dilation locking the maximum.
+    float dilation=mix(.63*response,1.,sat(uDilation));
+    float px=pixel()/limbus;
+    vec2 p=screen()/limbus;
+    if(uCamMode==1){px*=.415;p=p*.415+vec2(.46,-.36);}
+    vec2 o=vec2(.23,.17)*px;
+    vec2 e=vec2(-o.y,o.x);
+    fragColor=vec4(.25*(eye(p+o,dilation,px)+eye(p-o,dilation,px)+eye(p+e,dilation,px)+eye(p-e,dilation,px)),1.);
 }

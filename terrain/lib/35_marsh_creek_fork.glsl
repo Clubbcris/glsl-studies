@@ -12,6 +12,7 @@ precision highp int;
 // Breakup noise is windowed strictly inside tile boundaries so adjacent tiles join without step or tangent kink.
 // World coordinates in metres; +Y up. See terrain/README.md.
 uniform vec2 uResolution;
+uniform int uCamMode, uLightMode;
 uniform int uView, uLight, uDebug;
 uniform float uTide, uTime;
 uniform float uSlide;    // lateral camera translation in metres
@@ -29,15 +30,15 @@ const float H_BANK        = 0.86;  // salt-marsh plain elevation (m)
 const float W_TEST        = 0.18;  // reference test-tide water elevation (m)
 const float W_AMP         = 0.42;  // tide swing for uTide in [-1, 1]
 
-const float UNIT = 23.0, FAR = 900.0, SLOPE = 2.8, HAZE = 1150.0, WAVE = 0.78, WDEPTH = 0.48;
+const float UNIT = 23.0, FAR = 900.0, SLOPE = 2.8, HAZE = 296.0, WAVE = 0.78, WDEPTH = 0.48;
 const vec3 WATERC  = vec3(0.036, 0.088, 0.084);
-const vec3 EYE     = vec3(-15.5, 9.2, -26.5);
-const vec3 LOOK    = vec3(0.8, 0.4, 8.0);
-const vec3 CLOSE   = vec3(-6.2, 2.9, -11.5);
-const vec3 CLOOK   = vec3(1.2, 0.25, 3.0);
+const vec3 EYE     = vec3(-3.95, 4.65, -13.6);
+const vec3 LOOK    = vec3(0.85, 0.42, 0.5);
+const vec3 CLOSE   = vec3(-1.3, 1.85, -6.3);
+const vec3 CLOOK   = vec3(-3.27, 0.58, -2.0);
 const vec3 REVERSE = vec3(15.5, 9.4, 26.5);
 const vec3 RLOOK   = vec3(-0.8, 0.4, -7.0);
-const vec3 SUN     = vec3(-0.78, 0.25, 0.57);
+const vec3 SUN     = vec3(-0.235, 0.29, 0.94);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float band(float a, float b, float x) { return smoothstep(a, b, x); }
@@ -124,7 +125,10 @@ float forkDist(vec2 p) {
   if (winIn > 0.0001) {
     vec2 warp = vec2(fb(p * 0.095 + vec2(3.1, 7.4)) - 0.5,
                      fb(p * 0.095 + vec2(11.7, 2.3)) - 0.5) * 1.9;
-    q += winIn * warp;
+    // Differential retreat on the two arms and slumping at the nose
+    vec2 lobe=(p-vec2(-3.,-1.))/vec2(4.,3.);
+    q += winIn*(warp*1.32+vec2(1.35,.82)*exp(-dot(lobe,lobe))
+          +.62*(vec2(fb2(p*.76),fb2(p*.9+7.))-.5));
   }
 
   float dTile = 1e6;
@@ -173,6 +177,15 @@ float forkDist(vec2 p) {
     }
   }
 
+  // Braided backwater beyond the north edge. A shallow secondary gutter
+  // widens where it rejoins the main channel.
+  if(p.y>19.){
+    float cut=31.+5.8*sin(.147*p.x+2.)+2.35*sin(.258*p.x+3.7)+3.7*(fb(p*.15)-.5);
+    float gutter=abs(p.y-cut)*1.45+.25+.91*fb2(p*.23)+max(0.,-4.-p.x)*.16;
+    d=min(d,gutter+12.*(1.-smoother(19.,23.,p.y)));
+    float creek=25.+9.*sin(.128*p.y+3.)+3.*(fb2(p*.21)-.5);
+    d=min(d,abs(p.x-creek)*.87+9.*(1.-smoother(22.,34.,p.y)));
+  }
   return d;
 }
 
@@ -216,7 +229,21 @@ float height(vec2 p) {
     delta += (fb2(p * 0.65) - 0.5) * 0.06 * thalwegSafe;
   }
 
-  return base + bWin * delta;
+  // Scour notches and broken sod blocks at the high-water lip
+  float rim=band(1.62,2.7,d)*(1.-band(3.4,5.1,d));
+  float blocks=fb(p*1.68+fb2(p*.48));
+  delta+=rim*(.215*(band(.28,.64,blocks)-.48)+.073*(n(p*9.)-.5));
+  float platform=band(4.1,5.5,d);
+  vec2 pan=(p-vec2(-6.,7.))/vec2(5.6,2.4);
+  delta-=platform*.94*(1.-band(.56,1.2,length(pan)+.86*(fb(p*.8)-.5)));
+  // A draining pan cuts obliquely through the low lip. Keep the throat below the platform.
+  float run=abs(p.x+3.65+.64*p.y+.49*sin(p.y*2.2)+.37*(blocks-.5));
+  float throat=(1.-smoother(.18,1.32,run))*band(-1.8,.1,p.y)*(1.-band(6.,8.,p.y));
+  float bench=1.-smoother(.48,1.24,length((p-vec2(.25,-1.75))/vec2(2.7,1.48))+.6*(blocks-.5));
+  float bar=.27+.21*(blocks-.45)+.042*(n(p*11.)-.5);
+  float h=mix(base+delta,bar,bench*band(-.64,.16,base+delta));
+  h-=throat*max(0.,h-.015-.11*(blocks-.5));
+  return mix(base,h,bWin);
 }
 
 // World-space micro-detail helper (continuous across tile boundaries for zero shading seam)
@@ -286,19 +313,23 @@ float blades(vec2 q, float px) {
 vec3 sky(vec3 v, vec3 sun) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = (uLight == 1) ? vec3(0.12, 0.30, 0.58) : vec3(0.09, 0.22, 0.44);
-  vec3 warmH  = (uLight == 2) ? vec3(1.14, 0.72, 0.42) : vec3(1.04, 0.82, 0.56);
+  vec3 zenith = (uLight == 1) ? vec3(0.12, 0.30, 0.58) : vec3(.019, .092, .22);
+  vec3 warmH  = (uLight == 2) ? vec3(1.14, 0.72, 0.42) : vec3(1.64, 0.92, 0.48);
   vec3 coolH  = (uLight == 1) ? vec3(0.76, 0.84, 0.90) : vec3(0.68, 0.76, 0.82);
   vec3 horizon = mix(coolH, warmH, pow(s, 2.4));
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.46));
+  vec3 c = mix(horizon, zenith, pow(sat(y), 0.34));
   c += vec3(0.58, 0.36, 0.16) * pow(s, 6.0) * (1.0 - 0.55 * sat(y));
-  vec2 q = v.xz / (y + 0.055);
+  float phi=fract(uTime/3.);
+  vec2 q = v.xz / (y + 0.085);
+
   q = R * q * vec2(0.72, 1.40) + vec2(32.0, 9.0);
-  float cloud = 0.68 * fb(q * 0.74) + 0.22 * fb(q * 3.1) + 0.10 * n(q * 11.0);
-  float vapor = band(0.46, 0.69, cloud) * band(0.01, 0.16, y);
-  vec3 cDark = mix(vec3(0.42, 0.48, 0.58), vec3(0.74, 0.64, 0.56), pow(s, 2.5));
+  vec2 q1=q+vec2(.082,0.)*(phi-.5);
+  vec2 q2=q+vec2(.082,0.)*(fract(phi+.5)-.5);
+  float cloud = .68*fb(q*.48+vec2(2.8,4.5))+mix(.22*fb(q2*3.1)+.10*n(q2*11.),.22*fb(q1*3.1)+.10*n(q1*11.),.5-.5*cos(6.2831853*phi));
+  float vapor = band(0.39, 0.62, cloud) * band(0.002, 0.094, y);
+  vec3 cDark = mix(vec3(.108,.155,.224),vec3(.34,.28,.29), pow(s, 2.5));
   vec3 cLit = (uLight == 1) ? vec3(1.22, 1.22, 1.18) : vec3(1.32, 1.10, 0.84);
-  c = mix(c, mix(cDark, cLit, band(0.45, 0.68, cloud) * (0.55 + 0.45 * (s * s))), vapor * 0.90);
+  c = mix(c, mix(cDark, cLit, (1.-band(.41,.64,cloud))*(.43+.59*s*s)), vapor * 0.66);
   c += vec3(0.70, 0.48, 0.22) * pow(s, 24.0) + vec3(3.2, 2.5, 1.7) * band(0.99965, 0.99995, s);
   return c;
 }
@@ -355,9 +386,96 @@ vec3 debugTopology(vec2 q, float ground, float level) {
   return c;
 }
 
+// Blend two moving patches at opposite points on a periodic trajectory.
+// Each disappears with zero derivative before its coordinate resets.
+float advect(vec2 q,vec2 shift,float time){
+  float a=fract(time),b=fract(time+.5);
+  float w=.5-.5*cos(6.2831853*a);
+  return (mix(fb2(q+shift*(b-.5)+13.),fb2(q+shift*(a-.5)),w)-.5)*inversesqrt(w*w+(1.-w)*(1.-w));
+}
+
+// Volumetric samples stay isotropic on steep faces.
+float peat(vec3 x){
+  vec2 p=x.xy+floor(x.z)*vec2(31.,17.);
+  return mix(n(p),n(p+vec2(31.,17.)),band(0.,1.,fract(x.z)));
+}
+// Intersect world-fixed vertical reed stands from the ground hit towards the eye.
+vec3 fringe(vec3 c,vec3 p,vec3 v,float px,vec3 sun){
+  mat2 axis=mat2(1.);
+  vec2 dir=axis*v.xz, start=axis*p.xz;
+  if(px>.075||abs(dir.y)<.10||p.y>1.91)return c;
+  float signZ=sign(dir.y);
+  float row=floor(start.y*10.*signZ)+1.;
+  float time=6.2831853*fract(uTime/3.);
+  int layers=(uView==1||uCamMode==1)?100:58;
+  for(int i=0;i<100;i++){
+    if(i>=layers)break;
+    float id=(row-float(i))*signZ;
+    float z=id*.10;
+    float t=(start.y-z)/dir.y;
+
+    if(p.y-v.y*t>1.94)break;
+    float x=start.x-dir.x*t;
+    float off=hash(vec2(id,1.));
+    float cell=floor(x*6.+off);
+    for(int j=-2;j<=2;j++){
+      vec2 key=vec2(cell+float(j),id);
+      float cx=(key.x+.03+.94*hash(key)-off)/6.;
+      float depthZ=z+.117*(hash(key-13.)-.5);
+      float reach=(start.y-depthZ)/dir.y;
+      if(reach<0.||reach>px*uResolution.y)continue;
+      float y=p.y-v.y*reach;
+      float d=start.x-dir.x*reach-cx;
+      if(abs(d)>.32)continue;
+      vec2 q=transpose(axis)*vec2(cx,depthZ);
+      float root=height(q);
+      if(root<.47||y<root-.025)continue;
+      float family=fb2(q*.38+6.);
+      float bunch=fb2(q*2.1);
+      float bank=1.-band(.64,.88,root);
+      float vigour=band(.24,.69,bunch+.15*bank);
+      float size=(.15+.17*vigour+.16*family+.14*bank)*band(.47,.64,root)*(.53+.8*hash(key+9.));
+      float mat=band(.29,.67,fb(q*.84+7.)+.18*(family-.5));
+      float broken=band(.55,.77,fb2(q*1.35+13.)+.25*bank);
+      size=(.115+.91*size)*(.93+.32*vigour+.41*mat-.55*broken);
+      if(root<.62 && hash(key+31.)<.64)continue;
+      if(hash(key-27.)<.44*broken)continue;
+      size=min(.84,size)*band(.47,.63,root);
+      float h=(y-root+.011)/max(.001,size);
+      if(h>1.||h<0.)continue;
+      float wind=.034*sin(time-dot(q,vec2(-1.25,-.84))+family*3.)+.007*sin(2.*time+q.x*2.8);
+      float lean=-.055-.11*broken+.20*(fb2(q*1.24)-.5);
+      float bend=h*(lean+wind*h+.048*(hash(key+37.)-.5));
+      vec3 hue=mix(vec3(.105,.136,.033),mix(vec3(.47,.26,.063),vec3(.36,.091,.025),band(.45,.67,fb2(q*.14+19.))),band(.23,.78,family));
+      float light=.72+.62*hash(key-7.);
+      for(int k=0;k<19;k++){
+        float seed=hash(key+float(k)*17.);
+        float fan=2.*hash(key+float(k)*7.+2.)-1.;
+        bool stem=k==1 && mat>.44 && seed>.62 && broken<.34;
+        float b=h/(stem?1.:.40+.39*seed-.16*abs(fan));
+        if(stem)fan*=.12;
+        float curl=hash(key.yx+float(k)*3.91)-.5;
+        float blade=d-(.24+.76*band(.06,.30,size))*(fan*(.043+.042*h+.072*b*b)-bend-.102*h*sin(32.*seed+2.4*h)- .108*curl*b);
+        if(b>=1.) continue;
+        float w=(.003+.004*seed)*(1.-b*.77)*(.9+.22*sin(13.*curl+6.*b));
+        float head=stem?band(.80,.84,b)*(1.-band(.88,1.,b)):0.;
+        w+=head*(.003+.004*abs(sin((84.+30.*seed)*b)));
+        float aa=max(.001,px-reach/uResolution.y)*(.93+.35*abs(fan)*b+.28*abs(curl));
+        float coverage=(1.-band(max(0.,w-aa),w+aa,abs(blade)))*min(1.,w/max(aa,.0001))*(1.-band(.88,1.,b));
+
+        vec3 leaf=mix(hue,vec3(.86,.58,.21),.57*band(.86,.98,seed)*band(.64,.92,b))*(.13+1.06*pow(b,1.55))*(.57+.86*seed)*vec3(1.,.93,.85)*light*(.62+sun.y+.34*sat(dot(sun,v)));
+        leaf=mix(leaf,vec3(.52,.31,.114)*light,head*.82);
+        leaf*=.71+.29*sat(.5+blade/max(w,.001))+.32*band(.52,.92,b);
+        c=mix(c,leaf,coverage*(1.-band(.028,.075,px)));
+      }
+    }
+  }
+  return c;
+}
+
 void main() {
   vec3 eye = EYE, look = LOOK;
-  if (uView == 1) {
+  if (uView == 1 || uCamMode == 1) {
     eye = CLOSE;
     look = CLOOK;
   }
@@ -379,11 +497,11 @@ void main() {
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
   vec3 v = normalize(f + 0.50 * (uv.x * right + uv.y * up));
   vec3 sun = normalize(uLight == 1 ? vec3(0.32, 0.90, -0.30)
-                                   : uLight == 2 ? vec3(0.84, 0.16, 0.48) : SUN);
+                                   : uLightMode==3 ? vec3(.12,.25,1.) : uLightMode==2 ? vec3(-1.,.1,.4) : uLight == 2 ? vec3(0.84, 0.16, 0.48) : SUN);
 
   float t = 0.0, lo = 0.0, gap = 0.0;
   bool hit = false;
-  float ceiling = 1.35;
+  float ceiling = 1.6;
   float above = eye.y - ceiling;
   if (above > 0.0)
     t = v.y < -1e-4 ? above / (-v.y) : FAR + 1.0;
@@ -410,8 +528,9 @@ void main() {
 
   vec3 sunCol = uLight == 1 ? vec3(1.62, 1.58, 1.48)
                             : uLight == 2 ? vec3(2.55, 1.48, 0.76) : vec3(2.35, 1.62, 0.96);
-  vec3 skyAmb = uLight == 1 ? vec3(0.30, 0.38, 0.50) : vec3(0.22, 0.32, 0.46);
+  vec3 skyAmb = uLight == 1 ? vec3(0.30, 0.38, 0.50) : vec3(0.26, 0.38, 0.57);
   vec3 color = sky(v, sun);
+  if(!hit && v.y<0.) color=mix(color,vec3(.51,.59,.64),band(.0,.009,-v.y));
 
   if (hit) {
     for (int i = 0; i < 7; i++) {
@@ -481,54 +600,103 @@ void main() {
         reach += clamp(g * 0.58, reach * 0.10 + 0.07, reach * 0.26 + 0.65);
       }
       float nd = max(dot(normal, sun), 0.0);
+      float growth=band(.48,.8,ground);
+      float rush=band(.45,.67,fb(q*.14+19.));
+      float lawn=fb2(q*.38+6.);
+      albedo=mix(albedo,mix(vec3(.072,.123,.027),mix(vec3(.38,.18,.041),vec3(.31,.065,.022),rush),band(.28,.73,lawn))*(.40+.88*fb2(q*3.2)),growth*.78);
       vec3 illum = skyAmb * (0.44 + 0.56 * normal.y) + sunCol * nd * vis;
-      color = albedo * illum;
+      color = albedo * illum*(1.-.71*growth*(1.-band(.009,.044,footprint)));
 
       // Physically grounded glossy wet intertidal mud specular (shadow-aware sky bounce + crisp sun sheen)
       vec3 hv = normalize(sun - v);
+      vec3 face=p*vec3(1.,1.25,1.);
+      float pocket=peat(face*19.);
+      float pits=peat(face*58.);
+      float crust=(1.-band(.57,.84,ground))*(1.-band(.009,.04,footprint));
+      float seam=1.-band(.015,.087,abs(pocket-.33));
+      color*=1.+crust*(1.1*(pits-.5)-.32*seam);
+      normal=normalize(normal+crust*.39*vec3(pits-.5,pocket-.5,peat(face*42.+8.)-.5));
+      color*=mix(.61+ .78*pocket,1.,band(.49,.82,ground));
       float mudSpec = pow(max(dot(normal, hv), 0.0), mix(36.0, 96.0, wetMask));
       float mudFres = 0.03 + 0.45 * pow(1.0 - sat(dot(-v, normal)), 4.0);
       vec3 mudSkyRefl = sky(reflect(v, normal), sun);
-      vec3 wetMudColor = color + sunCol * mudSpec * wetMask * vis * 0.80 +
+      vec3 wetMudColor = color + sunCol * mudSpec * wetMask * vis * 0.19 +
                          mudSkyRefl * mudFres * wetMask * (0.14 + 0.22 * vis);
       // Backlit golden Spartina grass translucency
       float swardBack = band(0.52, 0.84, ground) * pow(sat(dot(v, sun)), 3.2) * vis;
       wetMudColor += albedo * vec3(1.5, 1.3, 0.5) * swardBack * 0.50;
-      color = wetMudColor;
+      // Soft skylight returned by the water, and fragments of shell lodged on rough ledges.
+      float pore=peat(face*33.+pocket*.5);
+      float fleck=band(.76,.88,pore)*band(.48,.69,pocket)*band(.23,.51,ground);
+      float sheen=band(.36,.78,peat(p*6.4+1.))*band(.31,.88,normal.y);
+      float film=band(.43,.86,pore+.15*(pits-.5))*(1.-.84*band(.004,.019,footprint))*wetMask;
+      wetMudColor+=crust*(vec3(.054,.047,.039)*(.53+.65*pocket)*(.42+.65*normal.y)
+          + vec3(.165,.121,.078)*fleck + vec3(.071,.086,.097)*film*(.17+.69*normal.y)*(.46+sheen));
+      wetMudColor*=1.-.39*crust*(1.-band(.16,.34,pore));
+      color = wetMudColor*(1.-.34*growth*band(.4,.75,fb2(q*4.)));
 
       if (depth > 0.0) {
         // Multi-scale non-periodic coastal capillary ripples + subtle shoreline meniscus waves
-        vec2 w = q / WAVE;
-        float w1 = w.x * 1.15 + w.y * 1.72 + 2.8 * n(w * 0.16) - uTime * 1.25;
-        float w2 = -w.x * 2.45 + w.y * 1.38 + 2.1 * n(R * w * 0.31 + 4.0) + uTime * 1.65;
-        float w3 = (R * w).x * 4.6 + (R * w).y * 3.1 - uTime * 2.35;
-        float shoreRipple = sin(depth * 26.0 - uTime * 2.4) * exp(-depth * 4.2) * 0.026;
-        float amp = 0.26 * (1.0 - band(0.08, 0.72, footprint / WAVE));
-        float fineAmp = 0.14 * (1.0 - band(0.012, 0.14, footprint));
-        vec3 wn = normalize(vec3(
-            (0.026 * cos(w1) - 0.018 * sin(w2) + 0.022 * (n(w * 2.4) - 0.5) + shoreRipple * normal.x) * amp +
-            (0.016 * cos(w3) + 0.018 * (n(w * 6.8 + uTime * 0.4) - 0.5)) * fineAmp,
-            1.0,
-            (0.034 * cos(w1) + 0.016 * cos(w2) + 0.020 * (n(w * 2.6 + 3.0) - 0.5) + shoreRipple * normal.z) * amp +
-            (0.014 * sin(w3) + 0.018 * (n(w * 7.2 - uTime * 0.35) - 0.5)) * fineAmp));
-        vec3 refl = reflect(v, wn);
-        vec3 reflected = sky(refl, sun);
-        float fres = 0.03 + 0.93 * pow(1.0 - sat(dot(-v, wn)), 5.0);
-        // Beer-Lambert shallow silt transmission over point bars & mud edges -> deep estuarine teal
-        float caust = (0.5 + 0.5 * sin(w2 * 1.7 + w1)) * exp(-depth * 3.2) * vis;
-        vec3 bedColor = (albedo * illum) * (0.68 + 0.22 * caust);
-        vec3 shallowTint = vec3(0.11, 0.18, 0.13) * (skyAmb + sunCol * 0.40);
-        vec3 deepTint    = WATERC * (skyAmb + sunCol * 0.34);
-        vec3 waterBody   = mix(shallowTint, deepTint, 1.0 - exp(-depth / 0.44));
-        vec3 refracted   = mix(bedColor, waterBody, 1.0 - exp(-depth / WDEPTH));
-        vec3 waterCol = mix(refracted, reflected * (0.74 + 0.26 * vis), fres) +
-                        sunCol * pow(max(dot(refl, sun), 0.0), 540.0) * vis * 1.55;
-        // Exact C1 continuous transition from wetMudColor (at depth=0) into waterCol (zero hairline seam)
-        color = mix(wetMudColor, waterCol, band(0.0, 0.055, depth));
+        float phase=6.2831853*fract(uTime/3.);
+        // Ebb: phase follows distance upstream. Smooth transition from the side arms.
+        float arm=band(-10.,-2.,q.y);
+        vec2 flow=normalize(vec2(arm*q.x/(1.+abs(q.x)),1.-.83*arm));
+        float cycle=fract(uTime/3.);
+        float chop=fb2(q*.67);
+        float fetch=band(.08,.7,depth)*(.45+.76*chop);
+        float filterW=footprint/max(.09,-v.y);
+        vec2 w=R*q;
+        vec2 field=w*vec2(1.9,5.6)+vec2(.63,1.32)*fb2(q*1.5);
+        float gust=advect(field,vec2(-.62,-7.3),cycle);
+        float ebb=advect(q*3.2,flow*(3.1+1.8*fetch),cycle);
+        float cap=advect(w*vec2(4.6,11.8),vec2(.85,-12.),cycle);
+        vec2 slopes=(.115*flow*ebb+(.14+.105*fetch)*vec2(-.6,.8)*gust*(1.-band(.05,.26,filterW))
+           +.132*vec2(.28,.96)*cap*(1.-band(.025,.12,filterW)))*(.55+.61*fetch);
+        slopes+=.009*flow*sin(dot(q,flow)*5.8+phase*2.+6.*chop);
+        // Short wind waves running across the longer ebb crests.
+        vec2 local=vec2(.83*q.x-.55*q.y,.55*q.x+.83*q.y);
+        float bend=fb2(q*2.4+ebb*.21);
+        float capillary=advect(local*vec2(7.,23.)+bend*1.8,vec2(.7,9.),cycle);
+        float shimmer=advect(local*vec2(16.,49.)+bend*2.6,vec2(-1.,13.),cycle);
+        slopes*=.7;
+        slopes+=(vec2(.48,.88)*.152*capillary*(1.-band(.019,.078,filterW))
+             +vec2(-.24,.94)*.084*shimmer*(1.-band(.009,.042,filterW)))
+             *(.48+.82*fetch);
+        vec3 wn=normalize(vec3(-slopes.x,1.,-slopes.y));
+        vec3 refl=reflect(v,wn);
+        // Integrate the high-frequency cloud field across a rough reflection cone.
+        float skyHeight=max(0.,refl.y);
+        float sunward=sat(dot(refl,sun));
+        vec3 reflected=mix(vec3(.69,.76,.84),vec3(1.66,.94,.56),pow(sunward,2.4));
+        reflected=mix(reflected,vec3(.077,.22,.40),pow(sat(skyHeight),.49));
+        reflected+=vec3(.87,.57,.29)*pow(sunward,7.);
+        float occ=0.;
+        for(int j=1;j<=14;++j){
+          float r=.065*float(j)+.026*float(j*j);
+          if(level+refl.y*r>1.5)break;
+          vec2 sampleQ=q+refl.xz*r;
+          float g=height(sampleQ);
+          float dh=g+.32*band(.5,.82,g)*(.4+fb2(sampleQ*3.))-level-refl.y*r;
+          occ=max(occ,band(-.055-.07*r,.06+.075*r,dh));
+        }
+        reflected=mix(reflected,vec3(.064,.055,.037)*(.82+chop),occ);
+        float fres=.086+.87*pow(1.-sat(dot(-v,wn)),4.);
+        vec3 body=mix(vec3(.111,.103,.057),vec3(.017,.055,.064),band(.0,.76,depth));
+        body*=.39+.61*vis;
+        body=mix(body,wetMudColor,.49*exp(-depth*14.));
+        color=mix(body,reflected,fres)+sunCol*pow(sat(dot(refl,sun)),470.)*vis*.74*(1.-occ);
       }
 
+      // A ray clearing the scarp can land many metres beyond the first reeds.
+      // Sample the near canopy separately when looking across the bank.
+      color=fringe(color,p,v,footprint,sun);
+      if((uView==1||uCamMode==1)&&t>10.){
+        float rt=min(10.,t-9.8/max(.3,abs(v.z)));
+        if(rt>2.)color=fringe(color,eye+v*rt,v,rt/uResolution.y,sun);
+      }
       float haze = 1.0 - exp(-t / HAZE);
-      color = mix(color, sky(vec3(v.x, 0.035, v.z), sun) * 0.90, haze);
+      vec3 air=mix(vec3(.52,.63,.77),vec3(1.16,.78,.52),pow(sat(dot(v,sun)),3.));
+      color=mix(color,air,haze*band(0.,32.,t));
     }
   } else if (uDebug == 1) {
     float gSky = mix(0.72, 0.36, pow(sat(max(v.y, 0.0)), 0.55));
@@ -537,7 +705,37 @@ void main() {
     color = mix(vec3(0.14, 0.18, 0.22), vec3(0.08, 0.11, 0.15), sat(v.y * 2.5));
   }
 
+  // Distant mainland and closer scattered wooded hummocks at the estuary edge
+  if(uDebug==0 && v.y>-.16){
+    for(int i=0;i<2;i++){
+      float radius=i==0?510.:164.;
+      vec2 O=eye.xz, D=v.xz;
+      float b=dot(O,D);
+      float disc=b*b-dot(D,D)*(dot(O,O)-radius*radius);
+      if(disc<=0.||length(O)>radius)continue;
+      float range=(sqrt(disc)-b)/max(.00001,dot(D,D));
+      if(hit&&t<range)continue;
+      vec2 a=O+range*D;
+      float tree=fb2(a*.27);
+      float high=exp(-pow(abs(a.x-87.)*.061,2.));
+      float grove=band(.45,.73,fb(a*.022+4.)+.08*(tree-.5)+high*.41);
+      float copse=band(.27,.67,fb2(a*.115+9.));
+      float crown=fb2(a*1.27+vec2(1.,-.4)*range*v.y*.55);
+      tree=.48*tree+.52*fb2(a*.87+vec2(.35,.78)*v.y*range);
+      float elevation=i==0?2.+19.*fb(a*.008)+tree*1.6:1.+grove*(1.1+high*2.1+copse*(1.3+1.8*high)+1.1*tree+1.1*crown+high*1.92*band(.35,.69,fb2(a*.33)));
+      float border=1.-band(-range/uResolution.y,range/uResolution.y,eye.y+v.y*range-elevation);
+      vec3 hazeCol=mix(vec3(.31,.39,.46),vec3(.64,.48,.35),pow(sat(dot(sun,v)),3.));
+      float worldY=eye.y+v.y*range;
+      float foot=1.-band(.38,2.15,worldY);
+      float canopy=peat(vec3(a,worldY)*1.65)*.55+peat(vec3(a,worldY)*.63)*.45;
+      float side=band(.18,.98,worldY/max(elevation,.01));
+      vec3 shore=i==0?hazeCol*1.43:mix(vec3(.093,.12,.069)*(.09+side*.81+canopy*1.36),hazeCol,.56-.126*high);
+      shore=mix(shore,hazeCol*(i==0?1.59:1.07),foot);
+      color=mix(color,shore,border);
+    }
+  }
   if (uDebug == 0)
     color = aces(color * 1.05);
+  if(uLightMode==1) color=vec3(dot(color,vec3(.213,.715,.072)));
   fragColor = vec4(pow(max(color, 0.0), vec3(1.0 / 2.2)), 1.0);
 }

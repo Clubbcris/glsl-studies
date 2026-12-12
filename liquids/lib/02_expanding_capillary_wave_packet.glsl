@@ -42,96 +42,154 @@ float pixel() { return 2.0/min(uResolution.x,uResolution.y); }
 
 vec2 screen() { return (gl_FragCoord.xy-.5*uResolution)*pixel(); }
 
-float inside(float d) { return 1.0-smoothstep(-.65*pixel(),.65*pixel(),d); }
-
-vec3 studio(vec3 r) {
-    // Softboxes, a dark flag and a warm bounce card seen in specular reflection.
-    vec3 c=mix(vec3(.067,.083,.096),vec3(.44,.57,.67),smoothstep(-.5,.85,r.y));
-    float left=dot(r,normalize(vec3(-.64,.72,.23)));
-    float back=dot(r,normalize(vec3(.41,.43,-.80)));
-    c+=vec3(.94,1.02,1.06)*smoothstep(.82,.90,left);
-    c+=vec3(1.01,.79,.51)*smoothstep(.92,.975,back);
-    c*=1.0-.66*smoothstep(.89,.97,dot(r,normalize(vec3(.89,.24,.30))));
+precision highp int;
+uniform int uLightMode, uCamMode;
+uniform float uOpen;
+const float TAU=6.2831853;
+float age,clockAngle;
+vec3 sun;
+float sq(float x){return x*x;}
+// 12 cm per scene unit. Second order expansion of the gravity-capillary
+// dispersion relation about k=58, integrated against a Gaussian spectrum.
+vec3 train(float r,float a){
+    float k=58.,g=9.81/.12,b=.000073/(.12*.12*.12);
+    float w=sqrt(k*(g+b*k*k)), v=(g+3.*b*k*k)/(2.*w);
+    float t=a*.235;
+    float chirp=(3.*b*k-v*v)/w*100.*t;
+    float R=sqrt(r*r+.0004), dr=r/R;
+    float d=R-v*t, inv=1./(1.+chirp*chirp);
+    float env=exp(-50.*d*d*inv)*sqrt(sqrt(inv));
+    float ph=k*R-w*t-.5*atan(chirp)+50.*d*d*chirp*inv;
+    float A=.00348*env*exp(-.24*t)*smoothstep(0.,.24,a)
+           *(1.-smoothstep(2.58,3.3,a))*inversesqrt(sqrt(.0676+R*R));
+    float f=k+100.*d*chirp*inv, l=-100.*d*inv-.5*R/(.0676+R*R);
+    float c=cos(ph),s=sin(ph);
+    float dl=-100.*inv+.5*(R*R-.0676)/sq(.0676+R*R);
+    float dy=l*c-f*s, ddy=(l*l-f*f+dl)*c-(2.*l*f+100.*chirp*inv)*s;
+    return A*vec3(c,dr*dy,dr*dr*ddy+.0004*dy/(R*R*R));
+}
+vec3 packet(float r){
+    vec3 h=train(r,age);
+    if(age<.3) h+=train(r,age+3.);
+    return h;
+}
+// Small oblique wavelets from the breeze
+vec3 surface(vec2 p){
+    vec3 h=vec3(0);
+    for(int i=0;i<7;i++){
+        float j=float(i);
+        vec2 k=rot(.97*sin(4.4*j)+.6)*vec2(5.+j*j*1.21,0);
+        float ph=dot(p,k)-clockAngle*(3.+j)+j*7.;
+        h+=vec3(cos(ph),-k*sin(ph))*(.019/(length(k)*(1.+j*.31)));
+    }
+    vec3 wave=packet(length(p));
+    return h+vec3(wave.x,wave.y*p/max(.0001,length(p)));
+}
+vec3 sky(vec3 r){
+    vec2 a=r.xy+vec2(.08,-.45);
+    float tree=fbm(a*13.+4.);
+    float gap=smoothstep(.51,.65,r.y+.68*(tree-.5)-.25*r.x);
+    vec3 c=mix(vec3(.045,.11,.08)*(.4+tree),vec3(1.64,3.42,5.1)*(.45+1.4*tree)*(1.35-.85*r.y),gap);
+    c+=vec3(2.9,2.6,1.95)*gauss((r.y-.72+.24*r.x+.28*(tree-.5))/.084);
+    float d=length(r-sun);
+    c+=vec3(1.,.78,.44)*(2.*gauss(d/.17)+58.*gauss(d/.049));
     return c;
 }
-
-vec3 cameraRay(vec2 uv,vec3 eye,vec3 target,float scale) {
-    vec3 f=normalize(target-eye), right=normalize(cross(f,vec3(0,1,0)));
-    return normalize(f+scale*(right*uv.x+cross(right,f)*uv.y));
-}
-
-vec4 finish(vec3 color) {
-    return vec4(clamp(color,0.0,1.0),1.0);
-}
-
-vec3 bed(vec2 p) {
-    vec2 grid=p*2.65;
-    vec2 id=floor(grid);
-    vec2 d=fract(grid)-(.24+.52*hash2(id));
-    float seed=hash(id+4.3);
-    vec2 v=rot(seed*5.5)*d*vec2(1.0,1.34+.82*seed);
-    float r=length(v), radius=.070+.10*hash(id+1.3);
-    float grit=fbm(p*35.0);
-    float mineral=fbm(p*4.1);
-    vec3 sand=mix(vec3(.40,.371,.257),vec3(.66,.61,.433),.57*grit+.43*mineral);
-    sand*=1.0-.23*exp(-max(0.0,r-radius)*29.0)*smoothstep(.45,.68,seed);
-    vec3 pebble=mix(vec3(.36,.356,.30),vec3(.58,.528,.439),hash(id-3.1));
-    pebble*=.80+.26*grit+.18*clamp((-v.x+v.y)/radius,-1.0,1.0);
-    return mix(sand,pebble,inside((r-radius)/2.65)*smoothstep(.45,.68,seed));
-}
-// Each Fourier component travels with its gravity-capillary frequency.
-// Different group velocities spread the radial impulse into a finite packet.
-vec2 waves(float radius,float time) {
-    vec2 sum=vec2(0);
-    for(int i=0;i<15;i++){
-        float k=31.0+2.7*float(i);
-        float omega=sqrt(1.8*k+.0014*k*k*k);
-        float phase=k*radius-omega*time;
-        float weight=gauss((k-50.0)/13.4);
-        sum+=weight*vec2(cos(phase),-k*sin(phase));
+// Project each buried ellipsoid along the refracted view and sunlight.
+// Test neighbours to keep both silhouettes and shadows continuous.
+void gravel(vec2 p,vec3 V,vec3 L,float scale,float density,inout float top,
+            inout vec3 albedo,inout vec3 N,inout float shade){
+    vec2 q=p*scale;
+    vec2 base=floor(q);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec2 id=base+vec2(x,y);
+        float seed=hash(id+scale);
+        if(seed>density)continue;
+        float bar=noise2((id+.5)*2.9/scale+2.);
+        if(seed>density*(.08+.92*smoothstep(.21,.75,bar)))continue;
+        vec2 h=hash2(id+12.5);
+        vec2 d=q-id-.23-.54*h;
+        float rad=.095+.295*sq(hash(id-7.3));
+        if(dot(d,d)>3.7*rad*rad)continue;
+        mat2 R=rot(seed*31.);
+        vec3 axes=rad*vec3(1.,.31+.36*h.x,.55+.4*h.y);
+        vec3 o=vec3(R*d,.18*rad)/axes;
+        vec3 l=vec3(R*L.xz,L.y)/axes;
+        float m=length(o+l*max(0.,-dot(o,l))/dot(l,l));
+        shade=min(shade,(.14+.86*smoothstep(.86,1.25,m))*(.35+.65*smoothstep(.78,1.53,length(o))));
+        vec3 v=vec3(R*V.xz,V.y)/axes;
+        float b=dot(o,v),aa=dot(v,v),disc=b*b-aa*(dot(o,o)-1.);
+        if(disc<=0.)continue;
+        float t=(-b+sqrt(disc))/aa;
+        if(t*V.y<=top*scale)continue;
+        top=t*V.y/scale;
+        vec3 n=(o+v*t)/axes;
+        N=normalize(vec3(transpose(R)*n.xy,n.z).xzy);
+        float color=hash(id+51.2);
+        albedo=mix(vec3(.035,.049,.052),vec3(.41,.29,.16),color*color);
+        if(h.x>.78)albedo=mix(vec3(.16,.16,.13),vec3(.64,.58,.43),color);
     }
-    return sum*(.0027/sqrt(max(radius,.12)))*smoothstep(.015,.14,radius);
 }
-vec3 sampleWater(vec2 uv,float time,float amplitude) {
-    vec3 eye=vec3(.58,2.28,2.94);
-    vec3 ray=cameraRay(uv,eye,vec3(0,0,0),.309);
-    float t=-eye.y/min(ray.y,-.01);
-    vec2 center=vec2(-.075,.038);
-    vec2 projected=(eye+t*ray).xz-center;
-    // Only the leading impulse is kept. The spectral sum is periodic in radius.
-    float envelopeCenter=.36*time;
-    float spread=.18+.09*time;
-    float envelope=gauss((length(projected)-envelopeCenter)/spread);
-    vec2 wave=waves(length(projected),time)*amplitude*envelope;
-    t=(wave.x-eye.y)/ray.y;
-    vec3 at=eye+t*ray;
-    vec2 q=at.xz-center;
-    wave=waves(length(q),time)*amplitude*envelope;
-    vec2 ripple=wave.y*q/max(.001,length(q));
-    vec2 breeze=.018*vec2(sin(3.0*at.z+2.0*at.x),cos(4.2*at.x-at.z));
-    vec3 n=normalize(vec3(-ripple.x-breeze.x,1.0,-ripple.y-breeze.y));
-    vec3 rr=refract(ray,n,.7502);
-    vec2 bottom=at.xz+rr.xz*(.30/max(.1,-rr.y));
-    vec3 transmission=bed(bottom)*vec3(.46,.82,.90);
-    float light=.5+.5*cos(length(q)*39.0-9.0*time+.8);
-    transmission+=vec3(.105,.12,.076)*light*envelope*min(1.0,abs(wave.y))*amplitude;
-    float f=.070+.89*pow(1.0-max(dot(n,-ray),0.0),4.0);
-    vec3 reflected=studio(reflect(ray,n));
-    vec3 reflecting=reflect(ray,n);
-    float skyBand=gauss((reflecting.x+.41*reflecting.z+.18)/.17);
-    reflected+=vec3(.44,.61,.67)*skyBand;
-    vec3 water=mix(transmission,reflected,f+.088);
-    water+=vec3(.08,.16,.17)*max(0.0,-wave.y)*envelope;
-    return water;
+vec3 bed(vec2 p,vec3 V,out float depth){
+    vec3 L=-refract(-sun,vec3(0,1,0),.75);
+    float bar=fbm(p*2.2+2.);
+    float grain=.52*noise2(rot(.71)*p*268.)+.48*noise2(p*584.);
+    grain=mix(grain,.5,smoothstep(.002,.011,length(fwidth(p))));
+    vec3 col=mix(vec3(.107,.075,.041),vec3(.49,.362,.239),bar)*(.37+1.26*grain);
+    float shade=1.,top=0.;
+    vec3 n=vec3(0,1,0);
+    gravel(p,V,L,22.,.49,top,col,n,shade);
+    gravel(p,V,L,4.2,.55,top,col,n,shade);
+    if(top>0.){
+        vec2 pos=p+top*V.xz/V.y;
+        float rock=fbm(pos*78.);
+        col*=.24+1.44*rock;
+        col+=.084*gauss((rock-.68)/.06);
+        shade=mix(shade,1.,smoothstep(.0,.009,top));
+    }
+    depth=.21-top;
+    vec2 entry=p+top*V.xz/V.y+depth*L.xz/L.y;
+    vec3 h=packet(length(entry));
+    float focus=clamp(1./max(.25,1.+.29*depth*h.z),.42,3.);
+    float leaves=fbm(entry*1.75+vec2(4.1,1.2));
+    float shaft=smoothstep(.36,.704,leaves);
+    return col*(vec3(.094,.172,.212)*(.25+.75*n.y)*(.4+.6*shade)+vec3(1.32,1.1,.93)*focus*shaft*shade*max(0.,dot(n,L)));
 }
-void main() {
-    float cycle=fract(.31+max(uTime,0.0)*.067);
-    float time=.17+6.9*cycle;
-    float amplitude=smoothstep(.015,.1,cycle)*(1.0-smoothstep(.79,1.0,cycle));
-    vec2 p=screen(); vec3 c=vec3(0);
+vec3 sampleWater(vec2 uv){
+    bool macro=uCamMode==1;
+    vec3 target=macro?vec3(.33,0,.713):vec3(.065,0,.141);
+    vec3 f=normalize(vec3(0,-.555,-.832));
+    vec3 eye=target-f*4.1;
+    vec3 ray=normalize(f+(macro?.098:.244)*vec3(uv.x,-f.z*uv.y,f.y*uv.y));
+    vec3 p=eye-ray*(eye.y/ray.y);
+    for(int i=0;i<3;i++){
+        vec3 h=surface(p.xz);
+        p+=ray*clamp((h.x-p.y)/min(-.17,ray.y-dot(ray.xz,h.yz)),-.014,.014);
+    }
+    vec2 slope=surface(p.xz).yz;
+    vec3 n=normalize(vec3(-slope.x,1.,-slope.y));
+    vec3 V=-refract(ray,n,.7502);
+    vec2 bottom=p.xz-(.21+p.y)*V.xz/V.y;
+    float depth;
+    vec3 bottomLight=bed(bottom,V,depth);
+    vec3 tr=exp(-vec3(4.2,1.76,1.14)*depth/V.y);
+    vec3 water=bottomLight*tr+vec3(.004,.032,.045)*(1.-tr);
+    float F=.0204+.9796*pow(1.-clamp(dot(n,-ray),0.,1.),5.);
+    vec3 c=mix(water,sky(reflect(ray,n)),F);
+    // ACES fit by Krzysztof Narkowicz
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
+}
+void main(){
+    age=mod(uTime+.31,3.);
+    clockAngle=TAU*fract(uTime/3.);
+    sun=normalize(vec3(-.195,.628,-.8));
+    if(uLightMode==2)sun=normalize(vec3(.91,.34,-.29));
+    if(uLightMode==3)sun=normalize(vec3(.16,.43,-.92));
+    vec3 c=vec3(0);
     for(int j=0;j<4;j++){
         vec2 offset=vec2(float(j%2),float(j/2))-.5;
-        c+=.25*sampleWater(p+offset*pixel()*.52,time,amplitude);
+        c+=.25*sampleWater(screen()+offset*pixel()*.52);
     }
-    fragColor=finish(c);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

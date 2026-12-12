@@ -32,80 +32,129 @@ float stone(vec2 p) {
     p=octave*p+5.7; v+=.13*field(p);
     return v+.06*field(octave*p);
 }
-float pixel() { return 2./min(uResolution.x,uResolution.y); }
-float inside(float d,float w) { return 1.-smoothstep(-w,w,d); }
+uniform int uCamMode,uLightMode;
+float px,liftAmount;
+float sq(float a){return a*a;}
+float mask(float d,float w){return 1.-smoothstep(-w,w,d);}
+// Broken pseudohexagonal book with shared fractures and packet-specific losses.
+float facet(vec2 p);
+float outline(vec2 p,float k){
+    vec2 q=p+vec2(.024,.032)*(field(vec2(k,8.))-.5);
+    float a=max(abs(q.y+.038*q.x)-.555,abs(q.x+.07*q.y)-1.01);
+    a=max(a,max(abs(q.x+.73*q.y)-1.125,abs(q.x-.51*q.y)-1.124));
+    a=max(a,-q.x+.97*q.y-1.18);
+    a=max(a,min(q.x-.87+.51*q.y,q.x-1.08-1.75*q.y));
+    a=max(a,min(-q.y-.477-.38*q.x,-q.y-.692+.71*q.x));
+    return a+.044*(stone(p*8.)-.5)+.017*(stone(p*34.+k)-.5)+.046*(facet(p*5.+k)-.5);
+}
+// Linear interpolation across triangles gives planar fracture facets.
+float facet(vec2 p){
+    p.x+=p.y*.49;
+    vec2 i=floor(p),f=fract(p);
+    float h=1.-f.x-f.y;
+    return h>0.? h*randCell(i)+f.x*randCell(i+vec2(1,0))+f.y*randCell(i+vec2(0,1)):
+       -h*randCell(i+1.)+(1.-f.y)*randCell(i+vec2(1,0))+(1.-f.x)*randCell(i+vec2(0,1));
+}
+vec3 plate(vec3 under,vec2 uv,float angle,float d,float k,float gap,bool leaf){
+    vec2 p=uv+vec2(.13,.47)*k;
+    float grit=stone(p*108.)-.5;
+    vec2 v=rot(.21)*p;
+    float vein=facet(v*vec2(3.,8.)+.035*grit)+.17*facet(v*26.)+.026*grit;
+    float zone=facet(rot(-.72)*p*4.)+.16*facet(p*14.)+.012*grit;
+    float stepA=smoothstep(.56,.574,vein),stepB=smoothstep(.68,.69,zone);
+    float crack=exp(-abs(vein-.566)*175.)+.7*exp(-abs(zone-.685)*220.);
+    float haze=stone(v*vec2(6.,23.));
+    float tilt=.042*(haze-.5)+.056*stepA-.044*stepB+.01*grit;
+    vec3 n=normalize(vec3(-sin(angle+tilt),.028*(zone-.5),cos(angle+tilt)));
+    vec3 eye=vec3(0,-.8660254,.5);
+    vec3 r=reflect(-eye,n);
+    float fres=.047+.953*pow(max(0.,1.-dot(n,eye)),5.);
+    float s=r.x+.54*uv.x-.28*uv.y+.14*r.z;
+    s+=uLightMode==2?.4:uLightMode==3?-.29:0.;
+    float soft=exp(-sq((s+.355)/.083));
+    float strip=exp(-sq((s-.19)/.039));
+    vec3 sky=vec3(.047,.068,.088)+vec3(1.36,1.57,1.79)*soft+vec3(1.5,1.37,1.14)*strip
+       +vec3(.38,.29,.18)*smoothstep(.18,.43,-r.z);
+    float rim=exp(-abs(d)*170.);
+    float film=stepB*smoothstep(.46,.78,haze);
+    vec3 tint=1.+film*.42*cos(vec3(0.,2.,4.)+zone*26.+vein*4.);
+    float stain=smoothstep(.68,.9,stone(p*17.)+.19*stepB+.13*grit);
+    vec3 base=vec3(.112,.072,.033)*(.19+.65*haze+.32*stepA)*(1.-.69*stain);
+    vec3 transmitted=under*exp(-vec3(.048,.082,.14)/max(.27,dot(n,eye)));
+    vec3 c=leaf?transmitted*(1.-fres)+base*.041:base;
+    float freeSurface=smoothstep(0.,.065,gap);
+    if(leaf)c+=freeSurface*vec3(.021,.027,.029)*(.36+.64*zone);
+    c+=sky*(fres+.024*stepA+.043*stepB)*tint;
+    // Entrained oxide grains collect in thin discontinuous seams.
+    float grains=field(v*vec2(147.,229.));
+    float flecks=smoothstep(.74,.97,grains+.23*stain+.15*grit);
+    float seam=abs(facet(v*vec2(2.,29.))+.23*zone-.57);
+    float lines=.39*exp(-36.*seam)*smoothstep(.46,.75,haze);
+    c*=1.+.16*grit-.57*flecks*stain;
+    c+=vec3(.55,.42,.23)*(.32*lines+.066*flecks*stepB*smoothstep(.38,.71,haze));
+    // Occlusion of the book under the lifting fan.
+    float exposure=smoothstep(-.46,.87,uv.x)*liftAmount;
+    c*=leaf?1.:.44+.34*exposure+.29*smoothstep(.25,.56,abs(uv.y));
 
-float footprint(vec2 s,float seed){
-    float d=max(abs(s.x)-(.91+.034*seed),abs(s.y)-.57);
-    d=max(d,abs(s.x+.63*s.y)-1.03);
-    d=max(d,abs(s.x-.72*s.y)-1.015);
-    float cleavage=.016*(field(s*25.+seed)-.5)+.022*(stone(s*9.+seed)-.5);
-    return d+cleavage;
+
+    c+=vec3(.69,.55,.33)*(crack*(.024+.16*haze)+rim*(.18+.42*zone));
+    return c;
 }
-float heightOf(float x,float fraction,float openAmount){
-    float t=clamp((x+.82)/1.70,0.,1.07);
-    return fraction*(.07+.99*openAmount*t*t-.036*sin(t*TAU));
-}
-vec3 study(vec2 p){
-    vec2 q=rot(.18)*(p+vec2(.025,.17));
-    float openAmount=1.24+.19*sin(uTime)+.35*clamp(uOpen,-1.,1.);
-    // Orthographic camera sees the cleavage normal and the thin front edge.
-    const float cosPitch=.49,sinPitch=.872;
-    vec2 onTable=vec2(q.x,q.y/cosPitch);
-    float shadow=footprint(onTable+vec2(.04,.10),.2);
-    vec3 color=vec3(.196,.205,.195)*(.92+.13*stone(p*20.));
-    color*=1.-.59*exp(-max(0.,shadow)*11.);
-    for(int i=0;i<22;i++){
-        float k=float(i),seed=randCell(vec2(k,7.));
-        float fraction=i<19?0.:pow((k-18.)/3.,1.72);
-        float h=.0075*k+heightOf(q.x,fraction,openAmount);
-        float twist=.39*fraction*smoothstep(-.72,.82,q.x);
-        float projection=cosPitch-twist*sinPitch;
-        vec2 t=vec2(q.x,(q.y-h*sinPitch)/projection);
-        float shear=.10*max(0.,t.x+.50)*fraction;
-        t.y+=shear+.035*(seed-.5);
-        t.x+=.093*fraction*max(0.,t.x+.61)+.028*(seed-.5);
-        float d=footprint(t,seed*.68);
-        if(i>=18) d=max(d,t.x-.87+.13*fraction+.18*max(0.,t.y)+.045*seed);
-        float thickness=i<18?.006:.0025;
-        vec2 bottom=t+vec2(0.,thickness*sinPitch/projection);
-        float lower=footprint(bottom,seed*.68);
-        if(i>=18)lower=max(lower,bottom.x-.87+.13*fraction+.18*max(0.,bottom.y)+.045*seed);
-        if(d>pixel()*3. && lower>pixel()*3.)continue;
-        float edge=inside(lower,pixel())*(1.-inside(d,pixel()));
-        color=mix(color,vec3(.29,.245,.171)*(.67+.42*seed),edge);
-        float slope=(heightOf(q.x+.006,fraction,openAmount)-heightOf(q.x-.006,fraction,openAmount))/.012;
-        float terrace=stone(rot(-.21)*t*vec2(5.,15.)+seed*.28);
-        vec3 n=normalize(vec3(-slope-.018*(terrace-.5),twist+.017*(terrace-.5),1.));
-        vec3 ray=normalize(vec3(.07,-.87,.49));
-        vec3 ref=reflect(-ray,n);
-        float window=.5+.5*tanh((ref.x+.72+.36*ref.y+.28*sin(uTime)+.06*terrace)*12.);
-        float crossbar=exp(-pow(abs((t.x-.58*t.y+.15)*4.),2.));
-        float fresnel=.042+.958*pow(1.-max(0.,dot(n,ray)),5.);
-        float path=(i<18?.27:.12)/max(.23,dot(n,ray));
-        vec3 transmit=exp(-path*vec3(.42,.54,.90));
-        vec3 beneath=color*transmit;
-        vec3 sky=mix(vec3(.17,.156,.115),vec3(.83,.85,.73),window);
-        sky*=.62+.38*exp(-pow(abs(t.x+.54*t.y-.32+ref.x)*1.65,4.));
-        vec3 face=mix(beneath,sky,clamp(fresnel+.15+.14*crossbar+.042*(terrace-.5),0.,.89));
-        float lamination=abs(field(t*vec2(15.,27.)+vec2(3.,0))-.51);
-        float hair=exp(-lamination*93.)*smoothstep(.44,.68,terrace);
-        face+=.074*hair+.008*(stone(t*123.)-.5);
-        float stair=field(rot(.34)*t*vec2(9.,22.)+seed*.2);
-        face+=.064*floor(stair*4.)/4.+vec3(.11,.095,.065)*exp(-abs(stair-.48)*63.)*terrace;
-        float flaw=abs(t.y-.145-.138*t.x+.027*field(t*13.));
-        float wedge=exp(-flaw*23.)*smoothstep(-.08,.67,t.x);
-        face+=wedge*.064*cos(vec3(0,2.1,4.2)+flaw*170.+terrace*2.);
-        face+=vec3(.27,.25,.18)*exp(-abs(d)*235.)*(.55+.45*seed);
-        color=mix(color,face,inside(d,pixel()));
+vec3 study(vec2 screen,float lift){
+    vec2 q=rot(.18)*screen+vec2(0,.222);
+    vec2 ground=q*vec2(1,2);
+    float dist=outline(ground,0.);
+    float shadowD=outline(ground+vec2(-.08,.19)*(uLightMode==2?1.8:1.),0.);
+    float light=.39+.61*exp(-dot(ground+.55,ground+.55)*.47);
+    vec3 c=vec3(.043,.054,.064)*light*(.76+.35*stone(ground*7.)+.17*field(ground*280.));
+    c*=1.-.71*mask(shadowD,.22);
+    float penumbra=smoothstep(-.45,1.,ground.x)*lift;
+    c*=1.-.30*mask(shadowD-.31*penumbra,.18+.38*penumbra);
+
+    c*=1.-.84*mask(dist-.02,.085);
+    if(abs(q.x)>1.09||q.y<-.35)return c;
+    float z=0.;
+    for(int i=0;i<27;i++){
+        float k=float(i),seed=randCell(vec2(k,5.));
+        bool leaf=i>=24;
+        float thick=leaf?.003:.003+.009*seed;
+        z+=thick;
+        float x=q.x,h=0.,a=0.;
+        if(leaf){
+            float curve=(i==24?.235:i==25?.505:.83)*lift;
+            float sn=max(x+.49,0.)*curve;
+            if(sn>=.9999)continue;
+            a=asin(sn);
+            x=min(x,-.49)+a/curve;
+            h=(1.-cos(a))/curve;
+        }
+        vec2 p=vec2(x,2.*(q.y-.8660254*(z+h)));
+        if(abs(p.y)>.68||abs(x)>1.09)continue;
+        float packet=leaf?k:floor(k*.29);
+        float d=outline(p,packet)+.011*(seed-.5);
+        float w=px*(1.22+.8*tan(a));
+        float side=mask(d-thick*1.73,w);
+        if(side<.001)continue;
+        float glint=field(vec2(x*47.,k));
+        vec3 edge=vec3(.10,.069,.035)*(.09+.86*seed)*(.3+1.4*glint);
+        c=mix(c,edge,max(0.,side-mask(d,w)));
+        if(d<w){
+            vec3 b=plate(c,p,a,d,packet,h,leaf);
+            c=mix(c,b,mask(d,w));
+        }
     }
-    return color;
+    return c;
 }
-
-void main() {
-    vec2 p = (2.0 * gl_FragCoord.xy - uResolution) / min(uResolution.x, uResolution.y);
-    // Two diagonally staggered samples soften subpixel grain and crystal boundaries.
-    vec2 offset = vec2(0.28, -0.19) * pixel();
-    vec3 rgb = (study(p - offset) + study(p + offset)) * 0.5;
-    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+// ACES approximation by Krzysztof Narkowicz.
+void main(){
+    px=(uCamMode==1?.90:1.98)/min(uResolution.x,uResolution.y);
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px;
+    if(uCamMode==1)p+=vec2(.52,.27);
+    float lift=.71-.31*cos(TAU*fract(uTime/3.))+.06*clamp(uOpen,-1.,1.);
+    liftAmount=lift;
+    vec2 j=px*vec2(.26,-.19);
+    vec3 c=.5*(study(p+j,lift)+study(p-j,lift));
+    c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

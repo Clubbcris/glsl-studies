@@ -172,33 +172,14 @@ vec3 toCapsuleLocal(vec3 p) {
 // Outer urn-ovoid radius profile R(y) + analytical slope dR/dy in one cheap pass
 // (eliminates extra finite-difference calls inside 8-corner voxel sampling)
 float capsuleProfileRadiusEx(float y, out float dRdy) {
-    float rawT = (y - 0.24) / 2.02;
-    float t = sat(rawT);
-    float invSpan = (rawT > 0.001 && rawT < 0.999) ? (1.0 / 2.02) : 0.0;
-
-    float sPi = max(sin(t * PI), 1e-5);
-    float cPi = cos(t * PI);
-
-    float bell = pow(sPi, 0.66);
-    float dBell = 0.66 * pow(sPi, -0.34) * (cPi * PI);
-
-    float shoulder = 0.77 * bell;
-    float dShoulder = 0.77 * dBell;
-
-    float lowerFull = 0.145 * sPi * (1.0 - t);
-    float dLower = 0.145 * (cPi * PI * (1.0 - t) - sPi);
-
-    float dtCrown = t - 0.90;
-    float eCrown = exp(-(dtCrown * dtCrown) * 52.0);
-    float crownFlare = 0.072 * eCrown;
-    float dCrown = crownFlare * (-104.0 * dtCrown);
-
-    float sNeck = smoothstep(0.0, 0.14, t);
-    float baseNeck = 0.14 * (1.0 - sNeck);
-    float dNeck = (t > 0.0 && t < 0.14) ? (-0.14 * 6.0 * (t / 0.14) * (1.0 - t / 0.14) / 0.14) : 0.0;
-
-    dRdy = (dShoulder + dLower + dCrown + dNeck) * invSpan;
-    return max(0.02, shoulder + lowerFull + crownFlare + baseNeck);
+    float t = sat((y-.24)/2.02);
+    float u = 1.-t;
+    // Cubic growth envelope and an everted rim on the dried valves.
+    float r=.14*u*u*u+3.*1.57*t*u*u+3.*.61*t*t*u+.32*t*t*t;
+    dRdy=(4.29*u*u-5.76*t*u-.87*t*t)/2.02;
+    float v=max(0.,t-.80);
+    dRdy+=6.*v/2.02;
+    return r+3.*v*v;
 }
 
 float capsuleProfileRadius(float y) {
@@ -214,7 +195,7 @@ float capsuleWallThickness(vec3 q) {
     float lowerT = mix(0.118, 0.062, smoothstep(0.0, 0.42, h));
     float midT = mix(lowerT, 0.036, smoothstep(0.38, 0.78, h));
     float upperT = mix(midT, 0.014, smoothstep(0.76, 0.98, h));
-    float ang = atan(q.z, q.x);
+    float ang = atan(q.z, q.x+1.e-8);
     float lobe = 0.5 + 0.5 * cos(5.0 * ang + 0.18 * q.y);
     float ribThick = mix(0.90, 1.08, lobe);
     return clamp(upperT * ribThick, 0.013, 0.135);
@@ -223,114 +204,65 @@ float capsuleWallThickness(vec3 q) {
 // Smooth outer shell SDF with analytical slope gradient normalization (|grad d| ~ 1.0)
 float capsuleOuterSmooth(vec3 q, out float outAng, out float outLobe) {
     float rCyl = length(q.xz);
-    float ang = atan(q.z, q.x);
+    float ang = atan(q.z, q.x+1.e-8);
     outAng = ang;
 
     float t = sat((q.y - 0.24) / 2.02);
     float dRdy;
     float profR = capsuleProfileRadiusEx(q.y, dRdy);
 
-    // 5 prominent carpel lobes with deep pinched longitudinal dehiscence suture furrows
-    float phase5 = 5.0 * ang + 0.18 * q.y;
-    float c5 = cos(phase5);
-    float s5 = sin(phase5);
-    float lobeShape = 0.5 + 0.5 * c5;
-    float suturePinch = pow(max(1.0 - lobeShape, 1e-6), 2.2);
-    float ribAmp = 0.088 * sin(t * PI) + 0.028 * smoothstep(0.65, 0.98, t);
-    float radialLobe = ribAmp * (0.48 * c5 - 0.48 * suturePinch);
-    outLobe = lobeShape;
-
-    // Gentle organic asymmetry
-    float organicWarp = 0.019 * sin(2.0 * ang + q.y * 1.85) * sin(t * PI);
-    float targetR = profR + radialLobe + organicWarp;
-
-    // Approximate tangential slope dR/dAng for exact Euclidean gradient scaling
-    float dRdAng = ribAmp * (-2.4 * s5) + 0.038 * cos(2.0 * ang + q.y * 1.85) * sin(t * PI);
-    float angSlope = dRdAng / max(rCyl, 0.22);
-    float invGrad = clamp(inversesqrt(1.0 + dRdy * dRdy + angSlope * angSlope * 0.35), 0.62, 1.0);
-
-    float dRad = (rCyl - targetR) * invGrad;
-    // Scalloped 5-pointed apical dehiscent crown tips
-    float dTop = q.y - 2.26 + 0.068 * (1.0 - lobeShape);
-    float dBot = 0.24 - q.y;
-    float dCaps = max(dTop, dBot);
-
-    return smax(dRad, dCaps, 0.056);
+    vec2 dir=q.xz/max(.001,rCyl);
+    vec3 grain=vec3(dir*6.,q.y*1.55);
+    float irregular=noise3D(grain)-.5;
+    float a=ang+.044*q.y+.041*irregular+.032*sin(3.*ang+q.y*2.);
+    float lobe=.5+.5*cos(5.*a);
+    outLobe=lobe;
+    float fold=exp(-lobe*13.);
+    float swelling=.10*sin(t*PI)+.065*smoothstep(.6,1.,t);
+    float bundle=noise3D(grain*vec3(4.,4.,1.4)+irregular)-.5;
+    float relief=swelling*(lobe-.42-.48*fold+.58*irregular+.22*bundle);
+    float radial=(rCyl-profR-relief)*inversesqrt(1.+dRdy*dRdy);
+    return max(radial,.24-q.y);
 }
 
-// Outer shell with sculpted longitudinal fibrous vascular ribs & weathered dry woody flutes
-float capsuleOuterSDF(vec3 q) {
-    float ang, lobe;
-    float dBase = capsuleOuterSmooth(q, ang, lobe);
-    float t = sat((q.y - 0.24) / 2.02);
-    float envelope = sin(t * PI);
-
-    // Ridged longitudinal vascular ribs + secondary fibrous flutes
-    float ridge1 = 1.0 - abs(sin(12.5 * ang + 0.35 * sin(q.y * 2.8 + ang * 2.0)));
-    float ridge2 = cos(35.0 * ang - 0.42 * q.y);
-    float fibers = 0.0135 * (ridge1 - 0.5) + 0.0045 * ridge2;
-    // Subtle dried woody shrinkage ripples along height
-    float dryRipple = 0.0040 * sin(q.y * 14.5 + 1.6 * cos(5.0 * ang));
-
-    return dBase - (fibers + dryRipple) * envelope;
-}
-
-// Organic split-shell cutaway wedge SDF
-// Positive = inside kept shell; Negative = inside removed cutaway opening.
-// Rotated slightly toward front-right so Hero balances rich weathered exterior ribs (left/sides)
-// with an inviting view into the hollow cavity, thin tapered rim, columella, and nestled seeds.
-float capsuleCutWedgeSDF(vec3 q, float openAmt) {
-    // At uOpen=0: natural ~64-deg dehiscent split; at uOpen=1: wide ~152-deg botanical half-section
-    float halfAng = mix(0.56, 1.34, sat(openAmt));
-
-    float h = sat((q.y - 0.36) / 1.88);
-    // Gentle organic fibrous split wave along height (cleaner surgical line at uOpen=1)
-    float edgeWave = mix(0.052, 0.012, sat(openAmt)) * sin(q.y * 4.6 + 0.5)
-                   + mix(0.022, 0.004, sat(openAmt)) * sin(q.y * 10.8);
-    // Teardrop dehiscence flare: narrower at bottom calyx, widening organically toward upper thin rim
-    float localHalf = halfAng * (0.68 + 0.36 * smoothstep(0.0, 0.72, h)) + edgeWave;
-
-    // Aim split opening toward front-right (offset slightly from camera so left exterior husk shines!)
-    vec2 dirCut = normalize(vec2(0.52, 0.854));
-    vec2 perpCut = vec2(-dirCut.y, dirCut.x);
-    vec2 rel = vec2(dot(q.xz, dirCut), abs(dot(q.xz, perpCut)));
-
-    float ca = cos(localHalf);
-    float sa = sin(localHalf);
-    vec2 nSide = vec2(-sa, ca);
-    float dSide = dot(rel, nSide);
-
-    // Organic U-shaped rounded bottom of the split tear (curves up gently toward the sides, no boxy shelf!)
-    float yBotBase = mix(0.52, 0.34, sat(openAmt));
-    float uCurve = 0.24 * rel.y * rel.y * mix(1.0, 0.35, sat(openAmt));
-    float dBotKeep = (yBotBase + uCurve) - q.y;
-
-    float dWedge = smax(dSide, dBotKeep, 0.045);
-    float axisMargin = mix(-0.04, -0.02, sat(openAmt));
-    dWedge = max(dWedge, axisMargin - rel.x);
-
-    return dWedge;
+// Keep a common mid-surface for both faces so the grooves cannot pierce the lip.
+float tear(vec3 q,float opened){
+    float r=length(q.xz);
+    vec2 dir=q.xz/max(r,.001);
+    float a=atan(q.z,q.x+1.e-8);
+    float h=sat((q.y-.47)/1.76);
+    float w=fbm3(vec3(q.y*14.,3.*dot(dir,vec2(-.854,.52)),3.2))-.44;
+    float side=dot(dir,vec2(-.854,.52));
+    float breadth=.49+.078*sin(5.*h)+.17*h+.09*sin(q.y*5.+side*2.)+.088*w;
+    float halfAngle=mix(breadth,1.34,opened);
+    float gap=abs(side)*cos(halfAngle)-dot(dir,vec2(.52,.854))*sin(halfAngle);
+    float lower=mix(.51,.34,opened)+side*side*.57-q.y+.04*w;
+    float opening=smax(gap*r,lower,.108);
+    float phase=5.*(a+.092+.026*sin(3.*a+4.2));
+    float l=.5+.5*cos(phase);
+    float apex=2.15+.085*sin(2.*a+.5)+.067*cos(3.*a)-.43*exp(-l*9.)+.127*(fbm3(vec3(dir*12.,1.7))-.45);
+    return max(-opening,(q.y-apex)*.43);
 }
 
 // Grounded woody pedicel stem & closely-cupping dried calyx bracts
 float capsuleBaseAndCalyxSDF(vec3 q) {
     float stem = sdCapsule(q, vec3(0.0, -0.04, 0.0), vec3(0.0, 0.34, 0.0), 0.11 + 0.058 * smoothstep(0.12, 0.34, q.y));
-    float basePad = sdEllipsoid(q - vec3(0.0, 0.025, 0.0), vec3(0.175, 0.072, 0.165));
+    float basePad = sdEllipsoid(q-vec3(.01,.008,.005),vec3(.143,.104,.138));
     // Fluted woody stem ribs
-    float stemRib = 0.010 * cos(10.0 * atan(q.z, q.x)) * smoothstep(0.02, 0.32, q.y);
+    float stemRib = 0.010 * cos(10.0 * atan(q.z, q.x+1.e-8)) * smoothstep(0.02, 0.32, q.y);
     float d = smin(stem - stemRib, basePad, 0.048);
 
     // 5 weathered woody calyx bracts cupping tightly along the lower capsule curve (tucked, organic, non-spiky)
-    float ang = atan(q.z, q.x);
+    float ang = atan(q.z, q.x+1.e-8);
     float rCyl = length(q.xz);
     float sector = mod(ang + PI / 5.0, TAU / 5.0) - PI / 5.0;
-    float tS = sat((q.y - 0.22) / 0.38);
-    float sepalW = 0.26 * (1.0 - 0.68 * tS * tS);
+    float tS = sat((q.y - 0.22) / 0.29);
+    float sepalW = 0.21 * (1.0 - 1.04 * tS * tS);
     float sepalArc = abs(sector) * max(rCyl, 0.12) - sepalW * 0.52;
     // Hug the lower capsule belly closely and curl gently inward at tips instead of poking outward
-    float hugR = capsuleProfileRadius(q.y) + 0.014 + 0.022 * sin(tS * PI);
+    float hugR = capsuleProfileRadius(q.y) + 0.006 + 0.016 * sin(tS * PI);
     float sepalThick = mix(0.038, 0.020, tS);
-    float dSepal = smax(abs(rCyl - hugR) - sepalThick, smax(sepalArc, max(0.22 - q.y, q.y - 0.58), 0.018), 0.015);
+    float dSepal = smax(abs(rCyl - hugR) - sepalThick, smax(sepalArc, max(0.22 - q.y, q.y - 0.60), 0.018), 0.015);
     d = smin(d, dSepal * 0.85, 0.038);
     return d;
 }
@@ -341,14 +273,14 @@ float capsuleInteriorSDF(vec3 q, out int interiorId) {
 
     // 1. Slender gnarled dry woody columella stalk rising from basal receptacle
     vec3 qc = q;
-    qc.x -= 0.028 * sin(q.y * 4.0 + 0.4);
+    qc.x -= 0.028 * sin(q.y * 4.0 + 0.4)+.085*smoothstep(1.15,1.7,q.y)+.008*sin(23.*q.y);
     qc.z -= 0.020 * cos(q.y * 3.3);
     float hCol = sat((q.y - 0.34) / 1.32);
-    float rCol = mix(0.084, 0.028, hCol) + 0.006 * cos(5.0 * atan(qc.z, qc.x) + q.y * 2.2);
-    float dCol = sdCapsule(qc, vec3(0.0, 0.34, 0.0), vec3(0.0, 1.62, 0.0), rCol);
-    // Organic swollen placenta seed-attachment cushion & softly rounded stigma apex
+    float rCol = mix(0.084, 0.018, hCol) + 0.006 * cos(5.0 * atan(qc.z, qc.x+1.e-8) + q.y * 2.2);
+    float dCol = sdCapsule(qc, vec3(0.0, 0.34, 0.0), vec3(0.0, 1.57, 0.0), rCol);
+    // Placental cushion and remnant of the style
     float dNode = sdEllipsoid(qc - vec3(0.0, 0.74, 0.0), vec3(0.095, 0.14, 0.095));
-    float dTip = sdEllipsoid(qc - vec3(0.0, 1.63, 0.0), vec3(0.036, 0.055, 0.036));
+    float dTip = sdEllipsoid(qc - vec3(0.0, 1.575, 0.0), vec3(0.018, 0.029, 0.018));
     dCol = smin(dCol, dNode, 0.048);
     dCol = smin(dCol, dTip, 0.025);
 
@@ -359,34 +291,32 @@ float capsuleInteriorSDF(vec3 q, out int interiorId) {
         vec2 sdDir = vec2(cos(sa), sin(sa));
         vec2 sdPerp = vec2(-sdDir.y, sdDir.x);
         float along = dot(q.xz, sdDir);
-        float warp = 0.040 * sin(along * 5.2 + q.y * 3.0 + float(i) * 1.7);
+        float warp = .020*sin(22.*along+q.y*16.)+.032 * sin(along * 5.2 + q.y * 3.0 + float(i) * 1.7);
         float across = abs(dot(q.xz, sdPerp) - warp);
         float hS = sat((q.y - 0.42) / 1.02);
         // Softly scalloped parchment membrane radiating backward toward inner locule wall
-        float maxReach = 0.28 * sin(hS * PI) * (1.12 - 0.42 * hS) + 0.016 * sin(q.y * 9.0 + float(i));
+        float maxReach = 0.36 * sin(hS * PI) * (1.12 - 0.42 * hS) + 0.055 * sin(q.y * 15.0 + float(i)) + .08*(noise3D(q*16.)-.5);
         // Sturdy representable root tapering gracefully to a thin papery rim (no floating fragments at 64^3)
         float sepThick = mix(0.022, 0.012, sat(along / 0.26));
         float dWing = smax(across - sepThick, smax(-0.02 - along, max(along - maxReach, max(0.44 - q.y, q.y - 1.44)), 0.016), 0.010);
         dSepta = min(dSepta, dWing);
     }
-    float dStruct = smin(dCol, dSepta, 0.032);
+    float dStruct = smin(dCol, dSepta, 0.016);
 
-    // 3. Three nestled dark mahogany-chestnut teardrop seeds resting in the lower hollow chamber
-    vec3 s0 = q - vec3(-0.14, 0.62, 0.14);
-    s0.xy = rot2(0.44) * s0.xy;
-    float dSeed0 = sdEllipsoid(s0, vec3(0.084, 0.122, 0.070));
-
-    vec3 s1 = q - vec3(0.16, 0.59, 0.11);
-    s1.xy = rot2(-0.50) * s1.xy;
-    s1.yz = rot2(0.26) * s1.yz;
-    float dSeed1 = sdEllipsoid(s1, vec3(0.080, 0.115, 0.066));
-
-    vec3 s2 = q - vec3(0.04, 0.57, 0.25);
-    s2.yz = rot2(-0.52) * s2.yz;
-    s2.xz = rot2(0.35) * s2.xz;
-    float dSeed2 = sdEllipsoid(s2, vec3(0.076, 0.108, 0.064));
-
-    float dSeeds = min(dSeed0, min(dSeed1, dSeed2));
+    // The retained seeds are borne on short funicles coming off the placenta.
+    float dSeeds=2.;
+    for(int j=0;j<3;j++){
+        vec3 center=j==0?vec3(-.103,.72,.18):j==1?vec3(.198,.85,.103):vec3(.093,.616,.234);
+        vec3 attach=vec3(.01,center.y+.072,.0);
+        vec3 axis=normalize(attach-center);
+        vec3 side=normalize(cross(vec3(0,1,0),axis));
+        vec3 v=q-center;
+        vec3 b=vec3(dot(v,side),dot(v,axis),dot(v,cross(axis,side)));
+        float width=1.-.29*clamp(b.y/.14,-1.,1.);
+        float d=sdEllipsoid(b,vec3(.10*width,.142,.085*width));
+        dSeeds=min(dSeeds,d);
+        dStruct=smin(dStruct,sdCapsule(q,attach,center+.11*axis,.021),.015);
+    }
 
     if (dSeeds < dStruct) {
         interiorId = 2; // nestled seed
@@ -409,21 +339,10 @@ float capsuleAnalyticSDF(vec3 p, float openAmt) {
 
     float ang, lobe;
     float dOuterSmooth = capsuleOuterSmooth(q, ang, lobe);
-    float dOuter = capsuleOuterSDF(q);
     float wallT = capsuleWallThickness(q);
-
-    // Inner hollow chamber offset inward by tapered wallT
-    float dInner = dOuterSmooth + wallT;
-    dInner = max(dInner, 0.42 - q.y);
-    // Natural apical dehiscence opening at the top crown
-    float dApexPore = length(q.xz) - 0.18 - 0.08 * sat((q.y - 1.90) / 0.36);
-    dInner = min(dInner, max(dApexPore, 1.96 - q.y));
-
-    float dShell = smax(dOuter, -dInner, 0.005);
-
-    // Split-shell cutaway wedge revealing hollow chamber & wall-thickness taper
-    float dCut = capsuleCutWedgeSDF(q, openAmt);
-    float dSplitShell = smax(dShell, -dCut, 0.006);
+    float dInner=smax(dOuterSmooth+wallT,.415+.26*dot(q.xz,q.xz)-q.y,.067);
+    float dShell=smax(dOuterSmooth,-dInner,.005);
+    float dSplitShell=smax(dShell,tear(q,openAmt),.003);
 
     // Grounded woody base & calyx bracts
     float dBase = capsuleBaseAndCalyxSDF(q);
@@ -499,7 +418,7 @@ HitInfo marchAnalytic(vec3 ro, vec3 rd, float openAmt) {
         const float hitEps = 0.0008;
         const float minStep = 0.00035; // < 0.5 * hitEps (prompt.md H.3)
 
-        for (int i = 0; i < 115; i++) {
+        for (int i = 0; i < 190; i++) {
             vec3 p = ro + rd * t;
             float d = capsuleAnalyticSDF(p, openAmt);
             if (d < hitEps) {
@@ -678,7 +597,7 @@ float calcSoftShadow(vec3 ro, vec3 rd, float openAmt, float tMin, float tMax, fl
         float h = capsuleAnalyticSDF(p, openAmt);
         if (h < 0.0006) return 0.0;
         res = min(res, k * h / t);
-        t += clamp(h * 0.65, 0.015, 0.25);
+        t += clamp(h * 0.73, 0.012, 0.23);
         if (t > tMax) break;
     }
     return sat(res);
@@ -699,41 +618,7 @@ float calcAO(vec3 p, vec3 N, float openAmt) {
 // --- Studio Environment & PBR Shading ---
 
 vec3 studioEnv(vec3 rd) {
-    float y = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-    // Warm-neutral museum botanical studio cyclorama
-    vec3 lowCol = vec3(0.24, 0.225, 0.205);
-    vec3 midCol = vec3(0.42, 0.415, 0.405);
-    vec3 topCol = vec3(0.62, 0.64, 0.66);
-
-    if (uLightMode == 1) {
-        lowCol = vec3(0.24);
-        midCol = vec3(0.42);
-        topCol = vec3(0.64);
-    } else if (uLightMode == 2) {
-        lowCol = vec3(0.17, 0.165, 0.16);
-        midCol = vec3(0.29, 0.295, 0.30);
-        topCol = vec3(0.45, 0.47, 0.49);
-    } else if (uLightMode == 3) {
-        lowCol = vec3(0.20, 0.175, 0.15);
-        midCol = vec3(0.36, 0.33, 0.29);
-        topCol = vec3(0.56, 0.53, 0.49);
-    }
-
-    vec3 env = mix(lowCol, midCol, smoothstep(0.0, 0.48, y));
-    env = mix(env, topCol, smoothstep(0.48, 1.0, y));
-
-    vec3 boxDir = normalize(vec3(-0.35, 0.85, 0.38));
-    float sb = pow(max(dot(rd, boxDir), 0.0), 14.0);
-    vec3 sbCol = (uLightMode == 1) ? vec3(0.38) : vec3(0.42, 0.40, 0.36);
-    env += sbCol * sb;
-
-    if (uLightMode == 3) {
-        vec3 backDir = normalize(vec3(0.15, 0.34, -0.92));
-        float glow = pow(max(dot(rd, backDir), 0.0), 7.0);
-        env += vec3(0.75, 0.56, 0.34) * glow;
-    }
-
-    return env;
+    return vec3(.031,.045,.042)*(.9+.43*rd.x-1.25*rd.y);
 }
 
 float ggxD(float ndh, float rough) {
@@ -801,278 +686,112 @@ vec3 shadeSpecimenPBR(
     vec3 p, vec3 N, vec3 V, bool isBench, float openAmt,
     bool clayOverride, vec3 overrideAlbedo, float gridOverlayAmt, float dx
 ) {
-    vec3 albedo = vec3(0.5);
-    float rough = 0.72;
-    float f0 = 0.032;
-    float sssStrength = 0.0;
-    float localWallT = 0.12;
-    float velvetStrength = 0.0;
-
-    if (isBench) {
-        float grain = fbm3(vec3(p.xz * 3.2, 1.7));
-        float fineG = noise3D(vec3(p.xz * 18.0, 4.1));
-        float radial = exp(-dot(p.xz, p.xz) * 0.055);
-        albedo = mix(vec3(0.32, 0.31, 0.295), vec3(0.50, 0.48, 0.455), radial);
-        albedo *= (0.93 + 0.10 * grain + 0.04 * fineG);
-        rough = 0.80;
-        f0 = 0.025;
-        if (uLightMode == 1 || clayOverride) {
-            float g = dot(albedo, vec3(0.299, 0.587, 0.114));
-            albedo = vec3(g);
-        }
-    } else {
-        vec3 q = toCapsuleLocal(p);
-        float ang, lobe;
-        float dOuterSmooth = capsuleOuterSmooth(q, ang, lobe);
-        float dOuter = capsuleOuterSDF(q);
-        localWallT = capsuleWallThickness(q);
-        float dInner = max(dOuterSmooth + localWallT, 0.42 - q.y);
-        float dCut = capsuleCutWedgeSDF(q, openAmt);
-        float dBase = capsuleBaseAndCalyxSDF(q);
-        int intId;
-        float dInterior = capsuleInteriorSDF(q, intId);
-
-        // Smooth, unbiased botanical zone masks (eliminates bright inner-wall pixel bleed in dark outer grooves!)
-        bool isInteriorStruct = (dInterior < 0.007);
-        float baseMask = (1.0 - smoothstep(0.005, 0.014, dBase)) * (1.0 - smoothstep(0.54, 0.64, q.y));
-        float cutRimMask = (1.0 - smoothstep(0.004, 0.013, abs(dCut))) * (1.0 - baseMask);
-        float innerMask = smoothstep(-0.003, 0.003, abs(dOuter) - abs(dInner)) * (1.0 - baseMask) * (1.0 - cutRimMask);
-
-        // High-frequency longitudinal woody vascular fibers, dry checks & fine parchment grain
-        vec2 cAng = vec2(cos(ang), sin(ang));
-        float fibers = fbm4(vec3(cAng * 18.0, q.y * 2.4));
-        float fineFibers = fbm4(vec3(cAng * 58.0 + fibers * 1.9, q.y * 6.0));
-        float ultraFibers = fbm3(vec3(cAng * 128.0 + fineFibers * 2.2, q.y * 12.5));
-        // Sharp ridged longitudinal vascular fiber bundles + subtle dry transverse woody checks
-        float vascA = pow(max(1.0 - abs(sin(36.0 * ang + fibers * 2.8 + q.y * 1.4)), 1e-6), 2.2);
-        float vascB = pow(max(1.0 - abs(sin(86.0 * ang + fineFibers * 3.4 - q.y * 2.2)), 1e-6), 2.5);
-        float microStrand = 0.56 * vascA + 0.44 * vascB;
-        float microGrain = noise3D(vec3(cAng * 115.0, q.y * 30.0));
-        float weatherNoise = fbm3(q * 3.6 + vec3(2.1, 0.0, 5.4));
-        float weatherPatch = fbm4(q * 14.5 + vec3(5.7, 2.3, 1.4));
-        float speckle = fbm3(q * 38.0 + vec3(7.3, 1.9, 4.1));
-        float crackField = fbm3(vec3(cAng * 44.0 + fibers * 1.5, q.y * 3.5 + 3.3));
-        float crackMask = smoothstep(0.72, 0.86, crackField);
-        float dryCheck = smoothstep(0.76, 0.90, noise3D(vec3(cAng * 16.0, q.y * 44.0 + fibers * 2.0)));
-
-        // Tactile normal perturbation with NaN-safe tangent frame guard on vertical split rims
-        if (!clayOverride) {
-            vec3 tAxis = normalize(vec3(-sin(ang), 0.0, cos(ang)));
-            vec3 bRaw = cross(N, tAxis);
-            vec3 bAxis = (dot(bRaw, bRaw) > 1e-6) ? normalize(bRaw) : vec3(0.0, 1.0, 0.0);
-            float bumpAmt = mix(0.32, 0.085, innerMask);
-            bumpAmt = mix(bumpAmt, 0.16, cutRimMask);
-            float fdx = (fineFibers - 0.5) * 1.15 + (ultraFibers - 0.5) * 1.0 + (microStrand - 0.38) * 0.90 - crackMask * 0.72;
-            float fdy = (fibers - 0.5) * 0.42 + (microGrain - 0.5) * 0.40 - dryCheck * 0.45;
-            N = normalize(N + (tAxis * fdx + bAxis * fdy) * bumpAmt);
-        }
-
-        if (isInteriorStruct) {
-            if (intId == 2) {
-                // Nestled dark mahogany-chestnut teardrop seeds with rich satin sheen
-                float seedVar = fbm3(q * 22.0);
-                vec3 seedDark = vec3(0.16, 0.055, 0.028);
-                vec3 seedWarm = vec3(0.36, 0.145, 0.058);
-                albedo = mix(seedDark, seedWarm, smoothstep(0.25, 0.80, seedVar));
-                float hilum = smoothstep(0.57, 0.62, q.y) * smoothstep(0.68, 0.62, q.y);
-                albedo = mix(albedo, vec3(0.66, 0.54, 0.36), hilum * 0.28);
-                rough = 0.32;
-                f0 = 0.048;
-                sssStrength = 0.06;
-            } else {
-                // Gnarled dry woody central columella & papery partial septa
-                vec3 colDark = vec3(0.38, 0.28, 0.17);
-                vec3 colPale = vec3(0.68, 0.58, 0.42);
-                albedo = mix(colDark, colPale, smoothstep(0.22, 0.82, fibers * 0.7 + fineFibers * 0.3));
-                albedo *= (0.85 + 0.24 * weatherNoise);
-                rough = 0.82;
-                f0 = 0.024;
-                sssStrength = 0.38;
-                velvetStrength = 0.20;
-            }
-        } else {
-            // Compute exterior weathered woody husk, inner papery endocarp, cut rim & woody base,
-            // then blend smoothly so transitions across the split lip and deep sutures are artifact-free!
-            float hGrad = sat((q.y - 0.30) / 1.92);
-
-            // 1. Exterior weathered woody husk (crisp fibrous grain, reduced blurry blotchiness)
-            vec3 deepSuture = vec3(0.10, 0.064, 0.040);
-            vec3 darkBark = vec3(0.21, 0.140, 0.088);
-            vec3 weatheredWood = vec3(0.37, 0.275, 0.182);
-            vec3 bleachedDrift = vec3(0.56, 0.49, 0.39);
-            float sutureCrease = pow(max(1.0 - lobe, 1e-6), 3.8);
-            float vascRib = 1.0 - abs(sin(12.5 * ang + 0.35 * sin(q.y * 2.8 + ang * 2.0)));
-            vec3 extCol = mix(darkBark, weatheredWood, smoothstep(0.16, 0.82, weatherNoise * 0.42 + vascRib * 0.38 + fineFibers * 0.34));
-            float bleachMask = smoothstep(0.48, 0.86, weatherPatch * 0.38 + ultraFibers * 0.34 + microStrand * 0.24 + lobe * 0.18 + hGrad * 0.16);
-            extCol = mix(extCol, bleachedDrift, bleachMask * 0.68);
-            extCol = mix(extCol, deepSuture, sutureCrease * 0.84);
-            extCol *= (0.72 + 0.24 * fineFibers + 0.18 * ultraFibers + 0.26 * microStrand) * (0.90 + 0.18 * microGrain);
-            extCol = mix(extCol, vec3(0.075, 0.048, 0.032), clamp(crackMask * 0.72 + dryCheck * 0.28, 0.0, 0.82));
-            extCol *= mix(0.84, 1.08, smoothstep(0.30, 0.76, speckle));
-            float extRough = mix(0.90, 0.68, lobe * 0.36 + microStrand * 0.44);
-
-            // 2. Matte velvety cream-parchment hollow endocarp interior
-            float hIn = sat((q.y - 0.42) / 1.78);
-            vec3 deepCup = vec3(0.46, 0.37, 0.25);
-            vec3 paleParch = vec3(0.75, 0.67, 0.52);
-            vec3 inCol = mix(deepCup, paleParch, smoothstep(0.0, 0.68, hIn));
-            float vein = 0.5 + 0.5 * cos(30.0 * ang + fibers * 2.2);
-            inCol *= (0.87 + 0.14 * fineFibers + 0.08 * ultraFibers + 0.06 * vein + 0.05 * microStrand) * (0.92 + 0.14 * weatherNoise);
-            float seamIn = pow(max(1.0 - lobe, 1e-6), 3.4);
-            inCol *= (1.0 - 0.28 * seamIn);
-
-            // 3. Exposed 3-layer cleaved fibrous wood cross-section along split capsule lip
-            float wallPos = sat(-dOuter / max(localWallT, 0.005));
-            vec3 outerEpiderm = vec3(0.18, 0.115, 0.068);
-            vec3 woodyCore = vec3(0.60, 0.45, 0.26);
-            vec3 innerLayer = vec3(0.80, 0.72, 0.56);
-            vec3 rimCol = mix(outerEpiderm, woodyCore, smoothstep(0.06, 0.24, wallPos));
-            rimCol = mix(rimCol, innerLayer, smoothstep(0.70, 0.96, wallPos));
-            // Fine fibrous vascular bundle specks exposed on cleaved lip face
-            float poreSpeck = 0.82 + 0.32 * ultraFibers + 0.16 * microStrand;
-            rimCol *= poreSpeck;
-
-            // 4. Weathered gnarled woody pedicel & tucked calyx bracts
-            vec3 baseCol = mix(vec3(0.14, 0.095, 0.062), vec3(0.32, 0.23, 0.15), smoothstep(0.20, 0.68, fibers));
-            baseCol = mix(baseCol, vec3(0.48, 0.41, 0.32), smoothstep(0.55, 0.88, fineFibers * 0.65 + weatherNoise * 0.45));
-
-            // Smooth anatomical composition
-            albedo = mix(extCol, inCol, innerMask);
-            albedo = mix(albedo, rimCol, cutRimMask);
-            albedo = mix(albedo, baseCol, baseMask);
-
-            rough = mix(extRough, 0.92, innerMask);
-            rough = mix(rough, 0.68, cutRimMask);
-            rough = mix(rough, 0.86, baseMask);
-
-            f0 = mix(0.024, 0.014, innerMask);
-            f0 = mix(f0, 0.030, cutRimMask);
-
-            sssStrength = mix(0.80, 0.92, innerMask);
-            sssStrength = mix(sssStrength, 0.64, cutRimMask) * (1.0 - baseMask);
-            velvetStrength = mix(0.12, 0.28, innerMask) * (1.0 - baseMask);
-        }
-
-        if (clayOverride) {
-            albedo = overrideAlbedo;
-            rough = 0.60;
-            sssStrength = 0.0;
-            velvetStrength = 0.0;
-        }
-
-        // Optional subtle 3D voxel lattice grid lines on sampled reconstructions
-        if (gridOverlayAmt > 0.001) {
-            vec3 gCoord = (p - GRID_MIN) / dx - uSubvoxelOffset;
-            vec3 cellDist = abs(fract(gCoord + 0.5) - 0.5);
-            float minEdge = min(min(cellDist.x, cellDist.y), cellDist.z);
-            float line = 1.0 - smoothstep(0.0, 0.072, minEdge);
-            vec3 gridTint = (uLightMode == 1) ? vec3(0.28) : vec3(0.16, 0.40, 0.52);
-            albedo = mix(albedo, gridTint, line * gridOverlayAmt * 0.42);
-        }
-
-        if (uLightMode == 1) {
-            albedo = isBench ? albedo : vec3(0.52);
-            rough = 0.58;
-            sssStrength = 0.0;
-            velvetStrength = 0.0;
-        }
+    vec3 L=normalize(uLightMode==3?vec3(.45,.56,-1.):uLightMode==2?vec3(-1.,.19,.22):vec3(-.71,.94,.61));
+    vec3 B=normalize(vec3(.65,.64,-.88));
+    float dist=length(p.xz);
+    if(isBench && dist>5.)return studioEnv(-V);
+    float sh=1.;
+    float ao=calcAO(p,N,openAmt);
+    if(isBench){
+        // Integrate the penumbra of the broad overhead source over the ovoid.
+        vec3 axis=normalize(L*vec3(1.,1.4,1.));
+        vec3 rel=p-vec3(-.095,1.05,.04);
+        float along=max(0.,-dot(rel,axis));
+        float clearance=length(rel+axis*along);
+        sh=smoothstep(.43,1.01+.245*along,clearance);
+        float grit=fbm3(p*48.)+.55*fbm3(p*175.);
+        vec3 c=vec3(.081,.084,.070)*(.74+.41*grit)*(.32+.68*sh)*ao;
+        c*=1.-.74*exp(-dist*3.8);
+        return mix(c,studioEnv(-V),smoothstep(1.,5.,dist));
     }
-
-    // --- Studio Lighting Rig per uLightMode ---
-    vec3 keyDir, fillDir, rimDir;
-    vec3 keyCol, fillCol, rimCol;
-    float envGain = 1.0;
-
-    if (uLightMode == 1) {
-        keyDir = normalize(vec3(-0.62, 0.72, 0.55));
-        fillDir = normalize(vec3(0.75, 0.38, 0.48));
-        rimDir = normalize(vec3(0.42, 0.62, -0.78));
-        keyCol = vec3(2.45);
-        fillCol = vec3(0.74);
-        rimCol = vec3(0.95);
-        envGain = 0.84;
-    } else if (uLightMode == 2) {
-        // Dramatic low-angle raking key light carving longitudinal woody ribs & thin rim
-        keyDir = normalize(vec3(-0.92, 0.22, 0.32));
-        fillDir = normalize(vec3(0.80, 0.40, 0.42));
-        rimDir = normalize(vec3(0.54, 0.48, -0.69));
-        keyCol = vec3(3.25, 2.94, 2.52);
-        fillCol = vec3(0.48, 0.54, 0.64);
-        rimCol = vec3(1.15, 1.05, 0.92);
-        envGain = 0.72;
-    } else if (uLightMode == 3) {
-        // Strong warm backlight driving thin-wall translucency through the tapered shell
-        keyDir = normalize(vec3(0.22, 0.40, -0.89));
-        fillDir = normalize(vec3(-0.56, 0.52, 0.64));
-        rimDir = normalize(vec3(-0.76, 0.44, -0.48));
-        keyCol = vec3(3.80, 3.00, 2.05);
-        fillCol = vec3(0.84, 0.90, 1.02);
-        rimCol = vec3(1.75, 1.42, 0.98);
-        envGain = 0.82;
-    } else {
-        keyDir = normalize(vec3(-0.44, 0.74, 0.50));
-        fillDir = normalize(vec3(0.76, 0.38, 0.48));
-        rimDir = normalize(vec3(0.46, 0.60, -0.76));
-        keyCol = vec3(2.70, 2.54, 2.30);
-        fillCol = vec3(0.72, 0.78, 0.88);
-        rimCol = vec3(1.24, 1.15, 1.00);
-        envGain = 0.88;
+    sh=calcSoftShadow(p+N*.009,L,openAmt,.016,4.,5.);
+    vec3 q=toCapsuleLocal(p);
+    float a,l;
+    float d=capsuleOuterSmooth(q,a,l);
+    int id;
+    float inner=capsuleInteriorSDF(q,id);
+    float wall=capsuleWallThickness(q);
+    vec2 dir=q.xz/max(.001,length(q.xz));
+    vec3 grain=vec3(dir*7.,q.y*1.3);
+    float weather=fbm4(q*5.7);
+    float twist=.034*(noise3D(grain)-.5)+.009*(noise3D(q*16.)-.5);
+    vec2 strand=rot2(twist)*dir;
+    vec3 g=vec3(strand,q.y);
+    float vein=fbm3(g*vec3(36.,36.,3.));
+    float hair=noise3D(g*vec3(185.,185.,14.));
+    float pulp=fbm3(q*117.);
+    // Patchy losses of the outer epidermis expose pale bundles.
+    float scab=fbm4(q*10.+2.3*weather)+.19*(pulp-.47);
+    float oxidized=smoothstep(.52,.66,scab+.17*(.6-l));
+    float freckles=smoothstep(.58,.87,noise3D(q*127.)+.43*(scab-.56));
+    float fissure=smoothstep(.69,.83,noise3D(g*vec3(71.,71.,5.)+weather));
+    float bleached=smoothstep(.27,.68,.54*weather+.46*vein+.16*l);
+    vec3 alb=mix(vec3(.085,.027,.009),vec3(.44,.289,.149),bleached);
+    alb=mix(alb,vec3(.091,.032,.011),.63*oxidized);
+    alb*=1.-.47*freckles*(.27+oxidized)-.37*fissure;
+    float interiorWall=0.;
+    float retained=0.;
+    // Fine connections between longitudinal bundles, elongated along the carpel.
+    vec2 net=vec2(a*15.9154943,q.y*8.)+vec2(.92*weather,1.8*weather+.52*vein);
+    vec2 cell=floor(net);
+    float f1=9.,f2=9.;
+    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+        vec2 site=cell+vec2(i,j);
+        vec2 seed=vec2(mod(site.x,100.),site.y);
+        vec2 delta=site+.12+.76*vec2(hash13(vec3(seed,4.)),hash13(vec3(seed,7.)))-net;
+        float dst=dot(delta,delta);
+        f2=min(f2,max(f1,dst));
+        f1=min(f1,dst);
     }
+    float lace=(1.-smoothstep(.005,.097,f2-f1))*smoothstep(.31,.63,weather);
+    alb*=1.+.34*lace;
 
-    float shK = isBench ? 11.0 : 5.5;
-    float shKey = calcSoftShadow(p + N * 0.014, keyDir, openAmt, 0.025, 7.5, shK);
-    // Soft ambient studio light wrap prevents harsh floating light-spot blotches inside the concave cavity
-    if (!isBench) shKey = mix(0.22, 1.0, shKey);
-    float shRim = calcSoftShadow(p + N * 0.014, rimDir, openAmt, 0.025, 6.5, 8.0);
-    float ao = calcAO(p, N, openAmt);
-
-    vec3 Lo = vec3(0.0);
-    Lo += evalLight(N, V, keyDir, keyCol, albedo, rough, f0, shKey);
-    Lo += evalLight(N, V, fillDir, fillCol, albedo, rough, f0, 0.65 + 0.35 * ao);
-    Lo += evalLight(N, V, rimDir, rimCol, albedo, rough, f0, shRim);
-
-    vec3 R = reflect(-V, N);
-    vec3 envDiff = studioEnv(N) * 0.62 + studioEnv(normalize(N + vec3(0.0, 0.7, 0.0))) * 0.38;
-    vec3 envSpec = studioEnv(R);
-    float fres = f0 + (1.0 - f0) * pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 5.0);
-
-    float specAtten = (1.0 - rough) * (1.0 - rough);
-    Lo += albedo * envDiff * ao * envGain * 0.84;
-    Lo += envSpec * fres * specAtten * mix(ao, 1.0, 0.35) * envGain * 0.45;
-
-    // Subtle warm tabletop bounce onto underside of capsule (prevents crushed dark bases)
-    if (!isBench) {
-        float downMask = sat(-N.y * 0.5 + 0.5);
-        float benchProx = exp(-p.y * 1.10);
-        vec3 bounceTint = (uLightMode == 1) ? vec3(0.26) : vec3(0.32, 0.28, 0.23);
-        Lo += albedo * bounceTint * downMask * (0.40 + 0.60 * benchProx) * mix(ao, 1.0, 0.25);
+    float bundleWeight=1.;
+    float rough=.73;
+    float trans=0.;
+    vec3 T=vec3(-dir.y,0.,dir.x);
+    if(inner<.003+gridOverlayAmt*dx){
+        alb=vec3(.61,.442,.245)*(.49+fbm3(q*vec3(55.,6.,55.)));
+        bundleWeight=.075;
+        T*=.06;
+        if(id==2){
+            alb=mix(vec3(.033,.006,.003),vec3(.166,.052,.022),smoothstep(.25,.65,fbm4(q*18.)));
+            rough=.385; retained=1.;
+            T*=.22;
+        }
+    }else if(q.y>.45){
+        float cavity=smoothstep(.18,.81,-d/wall);
+        interiorWall=cavity;
+        float exposed=1.-smoothstep(.001,.014,abs(tear(q,openAmt)));
+        bundleWeight=1.-.78*cavity;
+        float stain=smoothstep(.47,.70,scab)*(.27+.6*(1.-l));
+        alb=mix(alb,vec3(.69,.554,.374)*(.64+.79*weather+.27*lace)*(1.-.71*stain),cavity);
+        alb=mix(alb,vec3(.77,.555,.26),exposed*.87);
+        trans=exp(-wall*28.)*(.55+.8*vein);
+        T*=1.-.82*cavity;
     }
-
-    // Physically grounded Beer-Lambert thin-wall subsurface translucency
-    if (!isBench && sssStrength > 0.001) {
-        float trans = exp(-localWallT * 30.0);
-        float backView = pow(sat(dot(V, -keyDir + N * 0.30)), 2.4);
-        float wrap = sat((dot(N, keyDir) + 0.45) / 1.45);
-        float rimTrans = pow(sat(dot(V, -rimDir + N * 0.25)), 2.2);
-        vec3 sssTint = vec3(1.00, 0.62, 0.24);
-        float modeBoost = (uLightMode == 3) ? 2.85 : 0.68;
-        Lo += albedo * sssTint * keyCol * (backView * 0.76 + wrap * 0.16) * trans * sssStrength * modeBoost * 0.62;
-        Lo += albedo * sssTint * rimCol * rimTrans * trans * sssStrength * 0.26;
+    if(q.y<.47 && inner>.003){bundleWeight*=.28;T*=.18;}
+    alb*=max(.2,1.+bundleWeight*(.72*(vein-.45)+.59*(hair-.5))+.78*(pulp-.45));
+    if(clayOverride){alb=overrideAlbedo;T*=0.;trans=0.;}
+    vec3 n=normalize(N+T*(.54*(hair-.5)+.49*(vein-.44))+vec3(0.,.19*(pulp-.44),0.));
+    float rim=calcSoftShadow(p+N*.011,B,openAmt,.022,4.,6.);
+    vec3 c=evalLight(n,V,L,vec3(3.55,3.15,2.66),alb,rough,.029,sh);
+    c+=evalLight(n,V,B,vec3(2.66,2.03,1.41),alb,rough,.036,rim);
+    c+=alb*(vec3(.10,.114,.122)*(.68+.32*n.y)+vec3(.067,.026,.007))*ao*ao;
+    c+=alb*vec3(1.,.51,.17)*trans*(.24+.94*sat(-dot(n,B)))*(uLightMode==3?2.8:.85);
+    // Broad reflection from the open side of the chamber.
+    vec3 fill=normalize(vec3(.44,.48,1.));
+    float access=calcSoftShadow(p+N*.008,fill,openAmt,.018,3.,3.);
+    c+=evalLight(n,V,fill,vec3(.68,.64,.59),alb,rough,.034,access);
+    if(inner<.003+gridOverlayAmt*dx){
+        c+=alb*vec3(.22,.171,.135)*(.35+.65*ao);
+        vec3 R=reflect(-V,n);
+        c+=retained*vec3(.19,.16,.128)*pow(sat(dot(R,normalize(vec3(-.21,.68,1.)))),31.);
     }
-
-    // Velvety parchment sheen on inner cavity walls
-    if (!isBench && velvetStrength > 0.001) {
-        float grazing = pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 2.5);
-        vec3 velvetCol = vec3(0.42, 0.34, 0.23);
-        Lo += velvetCol * grazing * velvetStrength * ao * 0.36;
-    }
-
-    if (isBench) {
-        float benchFade = smoothstep(5.0, 17.5, length(p.xz));
-        Lo = mix(Lo, studioEnv(-V), benchFade);
-    }
-
-    return Lo;
+    // Light falls off toward the blind side of the chamber.
+    float depth=sat(.61-q.z*.62-q.x*.31);
+    c*=1.-.49*interiorWall*depth*(1.-smoothstep(1.48,2.23,q.y));
+    return c+.003;
 }
 
 // --- Oblique Cutaway Diagnostic Slice Plane Evaluator ---
@@ -1164,30 +883,29 @@ bool evalDiagnosticSlice(
 
 // --- Main Rendering ---
 
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
+vec3 inspectAt(vec2 samplePos) {
+    vec2 uv = (samplePos - 0.5 * uResolution.xy) / uResolution.y;
     float openAmt = sat(uOpen);
     float gridN = getGridN();
     float dx = GRID_SIZE / gridN;
     vec3 subOff = uSubvoxelOffset;
     bool naiveStep = (uNaiveStep != 0);
 
-    // Seamless 6.0s repeatable botanical inspection sway (centered so hero t=1.2 lands at exact 0.20 rad)
-    float phase = fract(uTime / 6.0);
-    float sway = (uDiagMode == 4) ? 0.0 : sin(TAU * (phase - 0.2)) * 0.24;
-    vec3 target = vec3(0.02, 1.12, 0.0);
-    float camDist = 5.45;
-    float camElev = 1.66;
-    float focal = 2.08;
-    float baseAz = 0.20 + sway;
+    float phase = TAU*fract(uTime/3.);
+    float sway = .365*sin(phase-.8*PI);
+    vec3 target = vec3(-.10,1.13,0.);
+    float camDist=5.45;
+    float camElev=2.16+.41*cos(phase-.8*PI);
+    float focal=1.98;
+    float baseAz=.227+sway;
 
     if (uCamMode == 1) {
         // ~2.5x Macro framing the weathered fibrous exterior ribs, tapering thin split-shell wall & interior
-        target = vec3(-0.08, 1.48, 0.30);
+        target = vec3(-0.26, 1.72, 0.37);
         camDist = 2.15;
         camElev = 1.64;
         focal = 2.15;
-        baseAz = -0.08 + sway * 0.40;
+        baseAz = 0.18 + sway * 0.40;
     } else if (uCamMode == 2) {
         // Reverse 3/4 view inspecting back weathered husk & opposite split-lip / cavity edge
         target = vec3(-0.04, 1.12, 0.0);
@@ -1358,5 +1076,16 @@ void main() {
         col = vec3(luma);
     }
 
-    fragColor = vec4(col, 1.0);
+    return col;
+}
+
+void main(){
+    vec3 result=vec3(0.);
+    int count=uDiagMode==0?2:1;
+    for(int k=0;k<2;k++){
+        if(k>=count)break;
+        vec2 offset=count==1?vec2(0.):vec2(.25,.19)*(2.*float(k)-1.);
+        result+=inspectAt(gl_FragCoord.xy+offset);
+    }
+    fragColor=vec4(result/float(count),1.);
 }

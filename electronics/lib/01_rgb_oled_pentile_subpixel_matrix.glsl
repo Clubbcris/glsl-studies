@@ -1,4 +1,7 @@
 #version 300 es
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-electronics-lib-01-rgb-oled-pentile-subpixel-matrix
+// Tetrahedral normal: Inigo Quilez. Filmic fit: Krzysztof Narkowicz.
+// Hash based on David Hoskins. See THIRD_PARTY_NOTICES.md.
 precision highp float;
 precision highp int;
 
@@ -16,9 +19,9 @@ out vec4 fragColor;
 const float PI = 3.14159265359;
 const float MODULE_YAW = -0.32;
 
-// Chassis: 2.08 x 0.112 x 1.04 resting on y = 0.0
+// Chassis: 2.08 x 0.108 x 1.04 resting on y = 0.0
 const vec2 CHASSIS_HALF = vec2(1.04, 0.52);
-const float CHASSIS_H = 0.112;
+const float CHASSIS_H = 0.108;
 const float CHASSIS_R = 0.145;
 
 // 2.5D Cover Glass sitting proud on top of chassis
@@ -100,29 +103,29 @@ float mapHeroDetail(vec3 p, out int matId) {
         0.003
     );
 
-    // 2. Main precision-machined chamfered aluminum mid-frame (y: 0.006 -> 0.112)
+    // 2. Main precision-machined chamfered aluminum mid-frame (y: 0.010 -> 0.108)
     float dChassis = sdRoundedPlate(
         q - vec3(0.0, 0.059, 0.0),
         CHASSIS_HALF,
-        0.053,
+        0.049,
         CHASSIS_R,
         0.012
     );
 
-    // Subtle side hardware buttons (power & volume rocker on -Z edge)
-    vec3 qb1 = q - vec3(0.28, 0.058, -CHASSIS_HALF.y - 0.004);
+    // Subtle side hardware buttons (power & volume rocker on +Z edge)
+    vec3 qb1 = q - vec3(0.28, 0.058, CHASSIS_HALF.y + 0.008);
     float dBtn1 = sdRoundedPlate(qb1.xzy, vec2(0.085, 0.016), 0.008, 0.006, 0.004);
-    vec3 qb2 = q - vec3(-0.08, 0.058, -CHASSIS_HALF.y - 0.004);
+    vec3 qb2 = q - vec3(-0.08, 0.058, CHASSIS_HALF.y + 0.008);
     float dBtn2 = sdRoundedPlate(qb2.xzy, vec2(0.145, 0.016), 0.008, 0.006, 0.004);
     float dButtons = min(dBtn1, dBtn2);
 
-    // 3. Glossy 2.5D curved-edge cover glass (y: 0.098 -> 0.132)
+    // 3. Glossy 2.5D curved-edge cover glass (y: 0.108 -> 0.132)
     float dGlass = sdRoundedPlate(
-        q - vec3(0.0, 0.115, 0.0),
+        q - vec3(0.0, 0.120, 0.0),
         GLASS_HALF,
-        0.017,
+        0.012,
         GLASS_R,
-        0.014
+        0.010
     );
 
     // Subtle earpiece speaker micro-slit carved along left-center bezel edge
@@ -162,7 +165,7 @@ float map(vec3 p) {
 
 // Rule (1): Unit-weight tetrahedral normals
 vec3 calcNormal(vec3 p) {
-    const float e = 0.0005;
+    const float e = 0.00018;
     const vec2 k = vec2(1.0, -1.0);
     return normalize(
         k.xyy * map(p + k.xyy * e) +
@@ -311,16 +314,14 @@ vec3 sampleColorGradientPattern(vec2 uv) {
     // uv in [0, 1] x [0, 1] across active display (x = left..right, y = top..bottom)
     vec3 col = vec3(0.0);
 
-    // Subtle slow drift for liveliness without disturbing readability
-    float drift = 0.025 * sin(uTime * 0.35);
-
-    if (uv.y < 0.47) {
+    float drift = .4-fract(uTime/3.);
+    if (uv.y < 0.42) {
         // Top band: Silky smooth full-spectrum HSV color gradient with gentle luminance curve
         float hue = fract(uv.x * 0.94 + 0.01 + drift);
-        float sat = mix(0.88, 1.0, smoothstep(0.0, 0.38, uv.y));
+        float sat = mix(0.76, 0.97, smoothstep(0.0, 0.38, uv.y));
         float val = mix(0.96, 0.62, smoothstep(0.32, 0.47, uv.y));
         col = hsv2rgb(vec3(hue, sat, val));
-    } else if (uv.y < 0.49) {
+    } else if (uv.y < 0.44) {
         // Crisp dark calibration divider with subtle tick marks
         float tick = step(0.92, fract(uv.x * 16.0));
         col = vec3(0.04 + 0.35 * tick);
@@ -336,7 +337,7 @@ vec3 sampleColorGradientPattern(vec2 uv) {
         else                col = vec3(0.06, 0.22, 0.98); // Pure Blue
 
         // Subtle vertical luminance gradient inside each bar for depth
-        float barV = (uv.y - 0.49) / 0.35;
+        float barV = (uv.y - 0.44) / 0.40;
         col *= mix(1.0, 0.72, barV * barV);
     } else if (uv.y < 0.86) {
         // Dark separator
@@ -402,136 +403,62 @@ vec3 sampleWhiteCyanPattern(vec2 uv) {
 }
 
 // -----------------------------------------------------------------------------
-// Diamond PenTile RGB Subpixel Matrix (fwidth-Antialiased)
-// Large Red & Blue diamonds + Small Paired Green Ovals in Jet-Black Matrix
-// -----------------------------------------------------------------------------
-struct OledSample {
-    vec3 emission;
-    float matrixMask;   // 1 on subpixel emitter well, 0 on black matrix
-    float subpixelTopo; // subtle micro-relief for muted grayscale mode
-};
-
-OledSample evalPenTileOLED(vec2 dispPos, vec3 rdLocal, float openMix) {
-    OledSample res;
-    res.emission = vec3(0.0);
-    res.matrixMask = 0.0;
-    res.subpixelTopo = 0.0;
-
-    // Optical refraction parallax through cover glass (IOR = 1.52)
-    vec2 parallax = rdLocal.xz * (GLASS_THICK / max(-rdLocal.y, 0.28));
-    vec2 pSub = dispPos + parallax;
-
-    // Normalize display coordinates to [0, 1]
-    vec2 uv = (pSub / (2.0 * DISP_HALF)) + 0.5;
-
-    // Sample the underlying test pattern
-    vec3 pat0 = sampleColorGradientPattern(clamp(uv, 0.0, 1.0));
-    vec3 pat1 = sampleWhiteCyanPattern(clamp(uv, 0.0, 1.0));
-    vec3 targetCol = mix(pat0, pat1, smoothstep(0.0, 1.0, openMix));
-
-    // PenTile lattice: 64 cells across display height -> silky smooth hero, crisp 2.5x macro
-    float cellsY = 64.0;
-    float pitch = (2.0 * DISP_HALF.y) / cellsY;
-    vec2 cellCoord = pSub / pitch;
-
-    // Compute screen-space derivative for fwidth antialiasing & moire-free band-limiting
-    vec2 dcx = dFdx(cellCoord);
-    vec2 dcy = dFdy(cellCoord);
-    float fw = max(length(dcx), length(dcy));
-    float aa = clamp(fw * 0.85, 0.006, 0.25);
-
-    // Smooth transition from crisp subpixel geometry (macro) to energy-conserving smooth OLED (hero)
-    float detailFade = 1.0 - smoothstep(0.085, 0.23, fw);
-
-    // --- 1. Red & Blue Large Diamonds on integer lattice (ix, iy) ---
-    vec2 rbCell = floor(cellCoord + 0.5);
-    vec2 rbLocal = cellCoord - rbCell; // in [-0.5, 0.5]^2
-    float parity = mod(rbCell.x + rbCell.y, 2.0); // 0 = Red, 1 = Blue
-
-    // Rounded diamond SDF (L1 distance with subtle corner rounding)
-    float dL1 = abs(rbLocal.x) + abs(rbLocal.y);
-    float dL2 = length(rbLocal);
-    float dDiamond = mix(dL1, dL2 * 1.18, 0.16);
-
-    // Blue diamond is slightly larger than Red (authentic OLED lifetime compensation)
-    float rRed  = 0.315;
-    float rBlue = 0.365;
-
-    float maskR = (1.0 - parity) * (1.0 - smoothstep(rRed - aa, rRed + aa, dDiamond));
-    float maskB = parity * (1.0 - smoothstep(rBlue - aa, rBlue + aa, dDiamond));
-
-    // Hot emitter core gradient inside each diamond for realistic OLED micro-glow
-    float coreR = (1.0 - parity) * (1.0 - smoothstep(0.04, rRed, dDiamond));
-    float coreB = parity * (1.0 - smoothstep(0.04, rBlue, dDiamond));
-
-    // --- 2. Small Paired Green Ovals at half-integer cell centers (ix + 0.5, iy + 0.5) ---
-    vec2 gCell = floor(cellCoord);
-    vec2 gLocal = cellCoord - (gCell + 0.5); // in [-0.5, 0.5]^2
-    float gParity = mod(gCell.x + gCell.y, 2.0);
-    // Alternate +45 and -45 degree orientation for authentic Diamond PenTile herringbone pairs
-    float gAngle = (gParity < 0.5) ? (PI * 0.25) : (-PI * 0.25);
-    vec2 gRot = rot2(gAngle) * gLocal;
-
-    // Small elongated green oval/capsule
-    float dGreen = sdCapsule2D(gRot, vec2(-0.085, 0.0), vec2(0.085, 0.0), 0.105);
-    float maskG = 1.0 - smoothstep(-aa, aa, dGreen);
-    float coreG = 1.0 - smoothstep(-0.10, 0.02, dGreen);
-
-    // Analytical average fill factors per channel over a 2x2 tile (for energy conservation)
-    const float avgR = 0.115;
-    const float avgG = 0.155;
-    const float avgB = 0.150;
-
-    // Sample pattern at quantized subpixel center in macro so each subpixel has uniform solid color
-    vec2 subCenterR = ((rbCell) * pitch) / (2.0 * DISP_HALF) + 0.5;
-    vec2 subCenterG = ((gCell + 0.5) * pitch) / (2.0 * DISP_HALF) + 0.5;
-    vec3 colRB = mix(
-        sampleColorGradientPattern(clamp(subCenterR, 0.0, 1.0)),
-        sampleWhiteCyanPattern(clamp(subCenterR, 0.0, 1.0)),
-        smoothstep(0.0, 1.0, openMix)
-    );
-    vec3 colG = mix(
-        sampleColorGradientPattern(clamp(subCenterG, 0.0, 1.0)),
-        sampleWhiteCyanPattern(clamp(subCenterG, 0.0, 1.0)),
-        smoothstep(0.0, 1.0, openMix)
-    );
-
-    vec3 driveR = mix(targetCol, colRB, detailFade);
-    vec3 driveG = mix(targetCol, colG,  detailFade);
-    vec3 driveB = mix(targetCol, colRB, detailFade);
-
-    // Boost individual subpixel luminance cleanly to conserve area-averaged brightness
-    // while keeping peak intensity well within ACES headroom
-    float boostR = mix(1.0, (maskR * (0.82 + 0.36 * coreR)) / (avgR * 3.1), detailFade);
-    float boostG = mix(1.0, (maskG * (0.82 + 0.36 * coreG)) / (avgG * 2.5), detailFade);
-    float boostB = mix(1.0, (maskB * (0.82 + 0.36 * coreB)) / (avgB * 2.6), detailFade);
-
-    // Subtle soft micro-bloom bleed inside the jet-black matrix around lit subpixels
-    float haloR = (1.0 - parity) * exp(-max(dDiamond - rRed, 0.0) * 14.0) * 0.16 * detailFade;
-    float haloG = exp(-max(dGreen, 0.0) * 16.0) * 0.14 * detailFade;
-    float haloB = parity * exp(-max(dDiamond - rBlue, 0.0) * 14.0) * 0.16 * detailFade;
-
-    vec3 emit;
-    emit.r = driveR.r * (boostR + haloR);
-    emit.g = driveG.g * (boostG + haloG);
-    emit.b = driveB.b * (boostB + haloB);
-
-    // Slight cross-talk warmth & OLED sRGB-to-linear gamma curve
-    emit = pow(max(emit, 0.0), vec3(1.55)) * 1.45;
-
-    // Active display rounded-rectangle mask (with clean recessed glass edge)
-    float dDisp = sdRoundBox2D(pSub, DISP_HALF, DISP_R);
-    float activeMask = 1.0 - smoothstep(-0.0025, 0.0025, dDisp);
-
-    res.emission = emit * activeMask;
-    res.matrixMask = clamp(maskR + maskG + maskB, 0.0, 1.0) * activeMask;
-    res.subpixelTopo = mix(0.28, res.matrixMask, detailFade) * activeMask;
-    return res;
+// Reference field drive. All three channels rise together under the
+// moving white calibration window. The bar references stay fixed in hue.
+vec3 signalAt(vec2 uv){
+    uv=clamp(uv,0.,1.);
+    vec3 c=mix(sampleColorGradientPattern(uv),sampleWhiteCyanPattern(uv),smoothstep(0.,1.,uOpen));
+    float phase=fract(uTime/3.);
+    float dx=abs(fract(uv.x-phase+.50)-.5);
+    float white=1.-smoothstep(.018,.10,dx);
+    return mix(c,vec3(1.),white*.98*(1.-smoothstep(.40,.42,uv.y)));
+}
+float diamond(vec2 p,float h){
+    vec2 d=abs(vec2(p.x+p.y,p.x-p.y)*.70710678)-h+.062;
+    return length(max(d,0.))+min(max(d.x,d.y),0.)-.062;
+}
+vec3 display(vec2 p){
+    vec2 uv=p/(2.*DISP_HALF)+.5;
+    if(uCamMode==0){
+        if(uLightMode==1)return vec3(.049);
+        vec3 c=signalAt(uv);
+        return c*c*vec3(.90,1.,1.08);
+    }
+    // One R, one B and two green sites per pair of logical pixels.
+    float pitch=.88/448.;
+    vec2 q=p/pitch;
+    vec2 a=floor(q+.5),b=floor(q)+.5;
+    float blue=mod(a.x+a.y,2.);
+    vec2 g=q-b;
+    float dir=2.*mod(b.x+b.y,2.)-1.;
+    vec2 axis=vec2(g.x+dir*g.y,g.y-dir*g.x)*.70710678;
+    float dg=length(vec2(max(abs(axis.x)-.068,0.),axis.y))-.145;
+    float dr=diamond(q-a,mix(.236,.276,blue));
+    vec3 rb=signalAt(a*pitch/(2.*DISP_HALF)+.5);
+    vec3 green=signalAt(b*pitch/(2.*DISP_HALF)+.5);
+    vec3 drive=vec3(rb.r*(1.-blue),green.g,rb.b*blue);
+    vec3 dist=vec3(dr,dg,dr);
+    float aa=clamp(8./uResolution.y,.006,.09);
+    vec3 aperture=1.-smoothstep(vec3(-aa),vec3(aa),dist);
+    vec3 lit=drive*drive;
+    vec3 halo=exp(-max(dist,0.)*22.);
+    float d=min(dg,dr);
+    float bank=exp(-abs(d-.032)*105.);
+    float well=1.-smoothstep(-aa,aa,d);
+    float grain=hash21(a)*.05+.975;
+    // Light catches opposite shoulders of the patterned bank.
+    vec2 normal=normalize((dg<dr ? g : q-a)+vec2(.000001));
+    float shoulder=clamp(dot(normal,vec2(.55,-.82)),0.,1.);
+    float lip=exp(-abs(d-.016)*115.);
+    float gloss=pow(shoulder,5.);
+    float textureGain=.94+.12*valueNoise(q*46.);
+    vec3 base=vec3(.014,.019,.028)*(bank*(.32+2.8*gloss)+well*.77+lip*.55)*textureGain;
+    base+=vec3(.026,.022,.019)*lip*gloss;
+    if(uLightMode==1)return vec3(.01+.095*bank+.06*well);
+    vec3 flux=lit*(aperture*(1.08+.92*smoothstep(0.,.09,-dist))*grain+.24*halo);
+    return base+flux+vec3(.028,.031,.036)*dot(flux,vec3(1.));
 }
 
-// -----------------------------------------------------------------------------
-// PBR Helpers
-// -----------------------------------------------------------------------------
 float D_GGX(float NoH, float rough) {
     float a = rough * rough;
     float a2 = a * a;
@@ -584,28 +511,16 @@ vec3 acesToneMap(vec3 x) {
 // -----------------------------------------------------------------------------
 // Main Render
 // -----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / uResolution.y;
-
-    // Camera Rig: uCamMode 0 = Hero, 1 = ~2.5x Macro on PenTile Matrix + Bevel
-    vec3 ro, ta;
-    float fl;
-
-    if (uCamMode == 0) {
-        // Hero 3/4 studio view showing entire angled OLED module + cast shadow
-        float subtleOrbit = 0.03 * sin(uTime * 0.25);
-        ro = vec3(1.06 + subtleOrbit, 1.82, 2.52);
-        ta = vec3(0.0, 0.04, 0.02);
-        fl = 2.20;
-    } else {
-        // ~2.5x Macro focused on active PenTile matrix transition + 2.5D cover glass bevel
-        vec3 macroLocal = vec3(0.28, GLASS_TOP_Y, 0.13);
-        vec3 macroWorld = macroLocal;
-        macroWorld.xz = rot2(MODULE_YAW) * macroWorld.xz;
-
-        ta = macroWorld;
-        ro = macroWorld + vec3(0.32, 0.96, 0.94);
-        fl = 2.35;
+vec3 render(vec2 fc) {
+    vec2 uv=(fc-.5*uResolution)/uResolution.y;
+    vec3 ro=vec3(1.10,2.45,2.48);
+    vec3 ta=vec3(.055,.055,.117);
+    float fl=1.84*min(1.,.75*uResolution.x/uResolution.y);
+    if(uCamMode==1){
+        ta=vec3(-.090,.110,-.18);
+        ta.xz=rot2(MODULE_YAW)*ta.xz;
+        ro=ta+vec3(-.074,.25,.161);
+        fl=18.;
     }
 
     vec3 ww = normalize(ta - ro);
@@ -614,13 +529,13 @@ void main() {
     vec3 rd = normalize(uv.x * uu + uv.y * vv + fl * ww);
 
     // Raymarch scene
-    float t = 0.0;
+    float t = (ro.y-GLASS_TOP_Y)/(-rd.y);
     const float tMax = 18.0;
     bool hit = false;
     for (int i = 0; i < 128; i++) {
         vec3 p = ro + rd * t;
         float d = map(p);
-        if (d < 0.00035) {
+        if (d < 0.00006) {
             hit = true;
             break;
         }
@@ -675,41 +590,13 @@ void main() {
             float g2 = valueNoise(p.xz * 110.0);
             float grain = g1 * 0.65 + g2 * 0.35;
 
-            vec3 benchBase = vec3(0.044, 0.047, 0.054) * (0.88 + 0.22 * grain);
-            if (uLightMode == 1) {
-                benchBase = vec3(0.056 * (0.90 + 0.18 * grain));
-            }
-            float rough = mix(0.42, 0.56, grain);
-            vec3 F0 = vec3(0.04);
-
-            vec3 direct = shadeDirectLight(N, V, keyL, keyCol, benchBase, 0.0, rough, F0) * shKey;
-            direct += shadeDirectLight(N, V, rimL, rimCol, benchBase, 0.0, rough, F0) * shRim;
-
-            // Environment reflection & ambient bounce
-            vec3 R = reflect(-V, N);
-            vec3 envSpec = evalStudioEnv(R, uLightMode);
-            vec3 envDiff = evalStudioEnv(N, uLightMode);
-            vec3 F = F_Schlick(max(dot(N, V), 0.0), F0);
-
-            vec3 lit = direct + benchBase * envDiff * 0.55 * ao + envSpec * F * (1.0 - rough) * 0.55 * ao;
-
-            // Subtle studio spotlight pool centered on the module
-            float pool = exp(-dot(p.xz, p.xz) * 0.16);
-            lit *= mix(0.55, 1.08, pool);
-
-            // Subtle OLED display bounce spill onto nearby bench (muted in mode 1)
-            if (uLightMode != 1) {
-                vec3 ql = toLocal(p);
-                float dMod = sdRoundBox2D(ql.xz, CHASSIS_HALF, CHASSIS_R);
-                float spill = exp(-max(dMod, 0.0) * 3.8) * 0.045;
-                vec3 spillTint = mix(vec3(0.35, 0.55, 0.72), vec3(0.35, 0.85, 0.98), smoothstep(0.0, 1.0, uOpen));
-                lit += spillTint * spill;
-            }
-
-            // Distance fog into studio cyclorama
-            float fog = 1.0 - exp(-t * t * 0.0085);
-            vec3 bgCol = evalStudioEnv(rd, uLightMode);
-            col = mix(lit, bgCol, clamp(fog, 0.0, 0.85));
+            vec2 pos=toLocal(p).xz;
+            float gap=max(0.,sdRoundBox2D(pos,CHASSIS_HALF,CHASSIS_R));
+            float contact=1.-.84*exp(-gap*19.);
+            float pool=exp(-dot(p.xz+vec2(.85,.48),p.xz+vec2(.85,.48))*.65);
+            float finish=.81+.28*grain+.19*(hash21(floor(p.xz*800.))-.5);
+            col=vec3(.053,.067,.086)*finish*(.28+pool*1.28)
+                *(.13+.75*shKey+.12*shRim)*contact;
         } else {
             vec3 q = toLocal(p);
             vec3 rdLocal = vecToLocal(rd);
@@ -722,7 +609,7 @@ void main() {
                 float rough = 0.24 + 0.05 * micro;
 
                 // Subtle dark polymer antenna break bands along the perimeter rails
-                float antBand = smoothstep(0.012, 0.008, abs(abs(q.x) - 0.78)) * step(0.46, abs(q.z));
+                float antBand = (1.-smoothstep(0.008, 0.012, abs(abs(q.x) - 0.78))) * step(0.46, abs(q.z));
                 if (antBand > 0.5) {
                     baseCol = vec3(0.055, 0.058, 0.064);
                     metallic = 0.10;
@@ -742,7 +629,11 @@ void main() {
                 vec3 envDiff = evalStudioEnv(N, uLightMode);
                 vec3 F = F_Schlick(max(dot(N, V), 0.0), F0);
 
-                col = direct + baseCol * (1.0 - metallic) * envDiff * 0.45 * ao
+                float strip=exp(-pow(abs(q.x+.32)/.45,2.))+.72*exp(-pow(abs(q.x-.86)/.22,2.));
+                float polish=smoothstep(.044,.048,abs(q.y-.059));
+                float brush=valueNoise(vec2(q.x*18.+q.z*30.,q.y*420.));
+                col=baseCol*(.08+strip*.61+polish*.74)*(.79+.29*brush)
+                     +direct + baseCol * (1.0 - metallic) * envDiff * 0.45 * ao
                              + envSpec * F * mix(0.85, 0.45, rough) * ao;
             } else if (matId == 2) {
                 // Dark rubberized contact gasket under chassis
@@ -763,57 +654,27 @@ void main() {
                 // Check if on top flat face vs 2.5D curved perimeter bevel
                 float topFaceMask = smoothstep(0.86, 0.985, Nlocal.y);
 
-                // Evaluate PenTile OLED matrix beneath cover glass
-                OledSample oled = evalPenTileOLED(q.xz, rdInLocal, uOpen);
-
-                // Under-glass substrate: jet-black ceramic bezel + ultra-deep black OLED matrix
-                float dDisp = sdRoundBox2D(q.xz + rdInLocal.xz * (GLASS_THICK / max(-rdInLocal.y, 0.28)), DISP_HALF, DISP_R);
-                float inDisplay = 1.0 - smoothstep(-0.003, 0.003, dDisp);
-
-                // Front punch-hole camera lens assembly in left-center active bezel region
-                vec2 camPos = vec2(-0.885, 0.0);
-                float dCam = length(q.xz - camPos);
-                float camRing = 1.0 - smoothstep(0.022, 0.025, dCam);
-                float camLens = 1.0 - smoothstep(0.011, 0.013, dCam);
-
-                // Base dark substrate under the glass
-                vec3 underBase = mix(vec3(0.018, 0.020, 0.024), vec3(0.010, 0.011, 0.014), inDisplay);
-
-                // Subtle visible metallic TFT subpixel matrix structure (reads cleanly in mode 1 & grazing)
-                float matrixSheen = oled.subpixelTopo;
-                if (uLightMode == 1) {
-                    // Pure neutral grayscale: emission muted so glass/bezel/matrix structure reads cleanly
-                    underBase = mix(vec3(0.055), vec3(0.028 + 0.095 * matrixSheen), inDisplay);
-                } else {
-                    underBase += vec3(0.008, 0.010, 0.014) * matrixSheen * inDisplay;
-                }
-
-                // Punch-hole camera dark sapphire + subtle AR blue-violet glint
-                if (camRing > 0.01) {
-                    oled.emission *= (1.0 - camRing);
-                    vec3 lensCol = (uLightMode == 1) ? vec3(0.025) : vec3(0.012, 0.018, 0.042);
-                    underBase = mix(underBase, lensCol, camRing);
-                    if (camLens > 0.01 && uLightMode != 1) {
-                        float arGlint = pow(max(dot(reflect(-V, N), keyL), 0.0), 24.0);
-                        underBase += vec3(0.12, 0.18, 0.55) * arGlint * camLens;
-                    }
-                }
-
-                // Diffuse + subtle internal scatter on under-glass substrate
-                vec3 underLit = shadeDirectLight(N, V, keyL, keyCol, underBase, 0.05, 0.34, vec3(0.04)) * shKey;
-                underLit += shadeDirectLight(N, V, rimL, rimCol, underBase, 0.05, 0.34, vec3(0.04)) * shRim;
-                underLit += underBase * evalStudioEnv(N, uLightMode) * 0.42 * ao;
-
+                vec2 sub=q.xz+rdInLocal.xz*(GLASS_THICK/max(-rdInLocal.y,.28));
+                float edge=sdRoundBox2D(sub,DISP_HALF,DISP_R);
+                float activeArea=1.-smoothstep(-.001,.001,edge);
+                vec2 lens=sub-vec2(-.885,0.);
+                float r=length(lens);
+                float camera=1.-smoothstep(.023,.025,r);
+                vec3 underLit=vec3(.002,.003,.005);
+                underLit+=camera*(vec3(.025,.05,.106)*exp(-abs(r-.013)*540.)
+                       +vec3(.2,.38,.86)*exp(-length(lens+vec2(.004,.006))*450.));
+                if(abs(q.x+.986)<.006 && abs(q.z)<.085)
+                    underLit+=vec3(.028)*smoothstep(.2,.75,fract(q.z*190.));
                 // Subtle glass edge internal light-piping along the 2.5D curved bevel
                 float bevelMask = 1.0 - topFaceMask;
                 vec3 bevelTint = (uLightMode == 1) ? vec3(0.18) : vec3(0.09, 0.14, 0.15);
                 underLit += bevelTint * bevelMask * (0.25 + 0.55 * pow(1.0 - NoV, 2.5));
 
                 // Emissive PenTile subpixel light transmitted out through cover glass
-                vec3 emission = oled.emission * topFaceMask * (1.0 - F_glass);
+                vec3 emission = display(sub)*activeArea*(1.-camera) * topFaceMask * (1.0 - F_glass);
                 if (uLightMode == 1) {
                     // Mute emission in grayscale structural inspection mode
-                    emission = vec3(0.0);
+                    emission *= .78;
                 } else if (uLightMode == 2 || uLightMode == 3) {
                     // Slightly temper emission in grazing/backlit so studio rim & bevel stay dramatic
                     emission *= 0.85;
@@ -829,7 +690,9 @@ void main() {
                 vec3 directSpec = shadeDirectLight(N, V, keyL, keyCol, vec3(0.0), 0.0, 0.045, F0_glass) * shKey;
                 directSpec += shadeDirectLight(N, V, rimL, rimCol, vec3(0.0), 0.0, 0.055, F0_glass) * shRim;
 
-                col = underLit * (1.0 - F_glass) + emission + glassSpec * 1.15 + directSpec * 0.65;
+                float card=smoothstep(-.88,-.84,-q.x+.46*q.z)*smoothstep(.05,1.,q.x-.46*q.z);
+                col=underLit*(1.-F_glass)+emission+glassSpec*.61+directSpec*.25
+                    +vec3(.041,.053,.068)*card + vec3(.13,.15,.18)*exp(-abs(q.z+.23*q.x+.535)*27.)*topFaceMask;
             }
         }
     }
@@ -845,8 +708,13 @@ void main() {
 
     // ACES Filmic Tone Mapping + sRGB gamma (calibrated for hero lum 10..246, 0% black/clipped)
     col = acesToneMap(col * 0.96);
-    col = clamp(col, vec3(0.004), vec3(0.945));
+    col = clamp(col, vec3(0.00048), vec3(0.945));
     col = pow(col, vec3(1.0 / 2.2));
 
-    fragColor = vec4(col, 1.0);
+    return col;
+}
+void main(){
+    vec2 px=gl_FragCoord.xy;
+    vec2 offset=vec2(.23,-.21);
+    fragColor=vec4(.5*(render(px-offset)+render(px+offset)),1.);
 }

@@ -4,7 +4,13 @@
 // Roller-chain links | alternating inner and outer side plates
 // WebGL2: fullscreen triangle; set uResolution to the framebuffer dimensions.
 precision highp float;
+precision highp int;
 uniform vec2 uResolution;
+// Three second mechanical cycle. Reference pose at 1.2 s.
+vec2 pins[6]; float linkAngle[5];
+uniform float uTime, uOpen;
+uniform int uCamMode;
+uniform int uLightMode;
 out vec4 fragColor;
 const float PI=3.14159265, TAU=6.28318531;
 const float STEEL=1., BRASS=2., OXIDE=3., ALLOY=4., RUBBER=5., ENAMEL=6., GROUND=7., POLISHED=8.;
@@ -24,12 +30,12 @@ float roundDisk(vec3 p,float radius,float halfWidth,float bevel){
 vec2 unite(vec2 a,vec2 b){return a.x<b.x?a:b;}
 const float ROLL=0.530;
 const vec3 CAMERA=vec3(1.14,-3.05,1.99),TARGET=vec3(0,0,.43);
-const vec3 BOUNDS_MIN=vec3(-2.18,-.77,0.),BOUNDS_MAX=vec3(2.19,.83,1.12);
+const vec3 BOUNDS_MIN=vec3(-2.24,-.77,0.),BOUNDS_MAX=vec3(2.24,.83,1.12);
 const vec2 FRAME=vec2(4.53,2.68);
-const vec3 FLOOR_TINT=vec3(.26,.234,.19);
+const vec3 FLOOR_TINT=vec3(.093,.078,.061);
 const float pitch=.76;
 // The centre spacing is constant even where adjacent plates articulate.
-const vec2 pins[6]=vec2[6](vec2(-1.785,.14),vec2(-1.114,-.217),vec2(-.368,-.362),
+const vec2 rest[6]=vec2[6](vec2(-1.785,.14),vec2(-1.114,-.217),vec2(-.368,-.362),
     vec2(.369,-.177),vec2(1.008,.234),vec2(1.754,.379));
 float cheek(vec3 p,vec2 a,vec2 b,float level,float radius){
     vec2 dir=(b-a)/pitch,mid=p.xy-(a+b)*.5;
@@ -47,7 +53,8 @@ vec2 scene(vec3 p){
         bool outer=i%2==0;
         float lo=outer?.059:.169,hi=outer?.860:.750;
         float r=outer?.267:.278;
-        float metal=min(cheek(p,a,b,lo,r),cheek(p,a,b,hi,r));
+        if(abs(abs(p.z-.4595)-(hi-.4595))-.051>assembly.x)continue;
+        float metal=cheek(p,a,b,p.z<.4595?lo:hi,r);
         assembly=unite(assembly,vec2(metal,outer && i!=4?OXIDE:STEEL));
     }
     for(int i=0;i<6;i++){
@@ -58,7 +65,9 @@ vec2 scene(vec3 p){
         float bush=roundDisk(vec3(q,p.z-.459),.162,.339,.008);
         if(i>0 && i<5)assembly=unite(assembly,vec2(bush,BRASS));
         float pin=roundDisk(vec3(q,p.z-.462),.127,.464,.016);
-        vec2 mark=vec2(abs(q.x)-.069,q.y);
+        int link=2*(i/2); vec2 e=rest[link+1]-rest[link];
+        vec2 qr=turn(atan(e.y,e.x)-linkAngle[link])*q;
+        vec2 mark=vec2(abs(qr.x)-.069,qr.y);
         if(i<4)pin=max(pin,-extrude(box2(mark,vec2(.014,.047)),.912-p.z));
         if(i>=4){
             pin=roundDisk(vec3(q,p.z-.488),.120,.487,.011);
@@ -66,6 +75,7 @@ vec2 scene(vec3 p){
         }
         assembly=unite(assembly,vec2(pin,ALLOY));
     }
+    if(abs(p.z-.933)-.012>assembly.x)return assembly;
     // Spring clip on the removable pin-link plate engages both pin grooves.
     vec2 dir=normalize(pins[5]-pins[4]),rel=p.xy-pins[4];
     vec2 uv=vec2(dot(rel,dir),dot(rel,vec2(-dir.y,dir.x)));
@@ -84,13 +94,41 @@ float card(vec3 r,vec3 direction,vec2 halfSize,float blur){
     vec2 q=vec2(dot(r,u),dot(r,v))/max(forward,.01);
     return (1.-smoothstep(-blur,blur,box2(q,halfSize)))*smoothstep(.05,.25,forward);
 }
+vec3 keyDir(){
+    if(uLightMode==2)return normalize(vec3(-1.,-.32,.28));
+    if(uLightMode==3)return normalize(vec3(.25,1.,.52));
+    return normalize(vec3(-.74,-.46,1.15));
+}
+float fleck(vec2 cell){
+    uvec2 a=uvec2(ivec2(cell));
+    uint v=a.x*1597334677u+a.y*3812015801u;
+    v=(v^(v>>16))*2246822519u;
+    return float(v^(v>>13))*(1./4294967296.);
+}
+float grain(vec2 q){
+    vec2 i=floor(q),f=fract(q);
+    f=f*f*(3.-2.*f);
+    return mix(mix(fleck(i),fleck(i+vec2(1,0)),f.x),
+               mix(fleck(i+vec2(0,1)),fleck(i+1.),f.x),f.y)-.5;
+}
+float score(vec2 q){
+    vec2 a=q*vec2(6.,47.);
+    float w=.057+pixel*27.;
+    return smoothstep(.19,.45,grain(vec2(a.x,floor(a.y))))*
+           (1.-smoothstep(0.,w,abs(fract(a.y)-.5)))*.10/w;
+}
 vec3 studio(vec3 r,float rough){
-    float b=.065+rough*.65;
-    vec3 c=mix(vec3(.055,.070,.090),vec3(.44,.51,.61),smoothstep(-.16,1.,r.z));
-    c*=1.-.60*card(r,vec3(.7,-.85,.29),vec2(1.22,.44),b);
-    c+=vec3(3.3,2.98,2.65)*card(r,vec3(-.68,-.54,1.05),vec2(.91,.34),b);
-    c+=vec3(1.38,1.76,2.1)*card(r,vec3(.65,.76,.68),vec2(.34,1.04),b);
-    c+=vec3(1.25,1.19,1.)*card(r,vec3(.45,-1.,.15),vec2(.66,.055),b);
+    float b=.035+1.26*rough*rough;
+    vec3 c=mix(vec3(.064,.049,.034),vec3(.095,.129,.18),smoothstep(-.65,.73,r.z));
+    c*=.46+.54*smoothstep(.02,.29,abs(r.z+.24));
+    // Narrow upright softboxes reflected down the barrels.
+    c+=vec3(3.45,3.68,4.)*card(r,vec3(-.84,-.49,-.42),vec2(.145,.83),b);
+    c+=vec3(.85,1.08,1.44)*card(r,vec3(-.35,-.95,-.28),vec2(.055,.79),b);
+    c+=vec3(2.35,1.65,.94)*card(r,vec3(.91,-.40,-.45),vec2(.24,.88),b);
+    c+=vec3(1.2,1.5,1.82)*card(r,vec3(.95,.32,-.46),vec2(.055,.78),b);
+    c+=vec3(3.7,3.4,3.)*card(r,keyDir(),vec2(.75,.31),b);
+    c+=vec3(1.6,1.9,2.4)*card(r,vec3(-.75,.83,.76),vec2(.21,.81),b+.08);
+    c+=vec3(2.1,1.79,1.32)*card(r,vec3(.26,1.,.42),vec2(.17,.6),b+.065);
     return c;
 }
 vec3 normalAt(vec3 p){
@@ -99,35 +137,36 @@ vec3 normalAt(vec3 p){
         scene(p+e.yxy).x-scene(p-e.yxy).x,scene(p+e.yyx).x-scene(p-e.yyx).x));
 }
 float visibility(vec3 p){
-    vec3 light=normalize(vec3(-.64,-.51,1.2));
+    vec3 light=keyDir();
     float shadow=1.,t=.024;
     for(int j=0;j<38;j++){
         float d=scene(p+t*light).x;
-        shadow=min(shadow,5.0*d/t);
+        shadow=min(shadow,3.0*d/t);
         if(d<.0008 || t>4.)break;
         t+=clamp(d,.012,.32);
     }
-    return clamp(shadow,0.,1.);
+    return smoothstep(-.05,1.,shadow);
 }
 vec3 nearbyReflection(vec3 p,vec3 ray,vec3 environment){
-    float t=.015;
+    float t=.015,clearance=1.;
     for(int k=0;k<32;k++){
         vec3 q=p+ray*t;
         vec2 h=scene(q);
+        clearance=min(clearance,h.x/t);
         if(h.x<.0013){
             vec3 n=normalAt(q);
             vec3 albedo=vec3(.50,.57,.64);
             if(h.y==BRASS || h.y==GROUND)albedo=vec3(.68,.35,.11);
             if(h.y==OXIDE || h.y==RUBBER)albedo=vec3(.079,.097,.105);
             if(h.y==ENAMEL)albedo=vec3(.046,.15,.14);
-            float key=max(dot(n,normalize(vec3(-.64,-.51,1.2))),0.);
+            float key=max(dot(n,keyDir()),0.);
             vec3 bounce=albedo*(.16+.35*key+.45*studio(reflect(ray,n),.38));
             return mix(environment,bounce,.78*(1.-smoothstep(.35,1.35,t)));
         }
         t+=max(.004,h.x*.87);
         if(t>1.35)break;
     }
-    return environment;
+    return mix(environment,environment*.28+vec3(.047,.053,.061),1.-smoothstep(0.,.24,clearance));
 }
 vec3 exposure(vec3 c){
     return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
@@ -136,7 +175,7 @@ vec3 render(vec2 samplePos){
     vec3 eye=normalize(CAMERA),right=normalize(cross(vec3(0,0,1),eye));
     vec3 up=cross(eye,right);
     vec2 uv=turn(-ROLL)*(samplePos-uResolution*.5)*pixel;
-    vec3 origin=TARGET+eye*6.5+right*uv.x+up*uv.y;
+    vec3 origin=(uCamMode==1?vec3(0,-.24,.55):TARGET)+eye*6.5+right*uv.x+up*uv.y;
     vec3 ray=-eye;
     float floorT=-origin.z/ray.z;
     // Slab intersection bounds both the primary march and the empty background.
@@ -161,63 +200,119 @@ vec3 render(vec2 samplePos){
         ao-=max(0.,s-scene(p+n*s).x)/s*(.22/float(j));
     }
     ao=clamp(ao,.32,1.);
-    float key=max(0.,dot(n,normalize(vec3(-.64,-.51,1.2))));
+    float key=max(0.,dot(n,keyDir()));
     if(!object){
-        vec2 pool=p.xy-vec2(-1.50,-.60);
-        float falloff=exp(-.071*dot(pool,pool));
-        float tooth=fract(52.9829189*fract(dot(samplePos,vec2(.06711056,.00583715))));
-        return exposure(FLOOR_TINT*(.44+.61*falloff)*(.29+.71*shadow)*ao*(.985+.030*tooth));
+        vec2 d=p.xy-vec2(-1.33,-.55);
+        if(uLightMode==3)d=p.xy-vec2(.1,1.6);
+        if(uLightMode==2)d=p.xy-vec2(-2.,.25);
+        float pool=.21+.85*exp(-.18*dot(d,d));
+        float cloud=.37*grain(p.xy*3.)+.22*grain(p.xy*19.)+.29*grain(p.xy*142.);
+        float marks=score(turn(.56)*p.xy)+score(turn(-.36)*p.xy);
+        float contact=10.;
+        for(int i=0;i<5;i++)contact=min(contact,segment(p.xy,pins[i],pins[i+1])-(i%2==0?.26:.17));
+        float ambient=.20+.80*smoothstep(-.12,.36,contact);
+        return exposure(FLOOR_TINT*pool*(1.+cloud+.38*marks)*ambient*(.28+.72*shadow)*ao);
     }
-    vec3 tint=vec3(.56,.61,.65);float rough=.20,metal=.94;
-    if(hit.y==BRASS){tint=vec3(.76,.365,.116);rough=.24;}
-    if(hit.y==OXIDE){tint=vec3(.090,.119,.139);rough=.32;}
-    if(hit.y==ALLOY){tint=vec3(.72,.75,.76);rough=.29;}
-    if(hit.y==RUBBER){tint=vec3(.034,.038,.041);rough=.64;metal=.03;}
-    if(hit.y==ENAMEL){tint=vec3(.044,.146,.14);rough=.40;metal=.2;}
-    if(hit.y==GROUND){tint=vec3(.82,.65,.40);rough=.40;}
-    if(hit.y==POLISHED){tint=vec3(.69,.73,.76);rough=.065;}
-    // Machining lay is attached to the part; suppress it below screen resolution.
-    float lay=toolPhase(p,hit.y);
-    float filtering=1.-smoothstep(.7,2.8,pixel*215.);
-    float grain=sin(lay)*filtering;
-    rough+=.014*grain;
-    float facing=max(dot(n,eye),0.),fresnel=pow(1.-min(facing,1.),5.);
-    vec3 reflection=reflect(ray,n);
-    // Finite studio distance produces gradients across even perfectly flat faces.
-    vec3 lookup=normalize(reflection+vec3(.24*p.xy,.14*(p.z-.4)));
-    vec3 reflected=studio(lookup,rough);
-    vec3 de=vec3(.001,0.,0.);
-    vec3 grad=vec3(toolPhase(p+de.xyy,hit.y)-lay,toolPhase(p+de.yxy,hit.y)-lay,
-                   toolPhase(p+de.yyx,hit.y)-lay);
-    vec3 tangent=cross(n,grad);
-    float axisWeight=smoothstep(.002,.045,length(tangent));
-    tangent/=max(length(tangent),.0001);
-    vec3 halfVector=normalize(eye+normalize(vec3(-1.5,-1.7,2.1)-.22*p));
-    float brushed=exp(-squared(dot(tangent,halfVector)/.23))*axisWeight;
-    float turned=(hit.y==STEEL || hit.y==ALLOY || hit.y==BRASS)?1.:.0;
-    reflected+=turned*brushed*vec3(.42,.37,.30)*(.22+.78*key);
-    // A nearby wall blocks the studio reflection inside bores, pockets and races.
-    float blocked=1.;
-    for(int j=1;j<=3;j++){
-        float distanceAlong=.064*float(j*j);
-        float clearance=scene(p+n*.005+reflection*distanceAlong).x;
-        blocked=min(blocked,smoothstep(-.04,.32,clearance/distanceAlong));
+    // Align the mill direction with each blank and track each journal separately.
+    vec2 q=p.xy-pins[0],axis=vec2(1,0);
+    float best=10.; vec2 offset=vec2(0);
+    bool inner=abs(p.z-.4595)<.346;
+    for(int i=0;i<5;i++){
+        vec2 v=p.xy-pins[i+1];
+        if(dot(v,v)<dot(q,q))q=v;
+        vec2 a=pins[i+1]-pins[i];
+        float d=segment(p.xy,pins[i],pins[i+1]);
+        if((i%2==1)==inner && d<best){axis=normalize(a);best=d;vec2 ref=normalize(rest[i+1]-rest[i]);offset=vec2(dot(rest[i],ref),dot(rest[i],vec2(-ref.y,ref.x)))-vec2(dot(pins[i],axis),dot(pins[i],vec2(-axis.y,axis.x)));}
     }
-    reflected*=.38+.62*blocked;
-    if(hit.y==POLISHED || hit.y==STEEL){
-        float clarity=hit.y==POLISHED?.78:.36;
-        reflected=mix(reflected,nearbyReflection(p+n*.008,reflection,reflected),clarity);
+    float r=length(q);
+    vec2 radial=q/max(r,.00001);
+    vec2 across=vec2(-axis.y,axis.x);
+    vec2 blankUV=vec2(dot(p.xy,axis),dot(p.xy,across))+offset;
+    float face=smoothstep(.42,.97,abs(n.z));
+    float edge=4.*n.z*n.z*max(0.,1.-n.z*n.z);
+    vec2 st=p.xy+vec2(.67,.39)*p.z;
+    float fine=grain(st*228.);
+    float stain=grain(st*11.)+.5*grain(st*45.)+.24*fine;
+    float lines=score(blankUV)+score(turn(.63)*blankUV);
+    float m=hit.y;
+    bool barrel=m==POLISHED || m==BRASS || (m==ALLOY && face<.1);
+    vec3 tint=vec3(.53,.59,.64);
+    float rough=.31;
+    vec3 slope=vec3(across,0.);
+    float cut=blankUV.y;
+    float oil=0.,rub=0.;
+    if(barrel){
+        cut=p.z;
+        slope=vec3(0,0,1);
+        float band=abs(p.z-.46);
+        oil=smoothstep(.16,.237,band+.018*stain);
+        rub=1.-smoothstep(.125,.186,band+.024*stain);
+        rough=.31-.085*rub;
+        if(m==BRASS)tint=vec3(.67,.32,.08);
+    }else if(m==ALLOY){
+        cut=r;
+        slope=vec3(radial,0.);
+        tint=vec3(.71,.69,.61);
+        rough=.185;
+    }else{
+        if(m==OXIDE)tint=vec3(.047,.071,.097);
+        float seat=inner?.23:.127;
+        oil=exp(-abs(r-seat)*69.)*(.88+.32*stain);
+        rub=smoothstep(.28,.65,stain+.54*edge+.22*lines);
+        if(m==OXIDE)tint=mix(tint,vec3(.36,.4,.44),.34*rub);
+        if(face<.1)cut=p.z;
     }
-    vec3 f0=mix(vec3(.042),tint,metal);
-    vec3 spec=reflected*mix(f0,vec3(.91),fresnel);
-    vec3 diffuse=tint*(1.-.80*metal)*(.28+.84*key*(.19+.81*shadow));
-    vec3 c=(diffuse+spec*(.49+.51*shadow))*ao*(1.+.009*grain);
-    return exposure(c*.89);
+    float lay=grain(vec2(cut*126.,dot(st,axis)*4.))+
+              grain(vec2(cut*340.,st.x*9.))*(1.-smoothstep(.4,1.65,pixel*340.));
+    rough=clamp(rough+.094*lay+.08*stain+.08*lines-.05*edge,.065,.42);
+    vec3 bump=slope*(.064*lay+.019*fine)+vec3(fine,grain(st*186.),stain)*.034;
+    vec3 ns=normalize(n+bump-dot(bump,n)*n);
+    vec3 rayR=reflect(ray,ns);
+    vec3 lookup=normalize(rayR+vec3(.39*p.xy,.24*(p.z-.48)));
+    if(uLightMode==2)lookup.xy=turn(.64)*lookup.xy;
+    if(uLightMode==3)lookup.xy=turn(-.72)*lookup.xy;
+    vec3 env=studio(normalize(lookup),rough);
+    if(barrel){
+        float sweep=exp(-squared((lookup.x+.49)/.47));
+        env=env*(.41+.48*sweep)+vec3(.17,.19,.22)*sweep+.03;
+        env*=1.-.58*smoothstep(.125,.235,abs(p.z-.46));
+    }
+    if(m==ALLOY && face>.1){
+        float flash=exp(-squared(dot(radial,normalize(vec2(.85,.43)+.23*p.xy))/.27));
+        env=env*.21+vec3(1.86,1.74,1.54)*flash+.071;
+    }
+    if(!barrel && m!=ALLOY){
+        float wash=exp(-squared((dot(blankUV,vec2(.48,1.))+.28)/.28));
+        env+=vec3(.36,.44,.55)*wash*face;
+    }
+    if(face<.99 || p.z<.86)env=nearbyReflection(p+n*.005,rayR,env);
+    tint=mix(tint,vec3(.19,.087,.024),.63*oil);
+    float fres=pow(1.-clamp(dot(eye,ns),0.,1.),5.);
+    vec3 spec=mix(tint,vec3(.94),fres)*env;
+    float textureGain=1.+.37*lay+.19*fine+.27*stain+.5*lines+.57*edge;
+    vec3 c=(spec*(.47+.53*shadow)+tint*(.022+.064*key*shadow))*ao*ao;
+    return exposure(c*max(.17,textureGain)*(1.-.64*oil));
 }
 void main(){
+    float cycle=fract(uTime/3.0);
+    // Rebuild from the center outward so each hinge preserves pitch.
+    float bend=.55+.45*cos(TAU*(cycle-.4));
+    vec2 center=.5*(rest[2]+rest[3])+vec2(0.,.26*(1.-bend));
+    for(int i=0;i<5;i++){
+        vec2 e=rest[i+1]-rest[i];
+        linkAngle[i]=mix(.052,atan(e.y,e.x),bend);
+    }
+    vec2 halfLink=.5*pitch*turn(linkAngle[2])*vec2(1.,0.);
+    pins[2]=center-halfLink; pins[3]=center+halfLink;
+    for(int k=0;k<2;k++){
+        pins[1-k]=pins[2-k]-pitch*turn(linkAngle[1-k])*vec2(1.,0.);
+        pins[4+k]=pins[3+k]+pitch*turn(linkAngle[3+k])*vec2(1.,0.);
+    }
     vec2 resolution=max(uResolution,vec2(1.));
-    pixel=max(FRAME.x/resolution.x,FRAME.y/resolution.y);
+    pixel=max(FRAME.x/resolution.x,FRAME.y/resolution.y)*(uCamMode==1?.40:1.);
     vec3 a=render(gl_FragCoord.xy+vec2(-.24,.19));
     vec3 b=render(gl_FragCoord.xy+vec2(.24,-.19));
-    fragColor=vec4((a+b)*.5,1.);
+    vec3 col=(a+b)*.5;
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

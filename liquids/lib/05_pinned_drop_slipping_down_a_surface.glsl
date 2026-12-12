@@ -28,91 +28,170 @@ float terrain(vec2 p) {
     return .54*noise2(p)+.27*noise2(m*p+7.1)+.13*noise2(m*m*p+19.)+
            .06*noise2(m*m*m*p-8.3);
 }
+// ACES fit by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+precision highp int;
+uniform int uCamMode,uLightMode;
+uniform float uOpen,uLoop;
+float sq(float x){return x*x;}
+float gauss(float x){return exp(-x*x);}
+vec2 lightDir;
+float px;
 
-// Leaf coordinates put the midrib and its arching lateral veins in one surface.
-vec3 leaf(vec2 p) {
-    vec2 q=mat2(.88,-.475,.475,.88)*p;
-    float axis=q.x+.09*sin(2.*q.y)-.15;
-    float side=sign(axis),x=abs(axis);
-    float lateral=q.y-.58*x-.21*x*x+.018*sin(8.*q.y+4.*x);
-    float row=fract(3.85*lateral+.16*sin(1.6*lateral))-.5;
-    float vein=exp(-abs(row)/(.026+.023*exp(-4.*x)))*exp(-.65*x);
-    float rib=exp(-abs(axis)/.023);
-    float sub=abs(fract(15.*lateral+1.5*x+.32*terrain(14.*q))-.5);
-    float cells=.7*terrain(q*17.)+.3*noise2(q*138.);
-    float ridge=sin(6.283*(row+.5))*.055*exp(-1.8*x);
-    vec3 blade=mix(vec3(.066,.184,.106),vec3(.29,.43,.17),
-                   .22+.52*cells+.12*sin(2.*lateral)+.09*side);
-    blade+=ridge+vec3(.06,.09,.025)*exp(-sub/.10);
-    blade=mix(blade,vec3(.50,.52,.21),.48*vein+.66*rib);
-    return blade*(.83+.18*exp(-1.8*length(p+vec2(.39,.47))));
-}
-// The body advances during the pinned interval. After release its rear follows.
-vec3 dropState(float t) {
-    float age=fract(t/7.);
-    float belly=.20-.32*smoothstep(.08,.62,age)-1.95*smoothstep(.61,.96,age);
-    float pin=.54-1.98*smoothstep(.65,.94,age);
-    float grow=smoothstep(0.,.15,age);
-    return vec3(belly,mix(belly+.02,pin,grow),grow);
-}
-float dropForm(vec2 p,vec3 state) {
-    vec2 center=vec2(-.09+.035*(.18-state.x),state.x);
-    vec2 q=p-center;
-    float extension=max(.12,state.y-center.y);
-    float h=q.y/extension;
-    float r=.25*max(.03,state.z);
-    if(q.y<0.) return length(q/vec2(r,r*1.09))-1.;
-    float width=r*sqrt(max(0.,1.-clamp(h,0.,1.)*clamp(h,0.,1.)))*
-                mix(1.,.31,smoothstep(.02,1.,h));
-    return max((abs(q.x+.037*sin(PI*clamp(h,0.,1.)))-width)/r,(q.y-extension)/r);
-}
-float smallDrops(vec2 p,out float radius) {
-    vec2 cell=floor(p*2.8),q=fract(p*2.8)-.5;
-    vec2 c=.62*(vec2(hash(cell+9.),hash(cell+23.))-.5);
-    radius=.012+.049*pow(hash(cell+2.),2.);
-    return length((q-c)/2.8)/radius-1.;
-}
-float capHeight(vec2 p,vec3 state) {
-    float r; float small=smallDrops(p,r);
-    vec2 center=vec2(-.09+.035*(.18-state.x),state.x);
-    vec2 q=p-center;
-    float bodyRadius=.25*max(.03,state.z),height;
-    if(q.y>0.) {
-        float h=clamp(q.y/max(.12,state.y-state.x),0.,1.);
-        float taper=mix(1.,.31,smoothstep(.02,1.,h));
-        float x=(q.x+.037*sin(PI*h))/(bodyRadius*taper);
-        height=(1.-h*h-x*x)*taper*taper;
-    } else {
-        vec2 ell=q/(bodyRadius*vec2(1.,1.09));
-        height=1.-dot(ell,ell);
+// Distance to edges of irregular areoles in the blade.
+float net(vec2 p){
+    vec2 f=fract(p),id=floor(p);
+    float a=9.,b=9.;
+    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+        vec2 t=vec2(i,j),k=t+id;
+        vec2 d=t-f+.12+.76*vec2(hash(k),hash(k+23.));
+        float r=dot(d,d);
+        b=min(b,max(a,r));a=min(a,r);
     }
-    float a=.22*state.z*sqrt(max(0.,height));
-    float b=r*.83*sqrt(max(0.,1.-pow(clamp(1.+small,0.,1.),2.)));
-    return max(a,b*smoothstep(-.13,.04,dropForm(p,state)));
+    return sqrt(b)-sqrt(a);
 }
-void main() {
-    vec2 p=frame(); float t=uTime+3.65;
-    vec3 state=dropState(t);
-    float radius,d=min(dropForm(p,state),smallDrops(p,radius));
-    vec2 e=vec2(.002,0.);
-    float h=capHeight(p,state);
-    vec2 g=vec2(capHeight(p+e,state)-capHeight(p-e,state),
-                capHeight(p+e.yx,state)-capHeight(p-e.yx,state))/.004;
-    vec3 n=normalize(vec3(-g,1.));
-    vec3 ray=refract(vec3(0.,0.,-1.),n,1./1.333);
-    vec3 refl=reflect(vec3(0.,0.,-1.),n);
-    vec3 substrate=leaf(p);
-    float ds=min(dropForm(p-vec2(.025,-.043),state),smallDrops(p-vec2(.005,-.008),radius));
-    substrate*=.69+.31*smoothstep(-.13,.34,ds);
-    float trail=exp(-abs(p.x+.085)/.048)*smoothstep(state.x+.12,state.x+.37,p.y)
-                *(1.-smoothstep(.53,.72,p.y));
-    substrate=mix(substrate,substrate*vec3(.74,.83,.77),.55*trail);
-    vec3 lens=leaf(p+ray.xy*h/max(.22,-ray.z))*vec3(.89,.98,.93);
-    float fres=.04+.82*pow(1.-n.z,3.);
-    vec3 trees=mix(vec3(.053,.105,.075),vec3(.72,.87,.85),smoothstep(.36,.64,terrain(refl.xy*3.8+7.)));
-    lens=mix(lens,trees,.09+fres);
-    lens+=vec3(.98,.99,.84)*pow(max(dot(refl,normalize(vec3(-.42,.57,.71))),0.),82.);
-    lens+=vec3(.31,.41,.23)*exp(-abs(d+.16)/.085)*smoothstep(.2,.85,n.x-n.y);
-    float aa=max(fwidth(d),.004);
-    fragColor=vec4(mix(substrate,lens,1.-smoothstep(-aa,aa,d)),1.);
+vec3 ribs(vec2 p){
+    vec2 q=mat2(.883,-.469,.469,.883)*p;
+    float axis=q.x-.39+.055*sin(q.y*2.);
+    float x=abs(axis);
+    float y=q.y-.73*x-.23*x*x+.049*(terrain(q*6.)-.5);
+    float u=2.34*y+.22*sin(3.1*y)+.41*sign(axis);
+    float side=0.,fold=0.;
+    for(int i=0;i<2;i++){
+        float row=floor(u)+float(i);
+        float seed=hash(vec2(row,sign(axis)));
+        float delta=u-row-.34*(seed-.5)-.13*sin(4.*x+6.*seed)*x;
+        float branch=delta/(1.+x*.29);
+        side+=gauss(branch/(.026+.024*seed))*exp(-.86*x);
+        fold+=gauss(branch/.166);
+    }
+    float rib=gauss(axis/.036);
+    side*=smoothstep(.005,.055,x);
+    float h=.034*rib+.009*side+.032*fold*smoothstep(.008,.105,x)+.055*gauss(axis/.18);
+    return vec3(h,rib,side);
+}
+vec3 blade(vec2 p){
+    vec3 r=ribs(p);
+    vec2 e=vec2(.003,0.);
+    vec2 slope=vec2(ribs(p+e).x-ribs(p-e).x,ribs(p+e.yx).x-ribs(p-e.yx).x)/.006;
+    vec2 q=p+.043*vec2(terrain(p*8.),terrain(p*7.+37.));
+    float cells=net(q*8.);
+    float mesh=gauss(cells/.059)*(.46+.75*noise2(11.*p))+.34*gauss(net(q*35.)/.13);
+    float grain=terrain(p*93.);
+    float tint=.6*terrain(p*3.)+.4*terrain(p*27.);
+    vec3 green=mix(vec3(.003,.027,.021),vec3(.066,.159,.018),smoothstep(.23,.8,tint));
+    green+=vec3(.027,.034,.003)*mesh;
+    green=mix(green,vec3(.24,.29,.051),.69*r.y+.43*r.z);
+    // Fine puckering of the cuticle between the vascular bundles.
+    slope+=vec2(noise2(p*86.),noise2(p*86.+31.))*.17-.085;
+    vec3 n=normalize(vec3(-slope,1.));
+    float diffuse=max(0.,dot(n,normalize(vec3(lightDir,uLightMode==2?.18:.81))));
+    float wax=pow(max(0.,dot(n,normalize(vec3(lightDir*.4,1.)))),34.);
+    vec3 c=green*(.37+diffuse)*(.65+.7*grain)+vec3(.033,.055,.065)*wax*grain;
+    if(uLightMode==3)c=green*1.65*(1.-.6*r.y-.36*r.z);
+    return c*(.33+.98*gauss(length(p-vec2(-.42,.52))*.98));
+}
+// Each transverse section is a semiellipse. Integral of (1-y²)(1-k y)²
+// from -1 to 1 is 4/3 (1+k²/5), so adjust radius as the rear pins.
+vec4 state;
+void setup(float t){
+    float enter=max(0.,1.-t/.265);
+    float run=max(0.,(t-.606)/.394);
+    float load=smoothstep(.21,.66,t)*(1.-smoothstep(.665,.84,t));
+    float b=.338+.224*load;
+    float k=.11+.42*load;
+    float a=sqrt(.334*.334*.338/(b*(1.+.2*k*k)));
+    float y=.544+1.45*enter*enter-b-2.43*run*run;
+    state=vec4(y,b,k,a);
+}
+vec3 cap(vec2 p){
+    float v=(p.y-state.x)/state.y;
+    float w=state.w*max(.2,1.-state.z*v);
+    float x=p.x+.118+.082*(p.y-.544)+.017*sin((p.y-.544)*6.);
+    float h=1.-v*v-sq(x/w);
+    return vec3(h,w,v);
+}
+vec3 body(vec2 p){
+    vec3 c=cap(p);
+    float h=.9*c.y*sqrt(max(0.,c.x));
+    return vec3((sqrt(max(0.,1.-c.x))-1.)*c.y,h,c.y);
+}
+// Choose the closest lattice site, leaving room for the full shadow in
+// its cell. Exclude the smaller population from larger beads' footprints.
+vec3 bead(vec2 p,float scale,float seed){
+    vec2 u=p*scale+seed;
+    vec2 cell=floor(u);
+    vec2 mid=.5+.52*(vec2(hash(cell+4.),hash(cell+57.))-.5);
+    float r=(.036+.115*pow(hash(cell+99.),3.))/scale;
+    vec2 pos=(mid+cell-seed)/scale;
+    float path=abs(pos.x+.118+.082*(pos.y-.544));
+    if(path<.379+r+.06*hash(cell+78.))r=0.;
+    return vec3(pos,r);
+}
+vec3 beads(vec2 p){
+    vec3 a=bead(p,2.35,0.),b=bead(p,6.4,13.7);
+    vec3 parent=bead(b.xy,2.35,0.);
+    if(distance(parent.xy,b.xy)<parent.z+b.z+.012)b.z=0.;
+    vec3 best=vec3(10.,0.,.01);
+    for(int i=0;i<2;i++){
+        vec3 c=i==0?a:b;
+        if(c.z<=0.)continue;
+        vec2 q=p-c.xy;
+        float d=length(q)-c.z;
+        if(d<best.x)best=vec3(d,.91*sqrt(max(0.,c.z*c.z-dot(q,q))),c.z);
+    }
+    return best;
+}
+vec3 water(vec2 p){
+    vec3 a=body(p),b=beads(p);
+    return a.x<b.x?a:b;
+}
+vec3 sky(vec3 r){
+    vec2 uv=r.xy/(1.22+r.z);
+    float leaves=terrain(uv*7.+3.)+.18*(terrain(uv*23.)-.5);
+    float gap=smoothstep(.43,.51,leaves+.32*r.y);
+    vec3 env=mix(vec3(.018,.042,.014),vec3(2.3,3.6,4.3),gap)*smoothstep(-.45,.28,r.z)+vec3(.23,.39,.41)*gauss((r.z+.67)/.105)*(.62+.4*r.y);
+    float sun=max(0.,dot(r,normalize(vec3(lightDir,.71))));
+    return env+vec3(1.,.94,.76)*(340.*pow(sun,780.)+5.*pow(sun,22.));
+}
+vec3 render(vec2 p){
+    vec3 d=water(p);
+    vec3 color=blade(p);
+    vec3 shadowDrop=body(p+lightDir*state.w*.34);
+    color*=.29+.71*smoothstep(-.16*state.w,.39*state.w,shadowDrop.x);
+    for(int i=0;i<2;i++){
+        vec3 c=i==0?bead(p,2.35,0.):bead(p,6.4,13.7);
+        if(i==1){
+            vec3 parent=bead(c.xy,2.35,0.);
+            if(distance(parent.xy,c.xy)<parent.z+c.z+.012)continue;
+        }
+        if(c.z>0.)color*=.36+.64*smoothstep(.83,1.24,length((p-c.xy)/c.z+lightDir*.31));
+    }
+    if(d.x<px){
+        vec2 e=vec2(max(.00025,min(.001,d.z*.04)),0.);
+        vec2 g=vec2(water(p+e).y-water(p-e).y,water(p+e.yx).y-water(p-e.yx).y)/(2.*e.x);
+        vec3 n=normalize(vec3(-g,1.));
+        vec3 ray=refract(vec3(0.,0.,-1.),n,1./1.333);
+        vec3 refl=reflect(vec3(0.,0.,-1.),n);
+        vec2 hit=p+ray.xy*d.y/(-ray.z);
+        float edge=clamp(1.+d.x/d.z,0.,1.);
+        float down=max(0.,-dot(n.xy,lightDir));
+        vec3 below=blade(hit);
+        vec3 lens=below*(.84-.72*smoothstep(.52,1.,edge));
+        lens+=(vec3(.065,.083,.016)+below*4.)*sq(down)*(gauss((edge-.74)/.19)+1.85*gauss((edge-.843+.026*n.x)/.035));
+        float fres=.021+.979*pow(max(0.,1.-n.z),5.);
+        lens=mix(lens,sky(refl),fres);
+        color=mix(color,lens,1.-smoothstep(-px*.65,px*.65,d.x));
+    }
+    return color;
+}
+void main(){
+    setup(fract(uTime/3.));
+    lightDir=normalize(uLightMode==2?vec2(-1.,.12):uLightMode==3?vec2(.28,1.):vec2(-.68,.87));
+    float scale=uCamMode==1?.51:1.;
+    px=2.*scale/min(uResolution.x,uResolution.y);
+    vec2 p=frame()*scale+(uCamMode==1?vec2(-.078,.119):vec2(0.));
+    vec3 c=.5*(render(p+px*vec2(.23,.18))+render(p-px*vec2(.23,.18)));
+    c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(clamp(c,0.,1.),vec3(1./2.2)),1.);
 }

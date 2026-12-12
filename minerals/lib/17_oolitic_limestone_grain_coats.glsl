@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-minerals-lib-17-oolitic-limestone-grain-coats
 // Study 17: Oolitic Limestone Grain Coats
 // 3D museum hand specimen of grain-supported oolitic limestone (ooid grainstone)
 // combining rough fractured "fish-roe" faces (where the fracture detours around
@@ -16,10 +17,7 @@ precision highp int;
 uniform vec2 uResolution;
 uniform float uTime;
 
-// Keep the authored phase at the 1.2-second hero frame across a three-second loop.
-float loopAngle(float rate) {
-    return 6.28318530718 * fract((uTime - 1.2) / 3.0) + 1.2 * rate;
-}
+float phase() { return 2.09439510239*uTime - 2.51327412; }
 
 uniform float uOpen;
 uniform int uLightMode;
@@ -98,7 +96,7 @@ float smax(float a, float b, float k) {
 // Coherent 3D Close-Packed BCC Ooid Lattice (grain-supported carbonate shoal)
 // Two sublattices per unit cell give dense, natural grain-supported packing!
 // ----------------------------------------------------------------------
-const float OOID_SCALE = 5.4;
+const float OOID_SCALE = 6.15;
 
 struct OoidInfo {
     float sd1;      // signed distance to nearest ooid sphere (world units, <0 inside ooid)
@@ -113,16 +111,16 @@ void testOoidSite(vec3 pScaled, vec3 cellId, vec3 baseOff, float subSeed,
                   inout float bestSD, inout float secSD, inout vec3 bestSiteS,
                   inout vec3 bestRel, inout vec3 bestH3) {
     vec3 rnd = hash33(cellId + vec3(17.3 + subSeed * 31.0, 41.9, 29.1 + subSeed * 19.0));
-    vec3 siteS = cellId + baseOff + (rnd - 0.5) * 0.24;
+    vec3 siteS = cellId + baseOff + (rnd - 0.5) * 0.235;
     vec3 dVec = pScaled - siteS;
     vec3 stretch = vec3(
-        0.94 + 0.12 * rnd.x,
-        0.98 + 0.10 * rnd.y,
-        0.94 + 0.12 * rnd.z
+        0.9 + 0.18 * rnd.x,
+        0.93 + 0.2 * rnd.y,
+        0.9 + 0.18 * rnd.z
     );
     float dist = length(dVec * stretch);
     // Dense BCC close-packing radius without deep neighbor-sphere sign-flip overlap
-    float rad = mix(0.33, 0.405, rnd.x * 0.65 + rnd.y * 0.35);
+    float rad = mix(.305,.462,sqrt(rnd.z));
     float sd = dist - rad;
 
     if (sd < bestSD) {
@@ -130,15 +128,19 @@ void testOoidSite(vec3 pScaled, vec3 cellId, vec3 baseOff, float subSeed,
         bestSD = sd;
         bestSiteS = siteS;
         bestRel = (dVec * stretch) / max(rad, 1e-4);
-        bestH3 = rnd;
+        bestH3 = hash33(cellId+vec3(73.,subSeed*33.,-28.));
     } else if (sd < secSD) {
         secSD = sd;
     }
 }
 
 OoidInfo evalOoidLattice(vec3 pWorld) {
-    vec3 invScale = vec3(1.0, 1.0 / 1.06, 1.0) / OOID_SCALE;
-    vec3 pScaled = pWorld * vec3(1.0, 1.06, 1.0) * OOID_SCALE;
+    // Tilt relative to bedding and bend the packed domains across the specimen.
+    vec3 q=pWorld;
+    q.xz=rot2(.64)*q.xz;
+    q.xy=rot2(-.41)*q.xy;
+    q+=.034*sin(5.*q.yzx+2.*q.zxy);
+    vec3 pScaled=q*OOID_SCALE;
     vec3 baseCell = floor(pScaled);
 
     float bestSD = 10.0;
@@ -162,7 +164,13 @@ OoidInfo evalOoidLattice(vec3 pWorld) {
     oi.sd1   = bestSD / OOID_SCALE;
     oi.sd2   = secSD  / OOID_SCALE;
     oi.rNorm = length(bestRel);
-    oi.siteW = bestSiteS * invScale;
+    // Invert the domain bend once per winning site, independent of hit position.
+    vec3 site=bestSiteS/OOID_SCALE;
+    vec3 center=site;
+    for(int j=0;j<5;j++) center=site-.034*sin(5.*center.yzx+2.*center.zxy);
+    center.xy=rot2(.41)*center.xy;
+    center.xz=rot2(-.64)*center.xz;
+    oi.siteW=center;
     oi.rel   = bestRel;
     oi.h3    = bestH3;
     return oi;
@@ -215,19 +223,25 @@ float mapBlockCoarse(vec3 p) {
     dBox = max(dBox, dot(q, normalize(vec3(-0.14, 0.16, -0.97))) - 0.72);
     dBox = max(dBox, dot(q, normalize(vec3( 0.56, 0.22, -0.80))) - 0.82);
     dBox = max(dBox, dot(q, normalize(vec3(-0.60, 0.20, -0.77))) - 0.82);
-    // Gently stepped natural sedimentary bedding top face
-    float bedStep = 0.045 * smoothstep(-0.14, 0.22, q.x - 0.35 * q.z);
-    dBox = max(dBox, q.y - (0.35 - bedStep));
-
-    float fracWav = (fbm3(p * 3.0 + vec3(2.7, 6.4, 1.8)) - 0.5) * 0.075;
-    float dRough = dBox + fracWav;
-    return smax(dRough, -p.y, 0.014);
+    dBox=max(dBox,dot(q,normalize(vec3(-.71,.55,.36)))-.69);
+    dBox=max(dBox,dot(q,normalize(vec3(.83,.50,-.15)))-.79);
+    dBox=max(dBox,dot(q,normalize(vec3(.75,-.31,.51)))-.76);
+    dBox=max(dBox,dot(q,normalize(vec3(-.86,-.42,.14)))-.84);
+    float stepBed=.077*smoothstep(-.04,.015,q.x+.34*q.z+.11*sin(q.z*8.));
+    dBox=max(dBox,q.y-.398+stepBed-.075*q.z+.086*q.x);
+    float wave=fbm3(p*vec3(3.4,5.,3.4)+vec3(2.7,6.4,1.8))-.47;
+    return dBox+wave*.213+.013*(vnoise3(p*45.)-.5);
 }
 
-// Full specimen SDF with physically exact "fish-roe" fracture relief:
-//   - Ooids whose 3D center lies INSIDE the block protrude cleanly as intact rounded spheres!
-//   - Ooids whose 3D center lies OUTSIDE on the broken-off rock half carve concave hemispherical sockets!
-// Zero flat-topped caps and zero floating detached fragments!
+float coreScale(vec3 h) {return h.x>.81 ? .57+.13*h.y : .19+.28*h.y;}
+float growth(OoidInfo oi,float grain) {
+    float warp=fbm3(oi.rel*3.3+oi.h3*19.)-.48;
+    float u=oi.rNorm+warp*.126*(1.-smoothstep(.57,1.,oi.rNorm))+.024*(grain-.48)-coreScale(oi.h3);
+    return u*(23.+18.*oi.h3.y)+1.07*sin(10.*u+oi.h3.x*6.28)+oi.h3.z*6.;
+}
+
+// A continuous fracture wraps around embedded grains or pulls them out.
+// The flat base is trimmed after fracture so it meets the bench exactly.
 vec2 mapScene(vec3 p) {
     float bound = length(p - vec3(-0.02, 0.38, -0.02)) - 1.50;
     if (bound > 0.95) return vec2(bound, 1.0);
@@ -238,34 +252,31 @@ vec2 mapScene(vec3 p) {
     float dRough = dRoughBase;
     if (abs(dRoughBase) < 0.16 && dCut < 0.12) {
         OoidInfo oi = evalOoidLattice(p);
-        // Evaluate coarse block SDF at the ooid's actual 3D sphere center!
-        float centerDepth = mapBlockCoarse(oi.siteW);
-        float baseFade = smoothstep(0.03, 0.10, p.y);
-        if (centerDepth < -0.004 && oi.siteW.y > 0.07) {
-            // Center sits inside our specimen -> protrude cleanly as an intact 3D spherical ooid dome!
-            float dProtrude = smin(dRoughBase, oi.sd1, 0.0045);
-            dRough = mix(dRoughBase, dProtrude, baseFade);
-        } else if (centerDepth >= 0.008 && centerDepth < 0.062 && oi.sd2 > 0.004) {
-            // Center sat on the detached fracture half -> concave hemispherical ooid mold/socket!
-            float dSocket = smax(dRoughBase, -oi.sd1, 0.0035);
-            dRough = mix(dRoughBase, dSocket, baseFade * 0.90);
-        }
-        float matRough = (vnoise3(p * 44.0) - 0.5) * 0.003 * smoothstep(-0.004, 0.012, oi.sd1);
-        dRough += matRough;
+        float depth=mapBlockCoarse(oi.siteW);
+        // Through-fracture near the equator. Never average a sphere
+        // with its inverse, which can cancel the distance throughout a grain.
+        float retention=smoothstep(.003,.017,abs(depth));
+        float intact=smin(dRoughBase,oi.sd1,.006);
+        float mold=smax(dRoughBase,-oi.sd1,.005);
+        float influence=smoothstep(.0,.016,oi.sd2-oi.sd1);
+        dRough=mix(dRoughBase,depth<0.?intact:mold,retention*influence*smoothstep(.0,.054,p.y));
     }
+    dRough=smax(dRough,-p.y,.009);
 
     // Polished petrographic cutaway face with subtle recessed intergranular pores & uOpen acid-etch relief
     float dCutMod = dCut;
-    if (abs(dCut) < 0.030 && dRoughBase < 0.07) {
+    if (abs(dCut) < 0.030 && dRoughBase < 0.15) {
         OoidInfo oi = evalOoidLattice(p);
-        float poreZone = smoothstep(0.013, 0.028, oi.sd1) * smoothstep(0.013, 0.028, oi.sd2);
-        float poreMask = poreZone * smoothstep(0.68, 0.88, vnoise3(p * 24.0 + vec3(5.2, 1.9, 8.7)));
+        float poreZone = smoothstep(0.005, 0.021, oi.sd1) * smoothstep(0.005, 0.021, oi.sd2);
+        float poreMask = poreZone * smoothstep(0.548, 0.75, vnoise3(p * 24.0 + vec3(5.2, 1.9, 8.7)));
         dCutMod += poreMask * 0.0065;
 
         float open = sat(uOpen);
         if (open > 0.01 && oi.rNorm < 1.0) {
-            float coatWave = sin(oi.rNorm * 34.0 + oi.h3.x * 6.0);
-            float etch = (0.5 - 0.5 * coatWave) * smoothstep(0.24, 0.38, oi.rNorm) * 0.0030 * open;
+            float core=coreScale(oi.h3);
+            float coatWave=cos(growth(oi,fbm3(p*154.)));
+            float etch=(.5+.5*coatWave)*smoothstep(core,core+.08,oi.rNorm)
+                       *(1.-smoothstep(.92,1.,oi.rNorm))*.0016*open;
             dCutMod += etch;
         }
     }
@@ -283,7 +294,7 @@ float mapDist(vec3 p) {
 float mapDistCoarse(vec3 p) {
     float bound = length(p - vec3(-0.02, 0.38, -0.02)) - 1.50;
     if (bound > 0.95) return bound;
-    return smax(mapBlockCoarse(p), cutawayPlane(p), 0.0085);
+    return smax(max(-p.y,mapBlockCoarse(p)), cutawayPlane(p), 0.0085);
 }
 
 // Unit-sign tetrahedral SDF normal (Inigo Quilez)
@@ -302,7 +313,7 @@ vec3 calcNormal(vec3 p, float t) {
 vec2 trace(vec3 ro, vec3 rd, float maxT) {
     float t = 0.02;
     float tPrev = t;
-    for (int i = 0; i < 168; i++) {
+    for (int i = 0; i < 256; i++) {
         vec3 p = ro + rd * t;
         vec2 h = mapScene(p);
         float hitEps = max(0.00038, 0.00022 * t);
@@ -320,7 +331,7 @@ vec2 trace(vec3 ro, vec3 rd, float maxT) {
             return vec2(t, h.y);
         }
         tPrev = t;
-        t += clamp(h.x * 0.62, 0.00016, 0.20);
+        t += clamp(h.x * 0.48, 0.00016, 0.20);
         if (t > maxT) break;
     }
     return vec2(maxT, -1.0);
@@ -342,15 +353,15 @@ float softShadow(vec3 p, vec3 l, float maxT) {
 float calcAO(vec3 p, vec3 n) {
     float ao = 1.0;
     for (int i = 1; i <= 5; i++) {
-        float h = 0.015 * float(i * i);
+        float h = 0.008 * float(i * i);
         float d = mapDist(p + n * h);
-        ao -= max(0.0, h - d) / max(h, 1e-4) * (0.26 / float(i));
+        ao -= max(0.0, h - d) / max(h, 1e-4) * (0.41 / float(i));
     }
     return clamp(ao, 0.14, 1.0);
 }
 
 float inspectSweep() {
-    return 0.62 * sin(loopAngle(1.20));
+    return sin(phase()+.4);
 }
 
 void getLightRig(vec3 p, out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 rimDir, out vec3 rimCol) {
@@ -458,8 +469,8 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
 
     // Rich, warm Bath / Cotswold oolitic limestone palette (linear RGB, balanced contrast!)
     vec3 colIvoryOoid   = vec3(0.56, 0.47, 0.34);   // warm honey-ivory radial calcite cortex
-    vec3 colWarmOchre   = vec3(0.38, 0.275, 0.175); // warm iron-tinted ooid coat
-    vec3 colDarkMicrite = vec3(0.145, 0.105, 0.072);// crisp dark micrite concentric ring & peloid
+    vec3 colWarmOchre   = vec3(.32,.151,.052); // warm iron-tinted ooid coat
+    vec3 colDarkMicrite = vec3(.068,.032,.014);// crisp dark micrite concentric ring & peloid
     vec3 colSparite     = vec3(0.215, 0.205, 0.195);// translucent cooler grey-taupe blocky sparite
     vec3 colRimCement   = vec3(0.62, 0.56, 0.46);   // crisp thin isopachous dogtooth rim fringe
     vec3 colQuartzNuc   = vec3(0.38, 0.40, 0.41);   // glassy translucent detrital quartz silt nucleus
@@ -469,24 +480,24 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
     // ------------------------------------------------------------------
     if (abs(matId - 2.0) < 0.5) {
         float contactMid = 0.5 * (oi.sd2 - oi.sd1);
-        float insideOoid = smoothstep(0.0018, -0.0016, oi.sd1) * smoothstep(-0.001, 0.0025, contactMid);
+        float insideOoid = (1.-smoothstep(-.0016,.0018,oi.sd1)) * smoothstep(-0.001, 0.0025, contactMid);
 
         // Local radial tangent on cut plane for radial-fibrous calcite optical sheen
         vec3 radDir = oi.rel / max(oi.rNorm, 1e-4);
+        radDir.xy=rot2(.41)*radDir.xy;
+        radDir.xz=rot2(-.64)*radDir.xz;
         vec3 tanRaw = radDir - n * dot(radDir, n);
         float tanLen = length(tanRaw);
         vec3 radT = (tanLen > 1e-3) ? (tanRaw / tanLen) : normalize(cross(n, vec3(0.0, 1.0, 0.02)));
         vec3 radB = cross(n, radT);
 
         // Organic radial warp on concentric cortical layers
-        float coatWarp = (vnoise3(oi.rel * 4.5 + oi.h3 * 19.0) - 0.5) * 0.048;
-        float rCoat = oi.rNorm + coatWarp;
-
-        // Per-ooid nucleus radius & type: ~22% are superficial ooids (larger nucleus, 1-2 coats!)
-        bool isSuperficial = (oi.h3.x > 0.78);
-        float nucRad = isSuperficial ? mix(0.56, 0.72, oi.h3.y) : mix(0.22, 0.44, oi.h3.y);
-        float nucType = oi.h3.z;
-
+        float grain=fbm3(p*154.);
+        float dust=mix(.5,vnoise3(p*446.),smoothstep(200.,1380.,uResolution.y*(uCamMode==1?3.:1.)));
+        float cloud=fbm3(p*21.+oi.h3*5.);
+        float alteration=smoothstep(.39,.71,cloud+.26*(oi.h3.z-.5));
+        float nucRad=coreScale(oi.h3);
+        float nucType=oi.h3.z;
         float nucDist;
         vec3 nucCol;
         float nucGloss = 0.12;
@@ -508,6 +519,7 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
         } else {
             // Tiny curved shell/bioclast fragment nucleus (classic skeletal-core ooid!)
             vec3 sr = oi.rel;
+            sr.xy=rot2(oi.h3.y*6.28)*sr.xy;
             sr.xz = rot2(oi.h3.x * 6.28) * sr.xz;
             float arcR = abs(length(sr.xz - vec2(0.18, 0.0)) - 0.34);
             float arcSpan = max(sr.x - 0.08, abs(sr.y) - 0.22);
@@ -515,45 +527,42 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
             nucCol = mix(vec3(0.68, 0.63, 0.52), vec3(0.42, 0.36, 0.28), vnoise3(p * 82.0));
             nucGloss = 0.095;
         }
-        float inNucleus = smoothstep(0.024, -0.024, nucDist);
+        float rimDust=grain+.42*(dust-.5);
+        nucDist+=(rimDust-.48)*.06;
+        if(nucType<.40) nucCol=mix(vec3(.033,.018,.01),vec3(.34,.212,.099),smoothstep(.26,.8,rimDust)*(.28+.45*cloud));
+        else if(nucType<.74) nucCol=mix(vec3(.06,.054,.045),vec3(.48,.46,.391),sat(.6*rimDust+.55*cloud+1.25*nucDist));
+        else nucCol*=.38+rimDust;
+        nucCol*=1.-.52*exp(-sq((nucDist+.02)/.039));
+        float inNucleus = (1.-smoothstep(-.024,.024,nucDist));
 
         // Non-uniform episodic concentric cortical carbonate coats (thick radial-calcite layers
         // separated by razor-thin dark micrite growth-pause rings — never uniform bullseyes!)
-        float numCoats = isSuperficial ? mix(14.0, 20.0, oi.h3.y) : mix(22.0, 40.0, oi.h3.x);
-        float coatU = max(rCoat - nucRad, 0.0);
-        // Non-linear accretion phase warp produces naturally irregular layer thicknesses!
-        float coatPhase = coatU * numCoats + 1.35 * sin(coatU * 9.5 + oi.h3.y * 6.28) + oi.h3.z * 5.2;
-        float ringPrimary = 0.5 + 0.5 * sin(coatPhase);
-        float ringSecond  = 0.5 + 0.5 * sin(coatPhase * 1.85 + 1.4 * cos(coatPhase * 0.55));
-        float darkLam     = smoothstep(0.76, 0.96, 1.0 - ringPrimary) * (0.65 + 0.35 * vnoise3(p * 54.0));
-        float thinPause   = smoothstep(0.86, 0.98, 1.0 - ringSecond);
-        float brightLam   = smoothstep(0.48, 0.86, ringPrimary);
-
-        // Anti-aliased radial-fibrous aragonite/calcite crystal spokes inside cortex
-        float angRad = atan(dot(oi.rel, radB), dot(oi.rel, radT) + 1e-7);
-        float pFW = min(length(fwidth(p)), 0.04);
-        float spokeRes = 1.0 - smoothstep(0.0020, 0.011, pFW);
-        float radialSpokes = mix(0.5,
-            0.60 * (0.5 + 0.5 * sin(angRad * 34.0 + oi.h3.x * 9.0)) +
-            0.40 * (0.5 + 0.5 * sin(angRad * 72.0 - oi.h3.y * 7.0)),
-            spokeRes);
-
+        float coatPhase=growth(oi,grain);
+        float rings=.5+.5*cos(coatPhase);
+        float darkLam=smoothstep(.58,.99,rings)*(.44+.55*vnoise3(p*43.));
+        float thinPause=smoothstep(.86,.995,cos(coatPhase*2.43+sin(coatPhase*.63)));
+        float brightLam=1.-rings;
+        float spokeRes=smoothstep(270.,820.,uResolution.y*(uCamMode==1?2.5:1.));
+        float radialSpokes=mix(.5,vnoise3(radDir*35.+oi.h3*25.),spokeRes);
         vec3 ooidTone = mix(colIvoryOoid, colWarmOchre, 0.24 + 0.56 * oi.h3.x + 0.20 * macroBed);
-        vec3 cortexCol = mix(ooidTone, colIvoryOoid * 1.10, 0.48 * brightLam);
-        cortexCol = mix(cortexCol, colDarkMicrite, 0.72 * darkLam + 0.34 * thinPause);
-        cortexCol *= (0.88 + 0.24 * radialSpokes) * (0.93 + 0.14 * vnoise3(p * 95.0));
+        vec3 cortexCol = mix(ooidTone, colIvoryOoid * 1.10, 0.31 * brightLam);
+        cortexCol = mix(cortexCol, colDarkMicrite, (.61 * darkLam + .29 * thinPause)*(1.-.72*alteration));
+        cortexCol *= (0.74 + 0.52 * radialSpokes) * (0.63 + 0.77 * grain);
 
         // Crisp dark micritized outer envelope on every ooid perimeter
-        float outerEnv = exp(-sq((oi.rNorm - 0.968) / 0.036));
-        cortexCol = mix(cortexCol, colDarkMicrite * 0.74, 0.76 * outerEnv);
+        float outerEnv = exp(-sq((oi.rNorm - 0.966) / 0.028));
+        cortexCol = mix(cortexCol, colDarkMicrite * 0.74, (.33+.47*cloud) * outerEnv);
 
+        cortexCol*=mix(vec3(.57,.39,.25),vec3(1.26,1.25,1.18),sat(oi.h3.x*.63+cloud*.62));
+        cortexCol=mix(cortexCol,vec3(.235,.13,.058)*(.33+1.38*rimDust),alteration*.66);
+        cortexCol*=.81+.39*dust;
         vec3 ooidCol = mix(cortexCol, nucCol, inNucleus);
 
         // Intergranular two-stage translucent crystalline sparry calcite cement (sparite):
-        float inPlaneVis = smoothstep(0.86, 0.52, abs(dot(radDir, n)));
-        float rimFringe = exp(-sq((oi.sd1 - 0.0040) / 0.0040)) * smoothstep(-0.001, 0.0015, oi.sd1) * inPlaneVis;
+        float inPlaneVis = (1.-smoothstep(.52,.86,abs(dot(radDir,n))));
+        float rimFringe = exp(-sq((oi.sd1 - .0024) / 0.0021)) * smoothstep(-0.001, 0.0015, oi.sd1) * inPlaneVis;
 
-        vec3 spar = spariteCrystal(p * 34.0);
+        vec3 spar = spariteCrystal(p * 51.0);
         // Very delicate crystal-boundary hairline (crystalline mosaic, never thick cartoon Voronoi outlines!)
         float sparSeam = 1.0 - smoothstep(0.006, 0.042, spar.x);
         // Per-crystal rhombohedral calcite cleavage-twinning striae!
@@ -566,22 +575,23 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
         float twinSharp = smoothstep(0.82, 0.98, twinLines);
 
         // Translucent smoky-honey to clear-pearl calcite crystal tone variation
-        vec3 sparClear = vec3(0.28, 0.275, 0.265);
-        vec3 sparDeep  = vec3(0.145, 0.140, 0.135);
-        vec3 sparCol = mix(sparDeep, sparClear, 0.30 + 0.70 * spar.y);
-        sparCol = mix(sparCol, vec3(0.36, 0.35, 0.33), 0.24 * twinSharp);
+        vec3 sparClear = vec3(.23,.19,.137);
+        vec3 sparDeep  = vec3(.045,.034,.022);
+        vec3 sparCol = mix(sparDeep, sparClear, (.32+.46*spar.y)*grain*1.4);
+        sparCol = mix(sparCol, vec3(0.36, 0.35, 0.33), 0.06 * twinSharp);
         sparCol = mix(sparCol, vec3(0.095, 0.090, 0.085), 0.34 * sparSeam);
-        sparCol = mix(sparCol, colRimCement, 0.66 * rimFringe);
+        sparCol = mix(sparCol, colRimCement, 0.39 * rimFringe*(.25+grain));
 
         // Residual unfilled intergranular vuggy pores
-        float poreZone = smoothstep(0.013, 0.028, oi.sd1) * smoothstep(0.013, 0.028, oi.sd2);
-        float poreMask = poreZone * smoothstep(0.68, 0.88, vnoise3(p * 24.0 + vec3(5.2, 1.9, 8.7)));
-        sparCol = mix(sparCol, vec3(0.042, 0.038, 0.034), 0.78 * poreMask);
+        float poreZone = smoothstep(0.005, 0.021, oi.sd1) * smoothstep(0.005, 0.021, oi.sd2);
+        float poreMask = poreZone * smoothstep(0.548, 0.75, vnoise3(p * 24.0 + vec3(5.2, 1.9, 8.7)));
+        sparCol = mix(sparCol, vec3(.009,.006,.004), .97 * poreMask);
 
+        sparCol*=.46+rimDust*.67+cloud*.42;
         vec3 albedo = mix(sparCol, ooidCol, insideOoid);
 
         // Micro-normal: rhombohedral calcite cleavage facet tilt per sparite crystal + concentric etch bevel
-        vec3 sparN = normalize(n + (hash33(floor(p * 34.0 + spar.y * 13.0)) - 0.5) * 0.16
+        vec3 sparN = normalize(n + (hash33(vec3(spar.yz,2.)*13.) - 0.5) * 0.16
                                  + (cutU * cos(clevAng) + cutV * sin(clevAng)) * (twinLines - 0.5) * 0.04);
         float ringSlope = cos(coatPhase) * (0.016 + 0.048 * sat(uOpen)) * (1.0 - inNucleus);
         vec3 ooidN = normalize(n + radT * ringSlope);
@@ -598,7 +608,7 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
 
         if (uLightMode == 1) {
             float l = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-            albedo = vec3(sat(0.08 + l * 1.35));
+            albedo = vec3(sat(0.018 + l * 1.08));
         }
 
         vec3 hemi = (uLightMode == 1)
@@ -620,26 +630,31 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
         vec3 specDirect = keyCol * (specKey * 0.85 + sparGlint * 0.72) + fillCol * specFill * 0.28 + rimCol * specRim * (uLightMode == 3 ? 1.48 : 0.46);
 
         vec3 sheenCol = (uLightMode == 1) ? vec3(0.45) : vec3(0.86, 0.76, 0.58);
-        vec3 col = ao * (diff + sheenCol * keyCol * radialSheen * 0.30) * (1.0 - 0.35 * F)
+        vec3 col = ao * (diff + sheenCol * keyCol * radialSheen * 0.065) * (1.0 - 0.35 * F)
                  + F * (env * 0.95 + specDirect);
-        return max(col, vec3(0.0));
+        // A tall softbox runs across the lapped face during inspection.
+        vec3 bounce=reflect(rd,nPol);
+        float panel=exp(-sq((bounce.x-.38+.29*inspectSweep()+.31*p.x+.14*p.y)/.167)
+                        -sq((bounce.y-.57+.32*p.y)/.57));
+        col+=F*vec3(1.56,1.64,1.79)*panel*(1.-poreMask)*(.61+.6*grain)*(1.-.63*sat(uOpen));
+        return max(col,vec3(0.));
     }
 
     // ------------------------------------------------------------------
     // Material 1.0: Rough Fractured "Fish-Roe" Oolitic Limestone Exterior
     // Fine gritty carbonate micro-grain + intact smooth satin ooid pearls & sockets!
     // ------------------------------------------------------------------
-    float centerDepth = mapBlockCoarse(oi.siteW);
+    float centerDepth=mapBlockCoarse(oi.siteW);
     bool isSocket = (centerDepth >= 0.002);
-    float onOoid = smoothstep(0.009, -0.004, oi.sd1);
+    float onOoid = 1.-smoothstep(-.004,.009,oi.sd1);
     float fineGrain = vnoise3(p * 86.0);
-    float microPit  = vnoise3(p * 185.0);
+    float microPit=mix(.5,vnoise3(p*396.),smoothstep(180.,1170.,uResolution.y*(uCamMode==1?3.:1.)));
 
     vec3 nRough = normalize(n + vec3(
-        vnoise3(p * 95.0 + vec3(2.1, 0.0, 0.0)) - 0.5,
-        vnoise3(p * 95.0 + vec3(0.0, 2.1, 0.0)) - 0.5,
-        vnoise3(p * 95.0 + vec3(0.0, 0.0, 2.1)) - 0.5
-    ) * mix(0.28, 0.075, onOoid));
+        vnoise3(p * 272.0 + vec3(2.1, 0.0, 0.0)) - 0.5,
+        vnoise3(p * 272.0 + vec3(0.0, 2.1, 0.0)) - 0.5,
+        vnoise3(p * 272.0 + vec3(0.0, 0.0, 2.1)) - 0.5
+    ) * mix(0.79, 0.37, onOoid));
 
     vec3 domeCol = mix(colIvoryOoid * 0.96, colWarmOchre * 1.15, 0.35 * oi.h3.x + 0.45 * macroBed);
     vec3 cementCol = mix(vec3(0.22, 0.185, 0.145), vec3(0.36, 0.31, 0.24), fineGrain);
@@ -648,20 +663,26 @@ vec3 shadeOolite(vec3 p, vec3 n, vec3 rd, float matId) {
     if (isSocket && oi.sd1 < 0.012) {
         roughAlbedo = mix(roughAlbedo, colDarkMicrite * 1.12, 0.56 * onOoid);
     }
-    roughAlbedo *= (0.84 + 0.28 * fineGrain) * (0.91 + 0.18 * microPit);
+    roughAlbedo *= (0.66 + 0.58 * fineGrain) * (0.51 + 0.94 * microPit);
 
     if (uLightMode == 1) {
         float l = dot(roughAlbedo, vec3(0.2126, 0.7152, 0.0722));
-        roughAlbedo = vec3(sat(0.10 + l * 1.30));
+        roughAlbedo = vec3(sat(0.018 + l * 1.08));
     }
 
+    float fineSh=1.;
+    for(int i=1;i<=5;i++){
+        float t=.006*float(i*i);
+        fineSh=min(fineSh,sat(5.*mapDist(p+n*.003+keyDir*t)/t));
+    }
+    sh=.18+.82*fineSh;
     float diffRough = orenNayar(nRough, v, keyDir, 0.82) * sh;
     vec3 hemiR = (uLightMode == 1)
         ? mix(vec3(0.045), vec3(0.15), 0.5 + 0.5 * n.y)
         : mix(vec3(0.06, 0.05, 0.042), vec3(0.135, 0.135, 0.130), 0.5 + 0.5 * n.y);
     if (uLightMode == 3) hemiR *= 0.48;
 
-    float domeSpec = ggxSpec(nRough, v, keyDir, mix(0.55, 0.30, onOoid)) * sh * 0.17;
+    float domeSpec = ggxSpec(nRough, v, keyDir, mix(0.55, 0.30, onOoid)) * sh * 0.038;
     vec3 colR = ao * roughAlbedo * (keyCol * diffRough * 1.14 + fillCol * ndf * 0.50 + rimCol * ndr * 0.36 + hemiR)
               + keyCol * domeSpec;
     return max(colR, vec3(0.0));
@@ -672,27 +693,12 @@ vec3 shadeBench(vec3 p, vec3 rd) {
     vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
     getLightRig(p, keyDir, keyCol, fillDir, fillCol, rimDir, rimCol);
 
-    float grain = hash12(floor(p.xz * 260.0)) - 0.5;
-    float slate = fbm3(vec3(p.xz * 2.2, 1.7));
-    vec3 baseCol = (uLightMode == 1)
-        ? vec3(0.20 + 0.03 * slate) * (1.0 + 0.015 * grain)
-        : mix(vec3(0.130, 0.136, 0.144), vec3(0.180, 0.186, 0.194), slate) * (1.0 + 0.015 * grain);
-
-    float contact = smoothstep(0.62, 1.24, length(p.xz - vec2(-0.02, -0.02)));
-    float raySh = softShadow(p + vec3(0.0, 0.010, 0.0), keyDir, 3.2);
-    float sh = min(0.20 + 0.80 * contact, 0.22 + 0.78 * raySh);
-
-    float r2 = dot(p.xz - vec2(-0.04, 0.04), p.xz - vec2(-0.04, 0.04));
-    float pool = 0.44 + 0.62 * exp(-0.18 * r2);
-
-    vec3 n = vec3(0.0, 1.0, 0.0);
-    float spec = ggxSpec(n, -rd, keyDir, 0.54) * sh * 0.11;
-    vec3 env = studioSky(reflect(rd, n), p, 0.62) * 0.034 * sh;
-
-    vec3 col = baseCol * (0.28 + 0.72 * sh) * pool * (uLightMode == 3 ? 0.58 : 1.0) + keyCol * spec + env;
-    float fog = smoothstep(5.0, 15.0, length(p.xz));
-    vec3 bg = (uLightMode == 1) ? vec3(0.10) : vec3(0.066, 0.072, 0.080);
-    return mix(col, bg, fog);
+    float footprint=max(mapBlockCoarse(p),cutawayPlane(p));
+    float contact=1.-exp(-max(footprint,0.)*11.);
+    float shade=softShadow(p+vec3(0,.003,0),keyDir,3.2);
+    float pool=.27+.84*exp(-.54*dot(p.xz,p.xz));
+    float slate=fbm3(vec3(p.xz*9.,3.))+.3*vnoise3(p*185.);
+    return vec3(.037,.049,.057)*pool*(.79+.36*slate)*(.04+.96*contact)*(.38+.62*shade)+.0016;
 }
 
 // Krzysztof Narkowicz ACES filmic curve
@@ -708,20 +714,21 @@ vec3 acesToneMap(vec3 x) {
 vec3 render(vec2 offset) {
     vec3 eye, at;
     float focal;
-    float camSway = 0.16 * sin(loopAngle(1.15));
+    float camSway = .26*sin(phase()+.62);
     if (uCamMode == 1) {
         // ~2.5x petrographic macro straddling the beveled rim: intact protruding fish-roe ooid domes
         // & plucked sockets above, dense sliced concentric coated ooids, nuclei & sparite below!
         eye   = vec3(0.46 + 0.07 * camSway, 1.16, 1.24);
-        at    = vec3(0.04, 0.48, 0.16);
+        at    = vec3(0.04, 0.514, 0.26);
         focal = 3.50;
     } else {
         // Hero 3/4 view showing rough fractured fish-roe limestone flanks & polished ooid section
-        eye   = vec3(0.76 + 0.28 * camSway, 1.56, 2.34 - 0.10 * camSway);
+        eye   = vec3(1.28,1.78+.19*cos(phase()),2.38);
         at    = vec3(0.00, 0.36, 0.02);
-        focal = 2.42;
+        focal = 2.97;
     }
 
+    eye.xz=at.xz+rot2(-camSway)*(eye.xz-at.xz);
     vec3 fwd = normalize(at - eye);
     vec3 right = normalize(cross(fwd, vec3(0.0, 1.0, 0.0)));
     vec3 up = cross(right, fwd);
@@ -750,7 +757,7 @@ void main() {
     vec3 c0 = render(vec2(-0.24, 0.18));
     vec3 c1 = render(vec2( 0.24,-0.18));
     vec3 linear = max(vec3(0.0), 0.5 * (c0 + c1));
-    float expScale = (uCamMode == 1) ? 0.80 : ((uLightMode == 2 || uLightMode == 3) ? 1.02 : 0.90);
+    float expScale = (uCamMode == 1) ? 0.66 : ((uLightMode == 2 || uLightMode == 3) ? 0.91 : 0.72);
     vec3 mapped = acesToneMap(linear * expScale);
     if (uLightMode == 1) {
         float g = dot(mapped, vec3(0.2126, 0.7152, 0.0722));

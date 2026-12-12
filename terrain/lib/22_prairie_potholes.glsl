@@ -9,6 +9,9 @@ precision highp int;
 // Spring prairie potholes: irregular glacial kettle sloughs, dense emergent sedge/cattail margins,
 // sky-reflecting meltwater ponds, and undulating Northern Plains till knolls.
 // World coordinates in metres; +Y up. See terrain/README.md.
+uniform float uTime;
+uniform int uCamMode,uLightMode;
+float phase;
 uniform vec2 uResolution;
 uniform int uView, uLight, uDebug;
 uniform float uSlide;    // lateral camera translation in metres
@@ -46,169 +49,224 @@ float fb3(vec2 p) {
 }
 float ridge(vec2 p) { return 1. - abs(2. * fb(p) - 1.); }
 
-const float UNIT = 6.0, FAR = 1100.0, SLOPE = 2.1, HAZE = 1420.0;
-const vec3 EYE = vec3(-18.0, 11.5, -30.0);
-const vec3 LOOK = vec3(14.0, 0.2, 26.0);
-const vec3 CLOSE = vec3(-6.0, 4.6, -14.0);
-const vec3 CLOOK = vec3(18.0, -0.4, 22.0);
-const vec3 REVERSE = vec3(51.0, 14.5, 72.0);
-const vec3 RLOOK = vec3(-7.0, 0.0, 0.0);
-// Luminous spring morning sun across the Dakotas potholes.
-const vec3 SUN = vec3(-0.66, 0.44, -0.61);
-
-float flecks(vec2 p, float pitch, float px) {
-  vec2 u = p / pitch;
-  vec2 id = floor(u);
-  float k = hash(id);
-  vec2 d = fract(u) - (.22 + .56 * vec2(k, hash(id + 15.)));
-  float spot = (1. - band(.08, .19, length(d))) * band(.52, .72, k);
-  return mix(spot, .020, band(.14, 1., px / pitch));
+const float UNIT = 6.0, FAR = 1100.0, SLOPE = 2.1, HAZE = 490.0;
+const vec3 EYE=vec3(1,3.18,-6), LOOK=vec3(0,.32,14);
+const vec3 CLOSE=vec3(-.55,1.64,-4), CLOOK=vec3(2.5,.08,7);
+const vec3 REVERSE=vec3(17,10,47),RLOOK=vec3(-6,0,7);
+const vec3 SUN=vec3(-.255,.158,1.);
+// Melt-out hollows in a rolling till sheet
+float hollow(vec2 p, vec2 center, vec2 radii,float shear){
+ vec2 d=p-center;
+ d.x+=shear*d.y;
+ d/=radii;
+ return exp(-dot(d,d));
 }
-
-// Organic lobate kettle basins warped by multi-scale glacial till topography.
-float basin(vec2 p) {
-  p += 16. * vec2(fb3(p * .036) - .5, fb3(p * .032 + 5.3) - .5);
-  vec2 c = floor(p / 48.);
-  float d = 5.;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 id = c + vec2(i, j);
-      vec2 mid = (id + .22 + .56 * hash2(id + 11.)) * 48.;
-      float ang = hash(id + 7.) * 3.14159;
-      mat2 rot = mat2(cos(ang), sin(ang), -sin(ang), cos(ang));
-      vec2 v = rot * (p - mid) / vec2(12. + 11. * hash(id), 8. + 7. * hash(id + 3.));
-      vec2 lobe = (v - vec2(.58, -.38) * (hash(id + 2.) - .15)) * vec2(.85, 1.35);
-      d = min(d, min(length(v), length(lobe) + .10));
-    }
-  }
-  return d;
-}
-
-float bed(vec2 p) {
-  float d = basin(p);
-  float swale = fb3(R * p * .022);
-  return -1.75 + 4.55 * band(.46, 1.85, d) + 3.4 * swale + 1.25 * fb(p * .10) + .35 * ridge(p * .36);
+float bed(vec2 p){
+ vec2 q=p+4.*(vec2(fb3(.13*p),fb3(.11*p+11.))-.5);
+ float bowl=4.3*hollow(q,vec2(4,11),vec2(14,17),-.22)
+   +2.4*hollow(q,vec2(-9,17),vec2(8,6),.58)
+   +3.8*hollow(q,vec2(-17,43),vec2(19,10),-.45)
+   +4.8*hollow(q,vec2(22,61),vec2(15,14),.6);
+ float drift=fb3(R*p*.021+2.);
+ float relief=2.1+4.2*drift+1.3*(fb3(p*.067)-.5);
+ relief+=band(38.,130.,length(p))*(26.*(fb3(p*.008+7.)-.36)+4.*(drift-.5));
+ // Low spill saddle and a smaller melt-out pocket on its far side.
+ relief-=2.65*hollow(q,vec2(-1,35),vec2(14,7),.42)
+        +1.5*hollow(q,vec2(-3,25),vec2(7,8),-.33)
+        +1.36*hollow(q,vec2(8,6),vec2(4,6),.7);
+ relief+=1.94*hollow(q,vec2(-5,13),vec2(5,2.2),.3)
+        +1.78*hollow(q,vec2(6,11),vec2(2.5,6),-.61);
+ return relief+2.35*hollow(q,vec2(9,18),vec2(3.9,9),-.65)+1.47*hollow(q,vec2(-4,3),vec2(4,8),.65)-bowl+.23*(fb(p*.84)-.5);
 }
 float height(vec2 p) { return max(2.4, bed(p)); }
 
 vec3 material(vec3 p, vec3 N, float px) {
   vec2 q = p.xz;
   float h = bed(q) - 2.4;
-  // Moisture-zoned vegetation bands: wet black peat mud -> lush emerald sedge -> golden-green prairie
-  float wetMud = 1. - band(-.05, .28, h);
-  float sedge = band(.02, .35, h) * (1. - band(.8, 2.2, h));
-  float dryCrest = band(1.4, 3.6, h);
-
-  vec3 mudCol = vec3(.055, .048, .036);
-  vec3 sedgeCol = mix(vec3(.075, .185, .032), vec3(.165, .285, .048), fb(q * .65));
-  vec3 prairie = mix(vec3(.125, .195, .042), vec3(.34, .36, .085), fb(q * .26));
-  vec3 strawKnoll = mix(vec3(.28, .26, .085), vec3(.44, .37, .125), fb(q * .45));
-
-  vec3 a = mix(prairie, strawKnoll, dryCrest * .68);
-  a = mix(a, sedgeCol, sedge * .90);
-  a = mix(a, mudCol, wetMud * .82);
-  // Dry golden reed seedheads & spring marsh marigolds along sedge rim
-  float reedHeads = sedge * flecks(q, .16, px) * band(.30, .65, n(q * .62));
-  return mix(a, vec3(.78, .66, .34), reedHeads * .85);
+  float patchiness=fb3(q*.44+5.);
+  float tufts=fb3(q*2.7);
+  float leaf=.5+(n(q*vec2(16.,9.))-.5)*(1.-band(.018,.08,px));
+  float wet=h+.65*(patchiness-.5)+.3*(tufts-.5);
+  float live=band(.19,.69,fb3(q*.108)+.3*(patchiness-.5)-.16*N.x-.125*h);
+  float marsh=1.-band(.15,.64,wet);
+  vec3 dry=mix(vec3(.19,.104,.039),vec3(.48,.335,.15),patchiness);
+  vec3 upland=mix(dry,vec3(.13,.211,.049),live);
+  vec3 rush=mix(vec3(.075,.093,.027),vec3(.30,.202,.079),band(.32,.68,patchiness));
+  vec3 grass=mix(upland,rush,marsh);
+  return mix(vec3(.045,.033,.025),grass,band(-.01,.14,h))*(.42+.72*tufts+.46*leaf);
 }
 
-vec3 sky(vec3 v, vec3 sun) {
-  float y = max(.001, v.y);
-  float s = max(dot(v, sun), 0.);
-  // Wide-open Great Plains spring sky
-  vec3 zenith = vec3(.055, .205, .48);
-  vec3 horizon = vec3(.66, .78, .86);
-  vec3 c = mix(horizon, zenith, pow(sat(y), .48));
-  c += vec3(.44, .30, .14) * pow(s, 6.) * (1. - .52 * sat(y));
-
-  // Big sculpted prairie cumulus clouds (look dramatic reflected in the potholes!)
-  vec2 q = v.xz / (y + .055);
-  q = R * q * vec2(.70, 1.38) + vec2(44., 2.);
-  float cloud = .64 * fb(q * .52) + .24 * fb(q * 2.1 + 3.) + .12 * n(q * 8.5);
-  float cLit = .64 * fb((q + sun.xz * .13) * .52) + .24 * fb((q + sun.xz * .13) * 2.1 + 3.);
-  float vapor = band(.48, .68, cloud) * band(.008, .15, y);
-  float lit = sat(.44 + 2.1 * (cloud - cLit) + .40 * pow(s, 2.));
-  vec3 cDark = vec3(.46, .54, .65);
-  vec3 cSun = vec3(1.26, 1.20, 1.08);
-  c = mix(c, mix(cDark, cSun, lit), vapor * .94);
-  c += vec3(.48, .34, .16) * pow(s, 24.) + vec3(2.8, 2.4, 1.8) * band(.99965, .99995, s);
-  return c;
+// Wind advects two overlapping cloud exposures, faded at the wrap.
+float vapor(vec2 p,float z){
+ vec2 q=vec2(p.x+.38*p.y,p.y*1.59)*1.43+vec2(1.1,5.3)+.38*vec2(n(p*3.),n(p*4.+1.));
+ float deck=.65*n(q*.51)+.35*n(q*1.34+z*.05);
+ float billow=.84*fb(q*3.+vec2(.65,-.27)*z)+.16*fb3(q*10.+vec2(1.4,-.45)*z);
+ return sat((deck+.77*(billow-.5)-.53-.26*z*z)*9.);
+}
+vec3 atmosphere(vec3 v,vec3 sun,bool reflection){
+ float y=max(v.y,.001), s=sat(dot(v,sun));
+ vec3 air=mix(vec3(1.32,.86,.63),vec3(.044,.165,.39),band(.01,.46,y));
+ air+=vec3(1.1,.54,.27)*pow(s,11.)+vec3(4.,1.92,.54)*pow(s,95.)+(reflection?vec3(8.,5.,2.)*pow(s,3700.):vec3(45.,30.,15.)*band(.99996,.99998,s));
+ if(reflection){
+   float deck=fb(vec2(v.x*2.,v.y*5.)+vec2(2.,3.));
+   vec3 shadow=mix(vec3(.075,.134,.223),vec3(.85,.58,.38),deck);
+   return mix(air,shadow,band(.155,.40,y)*(.93-.41*deck));
+ }
+ if(y<.022)return air;
+ vec3 sum=vec3(0);float tr=1.;
+ for(int i=0;i<32;i++){
+   float z=float(i)/31.;
+   vec2 p=v.xz/(y+.045)*(1.+z*.05);
+   float a=phase/6.2831853;
+   vec2 wind=vec2(.029,.004);
+   p+=vec2(.003*cos(phase+z*3.),.001*sin(phase));
+   float d=mix(vapor(p-a*wind,z),vapor(p+(1.-a)*wind,z),band(0.,1.,a));
+   float sh=vapor(p+sun.xz*.065,z+.15);
+   float light=sat(.19+z+.58*(d-sh));
+   vec3 cloud=mix(vec3(.105,.104,.167),vec3(2.7,1.52,.76),light*light);
+   float op=d*.185;
+   sum+=tr*op*cloud; tr*=1.-op;
+   if(tr<.02)break;
+ }
+ return mix(air,air*tr+sum,band(.065,.23,y));
 }
 
-// Emergent shoreline cattails/sedges + upland prairie grass blades with backlit SSS.
-void herbs(vec3 eye, vec3 ray, vec3 sun, vec3 sunCol, vec3 skyAmb, vec3 p, vec3 normal, float dist,
-           float visibility, inout vec3 color) {
-  if (dist > 30. || normal.y < .52)
-    return;
-  const float pitch = .34;
-  float span = min(6.0, .82 / max(.12, -dot(ray, normal)));
-  float start = max(.01, dist - span);
-  vec3 from = eye + ray * start;
-  vec2 grid = R * from.xz, travel = R * ray.xz;
-  vec2 id = floor(grid / pitch);
-  vec2 dir =
-      vec2(travel.x < 0. ? -1. : 1., travel.y < 0. ? -1. : 1.) * max(vec2(.00001), abs(travel));
-  vec2 stepT = pitch / abs(dir);
-  vec2 next = ((id + step(vec2(0), dir)) * pitch - grid) / dir;
-  float first = dist - start;
-  vec3 best = color;
-  float backLit = pow(sat(dot(ray, sun)), 3.0);
+vec3 sky(vec3 v,vec3 s){return atmosphere(v,s,false);}
 
-  for (int j = 0; j < 24; j++) {
-    float seed = hash(id + 13.);
-    vec2 root = transpose(R) * ((id + .06 + .88 * hash2(id + 4.)) * pitch);
-    float bH = bed(root);
-    float aboveW = bH - 2.4;
-    // Grow dense emergent reeds in shallow water (down to -0.18 m) and tall sedges on banks
-    if (aboveW > -.18) {
-      float base = max(2.22, bH);
-      float shoreBoost = 1. - band(.0, 1.35, abs(aboveW));
-      for (int k = 0; k < 4; k++) {
-        float f = float(k);
-        float a = seed * 6.283 + f * 1.571 + .58 * hash(id + f * 7.);
-        vec2 side = vec2(-sin(a), cos(a));
-        float denom = dot(ray.xz, side);
-        if (abs(denom) < .00001)
-          continue;
-        vec2 stem = root + vec2(cos(a), sin(a)) * (.025 + .075 * hash(id + f * 3.));
-        float at = dot(stem - from.xz, side) / denom;
-        if (at <= .005 || at >= first)
-          continue;
-        vec3 hitP = from + ray * at;
-        float tall = (.22 + .34 * hash(id + f * 11.) + .52 * shoreBoost) * (.75 + .38 * n(root * .25));
-        float u = (hitP.y - base) / tall;
-        if (u < -.05 || u > 1.)
-          continue;
-        float lean = .18 * u * u * (.65 + .6 * seed);
-        float across = dot(hitP.xz - stem, vec2(cos(a), sin(a))) - lean;
-        float width = (.017 + .009 * shoreBoost) * (1. - .80 * u);
-        // Cattail dark-brown velvet spike on emergent shoreline stalks
-        bool cattail = shoreBoost > .45 && k == 0 && seed > .52 && u > .68 && u < .90 && abs(across) < .024;
-        if (abs(across) > width && !cattail)
-          continue;
-        vec3 dryCol = vec3(.36, .31, .10);
-        vec3 freshCol = vec3(.10, .24, .036);
-        vec3 leaf = mix(freshCol, dryCol, sat(.28 + .42 * u - .35 * shoreBoost + .25 * seed));
-        if (cattail)
-          leaf = vec3(.14, .07, .03);
-        vec3 bladeN = normalize(vec3(side.x, .24 + .68 * u, side.y));
-        float lit = .26 + .74 * abs(dot(bladeN, sun));
-        vec3 sss = leaf * vec3(1.3, 1.5, .5) * backLit * visibility * (cattail ? .1 : .65);
-        best = leaf * (skyAmb * (.55 + .45 * u) + sunCol * visibility * lit) * (.62 + .38 * u) + sss;
-        first = at;
-      }
-    }
-    if (min(next.x, next.y) >= first)
-      break;
-    if (next.x < next.y) {
-      id.x += sign(dir.x);
-      next.x += stepT.x;
-    } else {
-      id.y += sign(dir.y);
-      next.y += stepT.y;
-    }
+// Intersect rooted fans on jittered rows. Include adjacent cells for leaning tips.
+void herbs(vec3 eye,vec3 ray,vec3 sun,vec3 direct,vec3 ambient,
+           float dist,float visibility,float nearClip,float farClip,inout vec3 color){
+ if(length(ray.xz)<.001)return;
+ if(dist>100.){
+   if((eye.y>5.4 && ray.y>-.048) || nearClip>12. || (eye.y>6.2 && ray.y>=0.) || ray.y>.18)return;
+   dist=12.;
+ }
+ bool swapAxis=abs(ray.x)>abs(ray.z);
+ vec2 d=swapAxis?ray.zx:ray.xz, o=swapAxis?eye.zx:eye.xz;
+ vec2 side=normalize(vec2(ray.z,-ray.x));
+ float pitch=.172;
+ float start=max(.01,dist-12.);
+ float row=floor(o.y/pitch);
+ vec3 sum=vec3(0); float through=1.;
+ for(int j=0;j<148;j++,row+=sign(d.y)){
+   if(j==74)row=floor((o.y+start*d.y)/pitch);
+   float at=((row+.5)*pitch-o.y)/d.y;
+   if(j<74 && row==floor((o.y+start*d.y)/pitch)) {j=73;continue;}
+   if(j>=74 && at<start-.18)continue;
+   if(at>dist+.42 || through<.015)break;
+   float cell=floor((o.x+at*d.x)/pitch);
+   for(int k=-2;k<=2;k++){
+     vec2 id=vec2(cell+float(k),row);
+     if(swapAxis)id=id.yx;
+     vec2 root=pitch*(id+.06+.88*hash2(id+5.));
+     float t=dot(root-eye.xz,ray.xz)/dot(ray.xz,ray.xz);
+     if(t>min(dist+.015,farClip) || t<nearClip)continue;
+     float x=dot(root-eye.xz,side);
+     if(abs(x)>.352)continue;
+     float base=bed(root),h=base-2.4;
+     if(h<-.39)continue;
+     float seed=hash(id+7.);
+     float colony=.74*fb3(root*.76)+.26*n(root*.29+18.);
+     float pool=fb3(R*root*vec2(.29,.66)+3.);
+     float reed=(1.-band(.08,.48,abs(h+.065)))*band(.27,.67,colony+.53*(pool-.5));
+     float injury=band(.49,.78,n(root*1.57+7.)+.33*(seed-.5));
+     if(h<-.06 && reed<.26+seed*.31)continue;
+     float stand=n(root*.49+32.);
+     float lodged=band(.46,.83,stand+.21*(seed-.5));
+     float tall=(1.-lodged*(.26+.37*seed))*(.27+.42*colony+1.27*reed)*(.63+.6*seed)*(1.-.34*injury);
+     float y=eye.y+t*ray.y-base+.028;
+     if(y<0. || y>1.12*tall)continue;
+     float exposure=mix(.34+.66*band(.31,.61,fb3(root*.032+7.)),visibility,band(8.,16.,t));
+     float gust=.068*sin(phase-root.x*.84-root.y*.27)+.026*sin(phase*2.+seed*2.-root.x);
+     float aa=max(.001,t*.86/uResolution.y);
+     // Fade the foot into soil and thin out the low sward below water.
+     float foot=band(-.002,.034,y)*band(-.34,-.025,h+.17*reed);
+     float understorey=1.-band(6.,15.,t);
+     float willowShade=hollow(root,vec2(8.3,11.7),vec2(2.3,4.3),.27);
+     float shade=(1.-.49*willowShade)*(.215+.785*band(.0,.92,y/tall))*(.65+.4*pool+.21*seed);
+     vec3 leaf=mix(vec3(.062,.162,.031),vec3(.43,.247,.081),band(.41,.78,seed*.41+.34*colony+.14*reed+.21*injury));
+     for(int l=0;l<23;l++){
+       if(l>=15 && understorey==0.)break;
+       vec2 a=hash2(id+float(l)*11.3);
+       bool spike=l==0 && reed>.57 && hash(id+21.)>.71+.22*lodged+.13*injury && seed>.31;
+       float u=y/(tall*(spike?.73+.38*a.y:l>=15?.16+.29*a.y:.36+.60*a.y));
+       if(u>1.)continue;
+       float curl=hash(id*2.4+float(l));
+       float bend=(a.x-.5)*(spike?.29:.27+.23*curl);
+       float damage=injury*band(.51,.83,curl);
+       float offset=x+bend*(.18+u*u*(.48+.49*a.y))+(.087*(pool-.5)+.098*damage)*u+(.017+.059*lodged+gust*(.59+.24*reed))*tall*u*u*side.x;
+       float width=(.005+.008*a.y)*(1.-.94*u);
+       width*=.72+.39*abs(cos(a.x*7.+u*(1.+a.y*3.)));
+       if(!spike)offset+=(.047*sin((3.3+curl*2.)*u+a.x*5.)*(1.-.71*reed)+.052*damage*band(.57,.69,u))*u;
+       float fray=spike?mix(n(vec2(153.*u+seed*83.,offset*289.+seed*64.)),.5,band(.002,.007,aa)):.5;
+       float head=spike?band(.70+.10*a.x,.74+.10*a.x,u)*(1.-band(.937,.972,u)):0.;
+       if(spike)width=.004+.014*head*(.55+.49*seed+.16*fray);
+       float slope=abs(2.*bend*u+.18*curl)/max(.05,tall*(l>=15?.27:.61));
+       float filterWidth=aa*sqrt(1.+slope*slope);
+       float cover=(1.-band(max(0.,width-filterWidth),width+filterWidth,abs(offset)))*min(1.,1.55*width/filterWidth);
+       cover*=(1.-band(36.,96.,t))*foot*(l>=15?understorey:1.);
+       float crease=offset/max(.0001,width);
+       float light=.25+.46*a.x+.23*curl+.19*clamp(crease,-1.,1.)*a.y;
+       light+=.15*exp(-crease*crease*24.)*max(0.,1.-aa/width);
+       vec3 tint=mix(leaf*(.44+.78*a.y)*(.75+.49*stand),vec3(.113,.043,.015)*(.31+.46*fray+.54*band(.003,.016,abs(offset))),head);
+       if(!spike)tint=mix(tint,vec3(.41,.295,.126),.39*band(.68,1.,u+.24*lodged));
+       vec3 blade=shade*tint*(ambient+direct*light*(.34+.66*exposure));
+       float distant=band(22.,76.,t);
+       blade=mix(blade,vec3(.355,.291,.232),.39*distant);
+       sum+=through*cover*mix(blade,color,distant*.74);
+       through*=1.-cover;
+     }
+   }
+ }
+ color=sum+color*through;
+}
+
+// Sparse basket willows on the sheltered point. Project woody axes and
+// successive whorls of budding branchlets at their actual rooting depth.
+float limb(vec2 p,vec2 axis,float radius,float aa){
+ float t=sat(dot(p,axis)/dot(axis,axis));
+ float r=radius*(1.-.72*t);
+ return (1.-band(r-aa,r+aa,length(p-axis*t)))*min(1.,r/aa);
+}
+void copse(vec3 eye,vec3 ray,float limit,bool mirror,inout vec3 c){
+ if(length(ray.xz)<.01)return;
+ vec2 side=normalize(vec2(ray.z,-ray.x));
+ for(int i=0;i<4;i++){
+  vec2 root=i==0?vec2(6.,13.):i==1?vec2(7.,14.):i==2?vec2(9.,15.):vec2(10.,15.);
+  float t=dot(root-eye.xz,ray.xz)/dot(ray.xz,ray.xz);
+  if(t<.1 || t>limit)continue;
+  float x=dot(eye.xz-root,side);
+  if(abs(x)>4.)continue;
+  float scale=i==1?.86:i==0?.42:i==2?.59:.36;
+  vec2 q=vec2(x,eye.y+ray.y*t-bed(root))/scale;
+  if(q.y<-.1||q.y>5.8||abs(q.x)>3.)continue;
+  float aa=max(.002,t/uResolution.y/scale)*(mirror?2.:.86);
+  float wood=0.,leaf=0.;
+  float grain=mirror?.46:fb((q-vec2(.028*sin(phase+root.x)*band(.8,3.,q.y),0.))*vec2(9.,6.)+float(i));
+  for(int j=0;j<8;j++){
+   vec2 id=vec2(i,j);
+   vec2 a=hash2(id+3.);
+   vec2 trunk=vec2((a.x-.46)*1.43,1.14+a.y*1.51);
+   wood=max(wood,limb(q,trunk,.069,aa));
+   for(int k=0;k<6;k++){
+    vec2 b=hash2(id+float(k)*17.+5.);
+    vec2 joint=trunk*(.51+.091*float(k));
+    vec2 branch=vec2((b.x-.5)*1.73+.56*trunk.x,.6+1.24*b.y);
+    wood=max(wood,limb(q-joint,branch,.027,aa));
+    vec2 tip=q-joint-branch;
+    vec2 fork=vec2(.36*(a.y-.54)+.24*branch.x,.44*b.y+.18);
+    wood=max(wood,limb(tip+branch*.23,fork,.014,aa));
+    wood=max(wood,limb(tip+branch*.46,vec2(-fork.x,fork.y*.89),.012,aa));
+    tip.x-=.29*tip.y+.041*sin(phase+root.x)*b.x;
+    float tuft=length(tip*vec2(1.6,1.1))-.42*b.x;
+    leaf=max(leaf,band(.14,.66,grain*1.48-1.16*tuft-.18));
+   }
   }
-  color = mix(color, best, 1. - band(3.5, 30., dist));
+  float opacity=max(wood,leaf)*(mirror?.8:1.);
+  vec3 bark=vec3(.035,.021,.014);
+  vec3 green=mix(vec3(.043,.047,.021),vec3(.29,.214,.058),band(.37,.84,grain+.036*q.y-.035*q.x));
+  c=mix(c,mix(bark,green,leaf*(1.-.63*wood))+.022,opacity);
+ }
 }
 
 vec3 aces(vec3 x) {
@@ -221,8 +279,9 @@ vec3 aces(vec3 x) {
 }
 
 void main() {
+  phase=6.2831853*fract(uTime/3.);
   vec3 eye = EYE, look = LOOK;
-  if (uView == 1) {
+  if (uView == 1 || uCamMode==1) {
     eye = CLOSE;
     look = CLOOK;
   }
@@ -243,8 +302,8 @@ void main() {
   eye += uSlide * right;
   vec2 uv = (2. * gl_FragCoord.xy - uResolution) / uResolution.y;
   vec3 v = normalize(f + .50 * (uv.x * right + uv.y * up));
-  vec3 sun = normalize(uLight == 1 ? vec3(.32, .94, -.34)
-                                   : uLight == 2 ? vec3(.82, .17, .42) : SUN);
+  vec3 sun = normalize(uLight == 1 || uLightMode==1 ? vec3(.32, .94, -.34)
+                                   : uLight == 2 || uLightMode==2 ? vec3(.82, .17, .42) : uLightMode==3 ? vec3(-.3,.23,1) : SUN);
 
   float t = 0., lo = 0., gap = 0.;
   bool hit = false;
@@ -277,7 +336,7 @@ void main() {
       break;
   }
 
-  vec3 sunCol = uLight == 1 ? vec3(1.55, 1.50, 1.38) : vec3(1.92, 1.54, 1.08);
+  vec3 sunCol = uLight == 1 || uLightMode==1 ? vec3(1.55, 1.50, 1.38) : vec3(3.7, 2.03, .94);
   vec3 skyAmb = vec3(.23, .34, .50);
   vec3 bounceCol = vec3(.14, .16, .06);
 
@@ -321,33 +380,70 @@ void main() {
       reach += clamp(g * .57, reach * .095 + UNIT * .004, reach * .25 + UNIT * .032);
     }
     float nd = max(dot(normal, sun), 0.);
+    vis*=.34+.66*band(.31,.61,fb3(q*.032+7.));
     vec3 illum = skyAmb * (.45 + .55 * normal.y) + bounceCol * (.5 - .5 * normal.y) + sunCol * nd * vis;
-    color = albedo * illum;
+    color = albedo * illum * mix(.28,1.,band(4.,24.,t));
 
     // Mirror-like spring melt potholes with wind-sheltered capillary ripples & peat-tannin depth
     float depth = 2.4 - bed(q);
     if (depth > 0.) {
       float windFade = band(.04, .45, depth) * (1. - band(60., 350., t));
-      vec2 r1 = vec2(fb3(q * vec2(.85, 1.55)) - .5, fb3(q * vec2(1.45, .75) + 12.3) - .5);
-      vec3 wn = normalize(vec3(.036 * windFade * r1.x, 1., .030 * windFade * r1.y));
-      vec3 reflDir = reflect(v, wn);
-      vec3 env = sky(reflDir, sun);
-      float glint = pow(max(dot(reflDir, sun), 0.), 240.) * vis * 2.5;
+      float shelter=fb3(q*vec2(.17,.42)+.15*R*q);
+      float fetch=windFade*(.08+.78*band(.29,.72,shelter));
+      vec2 w=R*q+vec2(.41*n(.81*q),.32*n(.95*q+6.));
+      float smear=footprint/max(.10,-v.y);
+      vec2 wave=vec2(0);
+      for(int i=0;i<7;i++){
+        float j=float(i);
+        vec2 block=w*vec2(1.7,1.22)+j*13.;
+        vec2 direction=vec2(6.+3.7*j,2.*sin(2.4*j)-2.);
+        float carrier=dot(w,direction)+4.6*n(block)-phase*(3.+j);
+        float tilt=.61*sin(carrier)+.39*sin(1.27*(dot(w,direction)+4.6*n(block))-phase*(4.+j)+4.3*n(block*2.1));
+        wave+=tilt*normalize(vec2(direction.x*cos(.173*j)-direction.y*sin(.173*j),direction.y*cos(.173*j)+direction.x*sin(.173*j)))*(.08+.91*band(.22,.8,n(block*.58+11.)))
+                *(1.-band(.05,.34,smear*(.62+.24*j)));
+        w=mat2(.985,-.172,.172,.985)*w;
+      }
+      wave=transpose(R)*wave;
+      vec3 wn=normalize(vec3(.026*wave.x*fetch,1.,.03*wave.y*fetch));
+      vec3 reflDir=reflect(v,wn);
+      vec3 env=atmosphere(reflDir,sun,true);
+      float blocked=0.;
+      float reachR=.12;
+      for(int j=0;j<28;j++){
+        vec3 r=p+reflDir*reachR;
+        float soil=bed(r.xz);
+        float edge=(1.-band(.04,.43,abs(soil-2.36)))*band(.36,.68,.74*fb3(r.xz*.76)+.26*n(r.xz*.29+18.));
+        float freeboard=r.y-soil-(.14+.58*edge)*(.69+.56*n(r.xz*2.5))*band(2.18,2.42,soil);
+        blocked=max(blocked,1.-band(-.18,.26+.05*reachR,freeboard));
+        if(blocked>.99 || reachR>80.) break;
+        reachR+=max(.12+.075*reachR,freeboard*.8);
+      }
+      env=mix(env,vec3(.118,.083,.054)*(.24+1.3*fb3(q*vec2(3.,.56))),blocked);
+      copse(p,reflDir,80.,true,env);
+      float align=sat(dot(reflDir,sun));
+      float glint=(1.-blocked)*(pow(align,290.)*1.2+pow(align,9700.)*4.8);
       float path = depth / max(.62, -refract(v, wn, .75).y);
       vec3 trans = exp(-path * vec3(2.2, 1.5, 1.35));
-      vec3 bedCol = mix(vec3(.022, .052, .056), vec3(.14, .115, .055), trans);
+      vec3 bedCol = mix(vec3(.008, .041, .057), vec3(.084, .069, .026), trans);
       float fres = .024 + .90 * pow(1. - sat(dot(-v, wn)), 5.);
-      vec3 waterCol = mix(bedCol * (skyAmb + sunCol * .45 * vis), env, fres) + sunCol * glint * .35;
+      vec3 waterCol = mix(bedCol * (skyAmb + sunCol * .45 * vis), env, fres*.74) + sunCol * glint * .35;
       color = mix(color, waterCol, band(0., .10, depth));
     }
 
-    if (uDebug == 0)
-      herbs(eye, v, sun, sunCol, skyAmb, p, normal, t, vis, color);
-
     float haze = 1. - exp(-t / HAZE);
-    vec3 fogCol = mix(vec3(.56, .68, .78), sky(vec3(v.x, .03, v.z), sun) * .88, .62);
+    vec3 fogCol = mix(vec3(.43, .50, .69), sky(vec3(v.x, .03, v.z), sun) * .88, .62);
     color = mix(color, fogCol, haze);
 
+    if(uDebug==0){
+      // Sort the sward around the willow stand, including its near slope.
+      vec2 delta=vec2(7.5,14.)-eye.xz;
+      float plane=dot(delta,v.xz)/max(.0001,dot(v.xz,v.xz));
+      if(plane>0. && plane<t+4. && length(delta-v.xz*plane)<6.){
+        herbs(eye,v,sun,sunCol,skyAmb,t,vis,plane,FAR,color);
+        copse(eye,v,t,false,color);
+        herbs(eye,v,sun,sunCol,skyAmb,min(t,plane),vis,.01,plane,color);
+      }else herbs(eye,v,sun,sunCol,skyAmb,t,vis,.01,FAR,color);
+    }
     if (uDebug == 1)
       color = normal * .5 + .5;
     if (uDebug == 2)
@@ -355,7 +451,12 @@ void main() {
   } else if (uDebug == 2)
     color = t < FAR ? vec3(1, 0, 1) : vec3(0);
 
+  if (!hit && uDebug==0){
+    copse(eye,v,FAR,false,color);
+    herbs(eye,v,sun,sunCol,skyAmb,FAR,1.,.01,12.,color);
+  }
   if (uDebug == 0)
     color = aces(color * 1.06);
+  if(uLightMode==1) color=vec3(dot(color,vec3(.2126,.7152,.0722)));
   fragColor = vec4(pow(max(color, 0.), vec3(1. / 2.2)), 1.);
 }

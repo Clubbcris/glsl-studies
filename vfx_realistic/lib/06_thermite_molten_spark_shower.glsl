@@ -14,23 +14,10 @@ out vec4 fragColor;
 // 06_thermite_molten_spark_shower.glsl
 // Photorealistic foundry thermite pour & molten spark shower study.
 //
-// Scene elements:
-//   - Dark pitted cast-iron foundry crucible tilted at top-center-right,
-//     suspended by forged chains attached cleanly outside the rim, horizontal
-//     trunnion handle, and textured radiant orange-gold molten inner walls
-//   - Turbulent white-hot & fiery orange-gold molten thermite stream pouring
-//     down onto a clean, rotated, beveled dark brushed steel plate with four
-//     recessed corner bolts on a gritty concrete industrial workbench
-//   - Incandescent molten impact pool with splash crown, heated steel rim,
-//     brushed-metal warm reflections, and fine surface aluminum-oxide ash
-//   - Volumetric Beer-Lambert billowing white-grey aluminum-oxide smoke
-//     (56 steps) with 5-octave domain-warped FBM turbulence, strong self-
-//     shadowing, warm under-lighting from the impact pool, and cool-grey tops
-//   - Crisp, thin, curved parabolic ballistic spark arcs (5-segment curved
-//     exposure trails) + fast streaks + fine ember flecks bursting from impact
-//   - ACES filmic tonemapping with calibrated dark foundry contrast
-//     (lumMin >= 2, %black < 2%, %clip < 1%)
-//
+// Based on glsl-studies vfx_realistic/06. See credit.md and THIRD_PARTY_NOTICES.md
+// Hash: David Hoskins. ACES fit: Krzysztof Narkowicz. SDF, blend and normals: Inigo Quilez.
+float phase, clockAngle;
+float sq(float x){return x*x;}
 // Uniforms:
 //   uLightMode: 0=hero dark foundry, 1=pure neutral grayscale study (R==G==B),
 //               2=grazing raking key light, 3=backlit rim light
@@ -48,10 +35,9 @@ const float MAT_MOLTEN       = 5.0;
 const float MAT_BOLT         = 6.0;
 
 // Key scene landmarks
-const vec3 P_CRUC   = vec3(0.60, 1.70, 0.10);
-const vec3 P_SPOUT  = vec3(0.02, 1.53, 0.02);
-const vec3 P_IMPACT = vec3(-0.04, 0.02, 0.02);
-
+const vec3 P_CRUC=vec3(.90,1.60,0.);
+const vec3 P_SPOUT=vec3(.256,1.49,0.);
+const vec3 P_IMPACT=vec3(-.064,.024,0.);
 // ----------------------------------------------------------------------------
 // Hash & Multi-Octave Procedural Noise
 // ----------------------------------------------------------------------------
@@ -196,49 +182,24 @@ float sdHexPrism(vec3 p, vec2 h) {
 // Local coordinates inside the tilted crucible
 vec3 toCrucibleSpace(vec3 p) {
     vec3 q = p - P_CRUC;
-    float tiltAnim = 0.012 * sin(uTime * TAU * 0.333);
-    q.yz = rot2(0.50) * q.yz;
-    q.xy = rot2(0.96 + tiltAnim) * q.xy;
+    q.xy=rot2(atan(.8,.6))*q.xy;
     return q;
 }
-
-// Centerline of the pouring molten thermite stream for s in [0, 1]
-vec3 evalStreamPos(float s) {
-    vec3 p0 = P_SPOUT;
-    vec3 p1 = vec3(0.00, 0.92, 0.06);
-    vec3 p2 = P_IMPACT;
-    float u = 1.0 - s;
-    vec3 pos = u * u * p0 + 2.0 * u * s * p1 + s * s * p2;
-    float wave = sin(s * 12.0 - uTime * 9.5) * 0.012 + sin(s * 25.0 - uTime * 16.0) * 0.005;
-    float env = sin(s * PI);
-    pos.x += wave * env;
-    pos.z += cos(s * 14.0 - uTime * 11.0) * 0.008 * env;
-    return pos;
+// Flight time from downward launch with constant horizontal momentum.
+float flight(float y){return (sqrt(.025+max(0.,1.49-y))-.158114)/1.063;}
+vec2 center(float f){
+    return vec2(.256-.32*f,0.)+sin(PI*f)*vec2(.007*sin(17.*f-4.*clockAngle),.008*cos(24.*f-6.*clockAngle));
 }
-
-vec2 distToStream(vec3 p) {
-    float minD = 1e5;
-    float bestS = 0.0;
-    vec3 a = evalStreamPos(0.0);
-    for (int i = 1; i <= 6; i++) {
-        float s1 = float(i) / 6.0;
-        vec3 b = evalStreamPos(s1);
-        vec3 pa = p - a;
-        vec3 ba = b - a;
-        float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
-        float d = length(pa - ba * h);
-        if (d < minD) {
-            minD = d;
-            bestS = mix(float(i - 1) / 6.0, s1, h);
-        }
-        a = b;
-    }
-    return vec2(minD, bestS);
+vec2 distToStream(vec3 p){
+    float f=clamp(flight(p.y),0.,1.);
+    return vec2(length(vec3(p.xz-center(f),p.y-clamp(p.y,.024,1.49))),f);
 }
-
-// ----------------------------------------------------------------------------
-// Scene SDF
-// ----------------------------------------------------------------------------
+// Periodic advection along y with a continuous cell boundary.
+float flow(vec3 p,float period){
+    vec3 i=floor(p),u=fract(p);u=u*u*(3.-2.*u);
+    vec2 a=i.xz+mod(i.y,period)*37., b=i.xz+mod(i.y+1.,period)*37.;
+    return mix(noise2(a+fract(p.xz)),noise2(b+fract(p.xz)),u.y);
+}
 
 vec2 opU(vec2 a, vec2 b) {
     return (a.x < b.x) ? a : b;
@@ -247,11 +208,8 @@ vec2 opU(vec2 a, vec2 b) {
 vec2 mapScene(vec3 p) {
     vec2 res = vec2(1e5, 0.0);
 
-    // 1. Gritty concrete foundry workbench (y = -0.10) with subtle ash relief
-    float benchDisp = (fbm2(p.xz * 2.4) - 0.5) * 0.010 + (noise2(p.xz * 15.0) - 0.5) * 0.0025;
-    float dBench = (p.y + 0.10) + benchDisp;
-    res = vec2(dBench, MAT_BENCH);
-
+    // Concrete work surface tangent to the plate underside
+    res=vec2(p.y+.105,MAT_BENCH);
     // 2. Clean rotated beveled dark steel plate with 4 recessed corner bolt holes
     vec3 sp = p - vec3(0.0, -0.052, 0.0);
     sp.xz = rot2(-0.62) * sp.xz;
@@ -260,122 +218,66 @@ vec2 mapScene(vec3 p) {
 
     // Subtle burn-through crater right under the molten impact pool
     float rImpact = length(p.xz - P_IMPACT.xz);
-    float crater = smoothstep(0.24, 0.04, rImpact) * 0.020;
+    float crater = (1.-smoothstep(.04,.24,rImpact)) * 0.009;
     dPlate += crater * smoothstep(-0.02, 0.05, sp.y);
 
     // 4 recessed corner bolt holes with chamfered rims
     vec3 bsp = sp;
     bsp.xz = abs(bsp.xz) - vec2(plateHalf - 0.13);
-    float dHole = sdCappedCylinder(bsp - vec3(0.0, 0.015, 0.0), 0.08, 0.046);
+    float dHole = sdCappedCylinder(bsp - vec3(0.0, 0.04, 0.0), 0.046, 0.046);
     float dChamfer = length(vec2(length(bsp.xz) - 0.046, bsp.y - 0.052)) - 0.010;
     dPlate = max(dPlate, -min(dHole, dChamfer));
     res = opU(res, vec2(dPlate, MAT_STEEL));
 
     // Recessed hex bolts sitting cleanly inside each corner hole
-    float dBoltHead = sdHexPrism(bsp - vec3(0.0, 0.014, 0.0), vec2(0.030, 0.014));
+    float dBoltHead = sdHexPrism(bsp - vec3(0.0, 0.025, 0.0), vec2(0.030, 0.017));
     float dBoltWash = sdCappedCylinder(bsp - vec3(0.0, 0.001, 0.0), 0.007, 0.040);
     res = opU(res, vec2(min(dBoltHead, dBoltWash), MAT_BOLT));
 
-    // 3. Tilted Cast-Iron Foundry Crucible (bounding sphere accelerated)
-    float dCrucBound = length(p - P_CRUC) - 1.45;
-    if (dCrucBound < res.x) {
-        vec3 cp = toCrucibleSpace(p);
-        float hNorm = clamp((cp.y + 0.44) / 0.88, 0.0, 1.0);
-        float rOuter = mix(0.35, 0.49, smoothstep(0.0, 1.0, hNorm));
-        // Thickened cast-iron lip collar around rim
-        rOuter += 0.042 * exp(-pow((cp.y - 0.39) * 11.0, 2.0));
-        // Pouring spout lobe along -X near rim
-        float spoutAngle = atan(cp.z, -cp.x);
-        float spoutLobe = exp(-spoutAngle * spoutAngle * 6.5) * smoothstep(0.16, 0.42, cp.y);
-        rOuter += 0.078 * spoutLobe;
+    // Tapered refractory shell with a flared low-side lip and horizontal free surface.
+    vec3 cp=toCrucibleSpace(p);
+    float radial=length(cp.xz);
+    float lobe=exp(-sq(cp.z*7.))*smoothstep(.21,.43,cp.y)*smoothstep(.25,.41,-cp.x);
+    float outer=.415+.15*clamp(cp.y,-.40,.40)+.075*lobe;
+    float inner=outer-.071;
+    float shell=max(radial-outer,abs(cp.y)-.43)-.01;
+    float cavity=max(radial-inner,-cp.y-.31);
+    float wall=max(shell,-cavity);
+    res=opU(res,vec2(.80*wall,radial<inner+.008 && cp.y<.437?4.:3.));
+    float bath=max(cavity,max(cp.y-.44,p.y-1.528-.004*sin(clockAngle*3.+p.z*32.)));
+    res=opU(res,vec2(.8*bath,5.));
+    // Load carried on two coaxial journals in a steel lifting yoke.
+    vec3 j=p-P_CRUC;j.z=abs(j.z);
+    float band=max(abs(radial-(.427+.15*cp.y))-.023,abs(cp.y)-.074)-.008;
+    float axle=sdCappedCylinder(j.xzy-vec3(0,.515,0),.127,.069)-.006;
+    float boss=sdCappedCylinder(j.xzy-vec3(0,.544,0),.047,.127)-.008;
+    float arm=sdRoundBox(j-vec3(0,.6,.544),vec3(.074,.6,.041),.012);
+    res=opU(res,vec2(min(min(axle,boss),min(band,arm)),3.));
 
-        // Rough cast-iron pitting displacement
-        float pit = (fbm3Fast(cp * 10.5) - 0.5) * 0.018;
-
-        float dOuter = max(length(cp.xz) - (rOuter + pit), abs(cp.y) - 0.44);
-        float dBaseRound = length(cp - vec3(0.0, -0.18, 0.0)) - 0.43;
-        dOuter = smin(dOuter, dBaseRound, 0.08);
-
-        // Hollow interior cavity
-        float rInner = rOuter - 0.080 - 0.014 * spoutLobe;
-        float dCavity = max(length(cp.xz) - rInner, -(cp.y + 0.24));
-        // Pouring notch carved into spout rim
-        float dSpoutNotch = sdCapsule(cp, vec3(-0.32, 0.38, 0.0), vec3(-0.62, 0.44, 0.0), 0.095);
-        dCavity = min(dCavity, dSpoutNotch);
-
-        float dCrucWall = max(dOuter, -dCavity);
-
-        // Clean inner vs outer material split (rim bevel stays cast-iron exterior)
-        float matCruc = (length(cp.xz) < rInner + 0.016 && cp.y > -0.25 && cp.y < 0.39)
-                      ? MAT_CRUCIBLE_IN : MAT_CRUCIBLE_OUT;
-        res = opU(res, vec2(dCrucWall, matCruc));
-
-        // Heavy trunnion band & horizontal steel handle extending right (+X)
-        float dBand = sdTorus(cp - vec3(0.0, 0.02, 0.0), vec2(0.46, 0.036));
-        float dHandle = sdCapsule(p, P_CRUC + vec3(0.32, 0.02, 0.00), P_CRUC + vec3(1.65, 0.14, 0.04), 0.064);
-        float dCollar = sdCapsule(p, P_CRUC + vec3(0.34, 0.02, 0.00), P_CRUC + vec3(0.50, 0.04, 0.01), 0.094);
-        float dTrunnion = min(dBand, min(dHandle, dCollar));
-
-        // Forged iron chains attached cleanly OUTSIDE the left and right rim lugs
-        // Left lug sits outside the upper-left outer rim (never entering the mouth)
-        vec3 lugL = P_CRUC + vec3(-0.68, 0.36, -0.10);
-        vec3 lugR = P_CRUC + vec3( 0.54, 0.14,  0.02);
-        float dLugL = sdCapsule(p, P_CRUC + vec3(-0.54, 0.30, -0.06), lugL, 0.032);
-        float dLugR = sdCapsule(p, P_CRUC + vec3( 0.44, 0.10,  0.02), lugR, 0.034);
-
-        vec3 cL = p - lugL;
-        float dChainL = 1e5;
-        if (cL.y > 0.0 && length(cL.xz) < 0.16) {
-            vec3 q = cL;
-            float idx = floor(q.y / 0.092);
-            q.y = mod(q.y, 0.092) - 0.046;
-            if (mod(idx, 2.0) > 0.5) q.xz = q.zx;
-            dChainL = sdTorus(q.xzy, vec2(0.036, 0.013));
-        }
-
-        vec3 cR = p - lugR;
-        float dChainR = 1e5;
-        if (cR.y > 0.0 && length(cR.xz) < 0.16) {
-            vec3 q = cR;
-            float idx = floor(q.y / 0.092);
-            q.y = mod(q.y, 0.092) - 0.046;
-            if (mod(idx, 2.0) > 0.5) q.xz = q.zx;
-            dChainR = sdTorus(q.xzy, vec2(0.036, 0.013));
-        }
-
-        float dHardware = min(dTrunnion, min(min(dLugL, dLugR), min(dChainL, dChainR)));
-        res = opU(res, vec2(dHardware, MAT_CRUCIBLE_OUT));
-
-        // Molten pool sloshing inside the lower crucible cavity & lip
-        float poolSurf = p.y - (P_SPOUT.y + 0.04) + 0.008 * sin(p.x * 24.0 + uTime * 6.0) * cos(p.z * 22.0 - uTime * 5.0);
-        float dCrucPool = max(poolSurf, length(cp.xz) - (rInner + 0.01));
-        dCrucPool = max(dCrucPool, -(cp.y + 0.22));
-        res = opU(res, vec2(dCrucPool, MAT_MOLTEN));
-    }
-
-    // 4. Blazing Molten Thermite Pouring Stream & Incandescent Impact Pool
-    vec2 st = distToStream(p);
-    float sParam = st.y;
-    float baseRad = mix(0.068, 0.036, smoothstep(0.0, 0.65, sParam))
-                  + 0.020 * smoothstep(0.78, 1.0, sParam);
-    // Turbulent downward-rushing liquid ripples
-    float flowPhase = p.y * 6.5 + uTime * 9.5;
-    float turb = (fbm3Fast(vec3(p.x * 14.0, flowPhase, p.z * 14.0)) - 0.5) * 0.032;
-    float dStream = st.x - (baseRad + turb);
-
-    // Incandescent molten impact pool + dynamic splash crown on the steel plate
-    vec3 ip = p - P_IMPACT;
-    float rPool = length(ip.xz);
-    float angPool = atan(ip.z, ip.x);
-    float poolRipple = 0.014 * sin(rPool * 36.0 - uTime * 11.5)
-                     + 0.012 * sin(angPool * 6.0 + uTime * 6.0) * smoothstep(0.04, 0.22, rPool);
-    float poolRad = 0.20 + 0.025 * sin(angPool * 3.0 - uTime * 3.2);
-    float dPool = length(vec3(ip.x, (ip.y + 0.005) * 3.8, ip.z)) - (poolRad + poolRipple);
-
-    float splashRing = length(vec2(rPool - 0.12, ip.y - 0.032 - 0.022 * sin(angPool * 7.0 + uTime * 9.5))) - 0.028;
-    float dMolten = smin(dStream, smin(dPool, splashRing, 0.055), 0.075);
-    res = opU(res, vec2(dMolten, MAT_MOLTEN));
-
+    vec2 st=distToStream(p);
+    if(st.x<.17){
+        float f=st.y;
+        vec2 off=p.xz-center(f);
+        float pulse=flow(vec3(off.x*23.,f*10.-phase*16.,off.y*23.),16.);
+        float radius=.071*sqrt(.215/(.215+f))*(.78+.44*pulse);
+        res=opU(res,vec2((st.x-radius)*.70,5.));
+    }else res=opU(res,vec2(.72*(st.x-.09),5.));
+    vec3 ip=p-P_IMPACT;
+    if(rImpact<.46 && p.y<.22){
+        vec2 dir=ip.xz/max(.001,rImpact);
+        float fringe=fbm2(ip.xz*8.+dir*1.4);
+        float edge=rImpact+.038*dir.x-.13*(fringe-.5);
+        float splash=flow(vec3(dir.x*5.,phase*6.,dir.y*5.),6.);
+        float fingers=flow(vec3(dir.x*9.+p.y*12.,phase*7.-p.y*12.,dir.y*9.-p.y*10.),7.);
+        float crest=.017+.109*sq(splash)*(.38+.94*fingers);
+        float wave=.004*sin(91.*rImpact-clockAngle*6.+fringe*5.);
+        float height=.018+wave+.013*(fringe-.5)+.006*(noise2(ip.xz*56.)-.5);
+        height*=1.-smoothstep(.206,.335,edge);
+        float pool=max(p.y-height,.32*(edge-.335));
+        float crown=length(vec2(rImpact-.065-.934*p.y-.012*(fingers-.5),p.y*.48))-.48*crest;
+        pool=smin(pool,crown,.024);
+        res=opU(res,vec2(pool*.69,5.));
+    }else res=opU(res,vec2(max(rImpact-.40,p.y-.15),5.));
     return res;
 }
 
@@ -427,47 +329,22 @@ float sampleSmokeDensity(vec3 p) {
 
     float openBoost = 1.0 + 0.15 * clamp(uOpen, 0.0, 1.0);
 
-    // Domain warp coordinates before evaluating plume shape so no sphere silhouettes ever show
-    vec3 adv = vec3(-0.22, -0.58, -0.06) * uTime;
-    vec3 wp = p + 0.28 * (vec3(
-        fbm3Fast(p * 1.65 + adv),
-        fbm3Fast(p * 1.65 + adv + vec3(5.2, 1.3, 8.7)),
-        fbm3Fast(p * 1.65 + adv + vec3(9.1, 6.4, 2.3))
-    ) - 0.5);
-
-    // Organic buoyant plume drifting right under the crucible + curling left at base
-    vec3 pRight1 = (wp - vec3(0.45, 0.68, -0.02)) / vec3(0.78, 0.54, 0.64);
-    vec3 pRight2 = (wp - vec3(0.95, 1.08, -0.12)) / vec3(0.68, 0.48, 0.58);
-    vec3 pLeft   = (wp - vec3(-0.42, 0.34, 0.14)) / vec3(0.56, 0.34, 0.46);
-    vec3 pBase   = (wp - vec3(0.08, 0.26, 0.06))  / vec3(0.52, 0.32, 0.44);
-    vec3 pUpper  = (wp - vec3(0.14, 1.06, 0.02))  / vec3(0.44, 0.40, 0.40);
-
-    float env = max(1.0 - dot(pRight1, pRight1), 1.0 - dot(pRight2, pRight2));
-    env = max(env, max(1.0 - dot(pLeft, pLeft), 1.0 - dot(pBase, pBase)));
-    env = max(env, 0.78 * (1.0 - dot(pUpper, pUpper)));
-    if (env <= -0.18) return 0.0;
-
-    // 5-octave multi-scale cauliflower billow turbulence + wispy shredded edges
-    vec3 q = wp * 2.55 + adv * 1.35;
-    float fBase = fbm3(q);
-    // Ridged billow puffs (1 - |2n-1|) for crisp cauliflower structure
-    float ridge = 1.0 - abs(2.0 * fbm3Fast(q * 2.15 + vec3(fBase * 1.6, -fBase * 1.1, fBase * 0.8)) - 1.0);
-    float fineWisp = fbm3Fast(q * 4.4 + vec3(0.0, -uTime * 1.1, 0.0));
-
-    float turb = fBase * 0.52 + ridge * 0.30 + fineWisp * 0.18;
-    float d = smoothstep(0.36, 0.84, env * 0.72 + (turb - 0.36) * 1.15);
-
-    // Wispy alpha feathering near plate and around the immediate impact/stream core
-    d *= smoothstep(-0.02, 0.09, p.y);
-    vec2 st = distToStream(p);
-    d *= smoothstep(0.05, 0.17, st.x);
-
-    // Keep the immediate macro splash core unobstructed so impact slag reads sharply
-    float rImp = length(p - (P_IMPACT + vec3(0.0, 0.05, 0.0)));
-    d *= smoothstep(0.16, 0.34, rImp);
-
-    return d * 1.95 * openBoost;
+    float y=max(p.y,0.);
+    vec3 q=p*3.6;
+    q.y-=phase*6.;
+    q.x+=q.y*.47;
+    q.x+=phase*2.82;
+    vec3 warp=vec3(flow(q,6.),flow(q+17.,6.),flow(q+39.,6.))-.5;
+    q+=warp*2.22;
+    float turbulence=.55*flow(q,6.)+.26*flow(q*2.,12.)+.13*flow(q*4.,24.)+.06*flow(q*8.,48.);
+    vec2 lateral=p.xz+warp.xz*.4;
+    float width=.17+.32*y;
+    float left=length(lateral-vec2(-.19-.62*y,-.18*y))/width;
+    float right=length(lateral-vec2(.16+.56*y,-.21*y))/(width*1.1);
+    float mask=smoothstep(.0,.14,y)*(1.-smoothstep(.85,2.,y))*(1.-smoothstep(1.08,1.44,abs(p.x)))*(1.-smoothstep(.7,1.06,abs(p.z)));
+    return mask*openBoost*1.38*smoothstep(.34,.79,turbulence+.19-.30*min(left,right));
 }
+
 
 float hgPhase(float cosTheta, float g) {
     float g2 = g * g;
@@ -522,9 +399,9 @@ vec4 marchSmoke(vec3 ro, vec3 rd, float tMax, float jitter, vec3 keyDir, vec3 ke
             // 2. Localized molten stream glow (tight falloff so upper-right smoke stays cool white-grey)
             vec2 st = distToStream(p);
             float attenStream = exp(-st.x * 2.6) / (0.14 + st.x * st.x * 7.5);
-            vec3 streamCol = vec3(1.0, 0.48, 0.12) * attenStream * 0.95 * glowScale;
+            vec3 streamCol = vec3(1.0, 0.28, 0.046) * attenStream * 0.95 * glowScale;
 
-            vec3 warmUnder = vec3(1.0, 0.52, 0.15) * attenImp * phaseImp * 3.2 * glowScale
+            vec3 warmUnder = vec3(1.0, 0.32, 0.074) * attenImp * phaseImp * 3.2 * glowScale
                            + streamCol;
 
             // 3. Directional key + cool industrial top-lighting with multi-step self-shadowing
@@ -578,127 +455,71 @@ vec3 raySegmentDist(vec3 ro, vec3 rd, vec3 a, vec3 b) {
     return vec3(length(rayPt - segPt), s, rayT);
 }
 
-vec3 evalSparkPos(vec3 pStart, vec3 v0, float tau) {
-    const float G = 4.5;
-    const float drag = 0.48;
-    float e = (1.0 - exp(-drag * tau)) / drag;
-    vec3 p = pStart + v0 * e;
-    p.y -= 0.5 * G * tau * tau;
-
-    // Elastic ricochet off steel plate / workbench
-    if (p.y < 0.008) {
-        float over = 0.008 - p.y;
-        p.y = 0.008 + over * 0.40;
+// Slow motion in scene units. Solve first contact, then one dissipative rebound.
+vec3 arc(vec3 a,vec3 v,float t,float impact,float floorY){
+    vec3 p=a+v*t;
+    p.y-=3.7*t*t;
+    if(t>impact){
+        float b=t-impact;
+        p.xz-=.46*v.xz*b;
+        p.y=floorY+max(0.,b*(.31*(7.4*impact-v.y)-3.7*b));
     }
     return p;
 }
-
-vec3 renderSparks(vec3 ro, vec3 rd, float sceneT, float glowScale) {
-    if (glowScale < 0.05) return vec3(0.0);
-
-    vec3 sparkAccum = vec3(0.0);
-    float openSpread = 1.0 + 0.25 * clamp(uOpen, 0.0, 1.0);
-    float radScale = (uCamMode == 1) ? 0.65 : 1.0;
-
-    // Tier 1: 10 long, graceful, curved parabolic hero spark arcs (5 curved segments each)
-    for (int i = 0; i < 10; i++) {
-        float fi = float(i);
-        vec3 h1 = hash31(fi * 17.31 + 3.7);
-        vec3 h2 = hash31(fi * 43.17 + 19.1);
-
-        float life = mix(0.88, 1.32, h1.x);
-        float age = mod(uTime * 0.90 + h1.y * life, life);
-
-        float azim, elev, speed;
-        if (i < 7) {
-            // Iconic sweeping left-side parabolic golden arcs matching 06.png
-            azim = mix(2.55, 3.55, h2.x);
-            elev = mix(0.56, 1.12, h2.y);
-            speed = mix(2.1, 3.3, h2.z) * openSpread;
-        } else {
-            // Sweeping foreground & right-side arcs
-            azim = mix(-0.75, 1.05, h2.x);
-            elev = mix(0.42, 0.96, h2.y);
-            speed = mix(1.8, 2.8, h2.z) * openSpread;
+vec3 renderSparks(vec3 ro,vec3 rd,float sceneT,float gain){
+    vec3 light=vec3(0);
+    for(int i=0;i<680;i++){
+        float id=float(i);
+        vec3 h=hash31(id*7.73+5.),k=hash31(id*13.91+6.),m=hash31(id*3.87+21.);
+        bool fine=i>=405;
+        float age=fract(phase*(fine?2.:1.)+h.x)*(fine?1.5:3.);
+        if(age>1.54)continue;
+        float angle=TAU*k.x;
+        vec2 dir=vec2(cos(angle),sin(angle));
+        vec3 a=vec3(-.064,.05,0.)+vec3(dir.x,0,dir.y)*(.05+.049*m.x);
+        vec3 v=vec3(dir.x,.0,dir.y)*(.28+1.63*h.y)*(1.+.25*uOpen);
+        v.x-=.25;
+        v.y=.42+3.68*sq(k.y);
+        if(fine){
+            v.y*=.69;
+            v.xz*=1.23;
         }
-
-        vec3 v0 = vec3(cos(azim) * cos(elev), sin(elev), sin(azim) * cos(elev)) * speed;
-        vec3 pStart = P_IMPACT + vec3((h1.z - 0.5) * 0.10, 0.03, (h2.z - 0.5) * 0.10);
-
-        float dtShutter = 0.22;
-        float t0 = max(age - dtShutter, 0.0);
-        float t1 = age;
-        if (t1 - t0 < 0.012) continue;
-
-        float lifeFade = smoothstep(0.0, 0.05, age) * smoothstep(life, life * 0.58, age);
-        float coreRad = 0.0019 * radScale;
-        float haloRad = 0.0068 * radScale;
-
-        for (int sIdx = 0; sIdx < 5; sIdx++) {
-            float f0 = float(sIdx) / 5.0;
-            float f1 = float(sIdx + 1) / 5.0;
-            vec3 a = evalSparkPos(pStart, v0, mix(t0, t1, f0));
-            vec3 b = evalSparkPos(pStart, v0, mix(t0, t1, f1));
-
-            vec3 rs = raySegmentDist(ro, rd, a, b);
-            if (rs.z > sceneT + 0.025) continue;
-
-            if (rs.x < haloRad * 2.8) {
-                float segS = mix(f0, f1, rs.y);
-                float core = exp(-(rs.x * rs.x) / (coreRad * coreRad));
-                float halo = exp(-(rs.x * rs.x) / (haloRad * haloRad)) * 0.24;
-                float trailRamp = pow(segS, 1.2) * 0.85 + 0.15;
-                vec3 sCol = mix(vec3(3.4, 0.72, 0.06), vec3(6.2, 4.1, 1.55), pow(segS, 1.7));
-                sparkAccum += sCol * (core + halo) * trailRamp * lifeFade * glowScale;
-            }
+        float impact=(v.y+sqrt(v.y*v.y+14.8*.046))/7.4;
+        float ground=.004;
+        if(max(abs((rot2(-.62)*(a.xz+v.xz*impact)).x),abs((rot2(-.62)*(a.xz+v.xz*impact)).y))>.88){
+            ground=-.102;impact=(v.y+sqrt(v.y*v.y+14.8*.152))/7.4;
         }
+        float life=min(.32+1.21*m.y,impact+.31*(7.4*impact-v.y)/3.7);
+        if(fine)life*=.69;
+        if(age>=life)continue;
+        float dt=.01+.122*sq(h.z);
+        if(fine)dt*=.29;
+        float t=max(0.,age-dt);
+        vec3 start=arc(a,v,t,impact,ground);
+        vec3 end=arc(a,v,age,impact,ground);
+        vec3 nearPt=raySegmentDist(ro,rd,start,end);
+        if(nearPt.x>.048)continue;
+        float radius=.00072+.0023*sq(k.z);
+        if(fine)radius*=.57;
+        float blur=max(radius,nearPt.z/(uResolution.y*(uCamMode==1?2.05:1.62))*.72);
+        float intensity=0.;
+        for(int j=1;j<=6;j++){
+            vec3 next=arc(a,v,mix(t,age,float(j)/6.),impact,ground);
+            vec3 d=raySegmentDist(ro,rd,start,next);
+            float x=d.x/blur;
+            float tail=(float(j-1)+d.y)/6.;
+            float e=exp(-x*x)+.088*exp(-x*x*.065);
+            intensity=max(intensity,e*(.18+.82*tail)*smoothstep(-.003,.003,sceneT-d.z));
+            start=next;
+        }
+        float heat=1.-age/life;
+        vec3 fire=vec3(6.3,.29+2.35*heat,.028+.65*heat*heat);
+        light+=fire*intensity*smoothstep(0.,.35,heat)*smoothstep(0.,.035,age)*radius/blur;
     }
-
-    // Tier 2: 28 fast short crisp streaks + fine ember flecks bursting from impact splash
-    for (int i = 0; i < 28; i++) {
-        float fi = float(i) + 20.0;
-        vec3 h1 = hash31(fi * 23.71 + 7.1);
-        vec3 h2 = hash31(fi * 59.13 + 31.4);
-
-        bool isFleck = (i >= 16);
-        float life = isFleck ? mix(0.35, 0.75, h1.x) : mix(0.45, 0.85, h1.x);
-        float age = mod(uTime * 1.10 + h1.y * life, life);
-
-        // Bias spray heavily left/up with some right/foreground bursts
-        float azim = (h1.z < 0.62) ? mix(2.15, 3.85, h2.x) : (h2.x * TAU);
-        float elev = mix(0.20, 1.28, h2.y);
-        float speed = (isFleck ? mix(0.85, 2.35, h2.z) : mix(1.5, 3.5, h2.z)) * openSpread;
-
-        vec3 v0 = vec3(cos(azim) * cos(elev), sin(elev), sin(azim) * cos(elev)) * speed;
-        vec3 pStart = P_IMPACT + vec3((h1.z - 0.5) * 0.14, 0.03, (h2.z - 0.5) * 0.14);
-
-        float dtShutter = isFleck ? 0.018 : 0.052;
-        float t0 = max(age - dtShutter, 0.0);
-        float t1 = age;
-        if (t1 - t0 < 0.004) continue;
-
-        vec3 a = evalSparkPos(pStart, v0, t0);
-        vec3 b = evalSparkPos(pStart, v0, t1);
-        vec3 rs = raySegmentDist(ro, rd, a, b);
-        if (rs.z > sceneT + 0.025) continue;
-
-        float coreRad = (isFleck ? 0.0015 : 0.0018) * radScale;
-        float haloRad = (isFleck ? 0.0048 : 0.0060) * radScale;
-
-        if (rs.x < haloRad * 2.8) {
-            float lifeFade = smoothstep(0.0, 0.04, age) * smoothstep(life, life * 0.55, age);
-            float core = exp(-(rs.x * rs.x) / (coreRad * coreRad));
-            float halo = exp(-(rs.x * rs.x) / (haloRad * haloRad)) * 0.22;
-            float trailRamp = pow(rs.y, 1.3) * 0.8 + 0.2;
-            vec3 sCol = mix(vec3(3.2, 0.68, 0.05), vec3(5.8, 3.6, 1.25), pow(rs.y, 1.6));
-            sparkAccum += sCol * (core + halo) * trailRamp * lifeFade * glowScale;
-        }
-    }
-
-    return sparkAccum;
+    return gain*light;
 }
 
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // Dark Industrial Foundry Background
 // ----------------------------------------------------------------------------
 
@@ -713,11 +534,11 @@ vec3 evalBackground(vec3 rd) {
     float rightHaze = smoothstep(-0.15, 0.85, rd.x) * smoothstep(-0.25, 0.55, rd.y);
 
     vec3 baseBg = mix(vec3(0.0045, 0.0055, 0.0080), vec3(0.009, 0.013, 0.020), gradY);
-    baseBg += vec3(0.048, 0.062, 0.082) * rightHaze * (0.55 + 0.45 * fbm2(rd.xy * 4.5 + vec2(0.0, -uTime * 0.06)));
+    baseBg += vec3(0.048, 0.062, 0.082) * rightHaze * (0.55 + 0.45 * fbm2(rd.xy * 4.5 + vec2(0.0, -sin(clockAngle) * 0.06)));
 
     // Out-of-focus dark industrial steel columns & crossbeams
-    float beamX = smoothstep(0.065, 0.015, abs(fract(rd.x * 2.5 + 0.35) - 0.5));
-    float beamY = smoothstep(0.050, 0.015, abs(fract(rd.y * 3.0 + 0.20) - 0.5));
+    float beamX = (1.-smoothstep(.015,.065,abs(fract(rd.x*2.5+.35)-.5)));
+    float beamY = (1.-smoothstep(.015,.05,abs(fract(rd.y*3.+.2)-.5)));
     float girders = clamp(beamX * 0.7 + beamY * 0.5, 0.0, 1.0) * smoothstep(-0.1, 0.4, rd.y);
     baseBg *= (1.0 - 0.50 * girders);
 
@@ -784,6 +605,13 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
     float rough = 0.65;
     float metallic = 0.0;
     vec3 emissive = vec3(0.0);
+    if(mat!=5.){
+        vec2 uv=p.xz+vec2(.48,1.5)*p.y;
+        float mill=noise2(uv*vec2(38.,330.))-.5;
+        vec3 pits=vec3(noise3(p*130.),noise3(p*170.+22.),noise3(p*203.+53.))-.5;
+        vec3 bump=pits*(mat==2.?.067:.124)+vec3(.018,0,.11)*mill;
+        n=normalize(n+bump-n*dot(bump,n));
+    }
 
     if (mat == MAT_BENCH) {
         // Gritty dark industrial concrete workbench with scattered white-grey oxide ash dust
@@ -794,7 +622,7 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
         metallic = 0.04;
 
         // Subtle powdery white-grey ash scattered on the concrete near the front-left of the plate
-        float ashPatch = smoothstep(0.55, 0.05, length(p.xz - vec2(-0.48, 0.72)))
+        float ashPatch = (1.-smoothstep(.05,.54,length(p.xz-vec2(-.48,.72))))
                        * smoothstep(0.32, 0.74, fbm2(p.xz * 8.5));
         albedo = mix(albedo, vec3(0.42, 0.44, 0.47), ashPatch * 0.75);
         rough = mix(rough, 0.94, ashPatch);
@@ -805,26 +633,30 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
         float brush = fbm2(vec2(sp.x * 52.0, sp.z * 7.0));
         float millScale = fbm2(sp.xz * 4.6);
         albedo = mix(vec3(0.085, 0.095, 0.11), vec3(0.22, 0.235, 0.255), brush * 0.55 + millScale * 0.45);
-        rough = mix(0.22, 0.46, millScale * 0.65 + brush * 0.35);
+        rough = mix(0.33, 0.58, millScale * 0.65 + brush * 0.35);
         metallic = 0.84;
 
         float rImp = length(p.xz - P_IMPACT.xz);
         // Darkened heat-scorched ring around the molten burn-through
-        float scorch = smoothstep(0.52, 0.20, rImp);
+        float scorch = (1.-smoothstep(0.20,0.52,rImp));
         albedo = mix(albedo, vec3(0.035, 0.038, 0.052), scorch * 0.60);
 
         // Fine scattered white-grey aluminum-oxide ash/slag dust on the plate surface
         float ashDust = smoothstep(0.54, 0.82, fbm2(sp.xz * 10.5)) * smoothstep(0.20, 0.60, rImp);
         float ashSpecks = smoothstep(0.76, 0.88, noise2(sp.xz * 48.0)) * smoothstep(0.18, 0.72, rImp);
-        float ashAmt = clamp(ashDust * 0.55 + ashSpecks * 0.65, 0.0, 0.85);
+        float ashAmt = .22*ashDust+.08*ashSpecks;
         albedo = mix(albedo, vec3(0.48, 0.50, 0.53), ashAmt);
         rough = mix(rough, 0.90, ashAmt);
         metallic = mix(metallic, 0.10, ashAmt);
 
         // Glowing cherry-orange heated steel rim bordering the molten impact pool
-        float hotRim = smoothstep(0.30, 0.17, rImp) * smoothstep(-0.015, 0.0, p.y);
+        float hotRim=(1.-smoothstep(.21,.386,rImp+.035*(millScale-.5)))*smoothstep(-.015,0.,p.y);
+        vec2 axis=normalize(P_IMPACT.xz-p.xz+vec2(.00001));
+        vec3 ref=reflect(-v,n);
+        float streak=exp(-sq((ref.x*axis.y-ref.z*axis.x)/.18))*max(dot(ref.xz,axis),0.);
+        emissive+=vec3(.88,.22,.028)*streak*glowScale*(.09+.94*brush)*max(n.y,0.)/(.5+2.*rImp);
         float slagNoise = fbm2(p.xz * 26.0);
-        emissive += thermiteColor(hotRim * (0.45 + 0.35 * slagNoise)) * hotRim * 0.78 * glowScale;
+        emissive += thermiteColor(hotRim * (0.45 + 0.35 * slagNoise)) * hotRim * 0.26 * glowScale;
     } else if (mat == MAT_BOLT) {
         albedo = vec3(0.13, 0.14, 0.15);
         rough = 0.34;
@@ -832,9 +664,13 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
     } else if (mat == MAT_CRUCIBLE_OUT) {
         // Rough pitted dark cast-iron / graphite crucible exterior
         float pit = fbm3(p * 11.5);
-        float fine = noise3(p * 38.0);
+        float fine = noise3(p * 160.0);
         albedo = mix(vec3(0.050, 0.048, 0.048), vec3(0.145, 0.140, 0.138), pit * 0.65 + fine * 0.35);
-        rough = mix(0.42, 0.82, pit);
+        rough = mix(.28,.66,pit);
+        float scale=fbm3(p*34.);
+        albedo*=.35+scale*.94+fine*.47;
+        vec3 refl=reflect(-v,n);
+        emissive+=vec3(.088,.121,.172)*(.05+sq(max(0.,refl.y))+.48*sq(1.-abs(dot(n,v))))*(.28+.89*fine);
         metallic = 0.58;
 
         // Subtle glowing orange slag veins near the pouring lip
@@ -845,8 +681,8 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
     } else if (mat == MAT_CRUCIBLE_IN) {
         // Textured radiant orange-gold refractory interior wall (never flat pale-yellow)
         vec3 cp = toCrucibleSpace(p);
-        float depthHeat = smoothstep(0.42, -0.18, cp.y);
-        float wallTex = fbm3(cp * 9.5 + vec3(0.0, -uTime * 0.12, 0.0));
+        float depthHeat = (1.-smoothstep(-0.18,0.42,cp.y));
+        float wallTex = fbm3(cp * 9.5 + vec3(0.0, -0., 0.0));
         // Glowing thermal crack network across inner refractory wall
         float crack = 1.0 - smoothstep(0.0, 0.14, abs(fbm3Fast(cp * 15.0) - 0.52));
         albedo = vec3(0.16, 0.10, 0.06);
@@ -854,26 +690,27 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
         metallic = 0.08;
 
         // Keep temperature in rich fiery orange-to-gold range (0.28..0.76) with hot crack veins
-        float temp = clamp(0.24 + 0.36 * depthHeat + 0.24 * (wallTex - 0.35) + 0.26 * crack, 0.08, 0.86);
+        float temp = clamp(0.09 + 0.37 * depthHeat + 0.49 * (wallTex - 0.39) + 0.12 * crack + .15*noise3(cp*95.), 0.08, 0.86);
         emissive = thermiteColor(temp) * (0.48 + 0.35 * depthHeat + 0.28 * crack) * glowScale;
     } else if (mat == MAT_MOLTEN) {
-        // Turbulent fiery orange-gold edges around a blazing white-hot core
-        float flow1 = fbm3(vec3(p.x * 13.0, p.y * 7.0 + uTime * 10.0, p.z * 13.0));
-        float flow2 = fbm3Fast(vec3(p.x * 26.0, p.y * 14.0 + uTime * 16.0, p.z * 26.0));
-        float ndv = max(dot(n, v), 0.0);
-
-        // Strong Fresnel-like thermal falloff: white-hot core -> fiery orange-gold edges
-        float coreMask = pow(ndv, 1.55);
-        float temp = clamp(0.32 + 0.52 * coreMask + 0.26 * (flow1 - 0.46) + 0.12 * (flow2 - 0.5), 0.18, 1.0);
-
-        // Extra white-hot splash energy right at the impact pool center
-        float impBoost = smoothstep(0.26, 0.04, length(p - P_IMPACT));
-        temp = clamp(temp + 0.18 * impBoost, 0.0, 1.0);
-
+        vec2 st=distToStream(p);
+        vec2 q=p.xz-P_IMPACT.xz;
+        float d=length(q);
+        vec2 dir=q/max(.001,d);
+        float edge=d+.038*dir.x-.13*(fbm2(q*8.+dir*1.4)-.5);
+        float slag=fbm2(q*23.+dir*2.+.4*sin(82.*d-clockAngle*5.));
+        float adv=flow(vec3((p.x-center(st.y).x)*62.,st.y*16.-phase*24.,p.z*62.),24.);
+        float jet=.32+.55*max(dot(n,v),0.)+.42*(adv-.5);
+        float impBoost=1.-smoothstep(.038,.176,d);
+        float crust=smoothstep(.11,.29,edge)*smoothstep(.47,.61,slag+.12*(noise2(q*182.)-.5));
+        float sheet=.48+.33*impBoost+.32*(slag-.5)+.11*sin(d*76.-clockAngle*6.+slag*6.)
+                    -.59*smoothstep(.18,.342,edge)-.59*crust;
+        float temp=mix(sheet,jet,smoothstep(.03,.12,p.y))+.18*(adv-.5)*smoothstep(.02,.06,d)*(1.-smoothstep(.10,.15,p.y))-.19*smoothstep(.04,.095,d)*(1.-smoothstep(.10,.145,p.y));
+        impBoost*=1.-smoothstep(.04,.15,p.y);
         albedo = (uLightMode == 1) ? vec3(0.74) : vec3(0.22, 0.12, 0.06);
         rough = 0.24;
         metallic = 0.12;
-        emissive = thermiteColor(temp) * (0.85 + 0.35 * impBoost) * glowScale;
+        emissive = thermiteColor(temp)*smoothstep(-.22,.10,temp)*(.65+.27*impBoost) * glowScale;
     }
 
     // Neutral grayscale study mode: mute emission so geometry & smoke read cleanly
@@ -896,8 +733,8 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
     float dImp = sqrt(dImp2);
     vec3 lImp = toImp / max(dImp, 1e-4);
     float attenImp = 1.0 / (0.14 + dImp2 * 2.6);
-    float shImp = (mat == MAT_MOLTEN) ? 1.0 : calcSoftShadow(p + n * 0.008, lImp, 0.04, max(dImp - 0.15, 0.05), 8.0);
-    vec3 impLightCol = vec3(1.0, 0.48, 0.12) * 5.2 * attenImp * shImp * glowScale;
+    float shImp=mat==MAT_BENCH?.13:1.;
+    vec3 impLightCol = vec3(1.0, 0.28, 0.046) * 5.2 * attenImp * shImp * glowScale;
     col += evalBRDF(n, v, lImp, albedo, rough, metallic) * impLightCol;
 
     // 3. Molten pouring stream mid-height warm bounce light
@@ -906,7 +743,7 @@ vec3 shadeSurface(vec3 p, vec3 n, vec3 v, float mat, vec3 keyDir, vec3 keyCol, f
     float dSt2 = dot(toSt, toSt);
     vec3 lSt = toSt / max(sqrt(dSt2), 1e-4);
     float attenSt = 1.0 / (0.26 + dSt2 * 2.4);
-    vec3 stLightCol = vec3(1.0, 0.52, 0.15) * 2.2 * attenSt * glowScale;
+    vec3 stLightCol = vec3(1.0, 0.32, 0.074) * 2.2 * attenSt * glowScale;
     col += evalBRDF(n, v, lSt, albedo, rough, metallic) * stLightCol;
 
     // 4. Cool industrial workshop ambient fill (keeps shadows rich without crushing blacks)
@@ -943,19 +780,20 @@ vec3 acesFilmic(vec3 x) {
 // ----------------------------------------------------------------------------
 
 void main() {
+    phase=fract(uTime/3.);clockAngle=TAU*phase;
     vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / min(uResolution.x, uResolution.y);
 
     // Camera rig: uCamMode 0 = hero framing, 1 = ~2.5x macro close-up of impact pool & steel plate
     vec3 ro, ta;
     float focal;
     if (uCamMode == 1) {
-        ro = vec3(0.34, 0.48, 1.32);
+        ro = vec3(0.28, 0.65, 1.54);
         ta = vec3(-0.02, 0.08, 0.02);
         focal = 2.05;
     } else {
-        ro = vec3(-0.02, 1.44, 3.68);
-        ta = vec3(0.04, 0.80, 0.0);
-        focal = 1.62;
+        ro = vec3(-1.18, 1.53, 3.64);
+        ta = vec3(.01,.79,0.);
+        focal = 1.53;
     }
 
     vec3 ww = normalize(ta - ro);
@@ -982,7 +820,7 @@ void main() {
         glowScale = 0.82;
     } else {
         keyDir = normalize(vec3(0.55, 0.72, 0.42));
-        keyCol = vec3(0.38, 0.44, 0.54);
+        keyCol = vec3(0.59, 0.71, 0.91);
         glowScale = 1.0;
     }
 
@@ -990,9 +828,9 @@ void main() {
     float t = 0.05;
     float maxT = 16.0;
     float hitMat = 0.0;
-    for (int i = 0; i < 110; i++) {
+    for (int i = 0; i < 162; i++) {
         vec2 h = mapScene(ro + rd * t);
-        if (h.x < 0.0014) {
+        if (h.x < 0.00065) {
             hitMat = h.y;
             break;
         }
@@ -1016,8 +854,8 @@ void main() {
     }
 
     // Volumetric Beer-Lambert turbulent aluminum-oxide smoke (56 steps)
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime * 17.3) * 100.0);
-    vec4 smoke = marchSmoke(ro, rd, sceneT, jitter, keyDir, keyCol, glowScale);
+
+    vec4 smoke = marchSmoke(ro, rd, sceneT, .5, keyDir, keyCol, glowScale);
     col = col * smoke.a + smoke.rgb;
 
     // Analytic ray-tested curved parabolic ballistic spark arcs & fine ember flecks
@@ -1031,16 +869,22 @@ void main() {
     if (uLightMode != 1) {
         vec3 toImpRay = P_IMPACT + vec3(0.0, 0.05, 0.0) - ro;
         float tProj = max(dot(toImpRay, rd), 0.0);
-        if (tProj < sceneT + 0.18) {
+        {
             float dImpRay = length(toImpRay - rd * tProj);
-            float haloGain = (uCamMode == 1) ? 0.28 : 0.48;
+            float haloGain = (uCamMode == 1) ? 0.11 : 0.35;
             float impGlow = exp(-dImpRay * 6.5) * haloGain + exp(-dImpRay * 2.4) * (haloGain * 0.18);
-            col += vec3(1.0, 0.48, 0.12) * impGlow * glowScale;
+            col += vec3(1.0, 0.28, 0.046) * impGlow * glowScale * (1.-smoothstep(.06,.53,tProj-sceneT));
         }
     }
 
+    if(uLightMode!=1){
+        float tJet=clamp(-ro.z/min(rd.z,-.001),0.,sceneT);
+        vec3 point=ro+rd*tJet;
+        float dist=distToStream(point).x;
+        col+=vec3(1.,.28,.036)*(.33*exp(-dist*15.)+.074*exp(-dist*4.))*glowScale;
+    }
     // Calibrated exposure (macro view slightly tighter so slag & reflections read crisply)
-    float exposure = (uLightMode == 1) ? 1.05 : ((uCamMode == 1) ? 0.68 : 0.86);
+    float exposure = (uLightMode == 1) ? 1.05 : ((uCamMode == 1) ? 0.52 : 0.83);
     col *= exposure;
     col = acesFilmic(col);
     // Gentle highlight roll-off above 0.955 to keep %clip < 1%

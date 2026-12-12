@@ -27,121 +27,156 @@ float cloud(vec2 p) {
 
 mat2 rot(float a) { return mat2(cos(a),sin(a),-sin(a),cos(a)); }
 
-vec2 frame() {
-    return (2.*gl_FragCoord.xy-uResolution.xy)/min(uResolution.y,uResolution.x*.9);
+uniform int uLightMode,uCamMode;
+uniform float uOpen;
+float sq(float a){return a*a;}
+float sat(float a){return clamp(a,0.,1.);}
+float outline(vec2 p){
+    return max(max(max(abs(p.x+.20*p.y-.025)-.99,abs(p.y-.14*p.x+.02)-.64),
+                   max(.81*p.x+.70*p.y-.84,-.75*p.x+.72*p.y-.83)),
+               max(max(.70*p.x-.69*p.y-.88,-.77*p.x-.63*p.y-.87),.26*p.x+p.y-.68));
 }
-
-// Polished section on a rough cleavage fragment. Coordinates and face normals are
-// shared by the optical domains, so an oblique sightline samples the twins below the polish.
-float rim(vec2 p){
-    float d=-9.;
-    for(int i=0;i<11;i++){
-        float k=float(i),a=k*.57119866+.12*sin(k*13.);
-        vec2 n=vec2(cos(a),sin(a));
-        d=max(d,(dot(p/vec2(1.02,.77),n)-(.86+.18*hash2(vec2(33.,k))))*.78);
-    }
-    return d;
+// Linear interpolation on triangular facets leaves sharp changes of slope.
+float facets(vec2 p){
+    vec2 i=floor(p),f=fract(p);
+    return hash2(i)*(1.-max(f.x,f.y))+hash2(i+1.)*min(f.x,f.y)
+        +hash2(i+(f.x>f.y?vec2(1,0):vec2(0,1)))*abs(f.x-f.y)-.5;
 }
-float cut(vec3 p){
-    float y=.24+.12*p.x-.055*p.z;
-    float jag=cloud(p.xz*9.+p.y*3.)-.5;
-    float edge=rim(p.xz)+.085*jag+.012*(noise2(p.xz*58.)-.5);
-    float upper=p.y-y;
-    float seam=max(edge,upper);
-    seam=max(seam,(edge+.64*upper+.045)*.78);
-    float base=max(-.174-p.y,(edge-.49*(p.y-.06))*.86);
-    return max(seam,base);
+float rock(vec3 p){
+    vec2 q=rot(.41)*p.xz;
+    vec2 u=vec2(q.x+.53*q.y,p.y-.17*q.x+.26*q.y);
+    float a=facets(u*vec2(4.,6.)),b=facets(rot(.42)*u*vec2(11.,23.));
+    float c=facets(u*vec2(42.,92.));
+    float side=outline(p.xz)+a*.108+.036*b+.009*c+.08*facets(p.xz*4.);
+    float h=p.y-.245-.074*p.x+.026*p.z;
+    float chip=side+.048+.033*b+.008*c+.11*facets(q*7.);
+    return max(max(h,-.19-p.y),max(side,max(chip+.76*h,side-.58*(p.y+.045)+.063*a)));
 }
-float intersectStone(vec3 o,vec3 d,float maxT){
-    float t=0.;
-    for(int i=0;i<78;i++){
-        float dist=cut(o+t*d);
-        if(dist<.0004 || t>maxT)break;
-        t+=max(.0003,.86*dist);
-    }
-    return t;
+vec3 normalAt(vec3 p){
+    vec2 k=vec2(1,-1);float e=.00065;
+    return normalize(k.xyy*rock(p+k.xyy*e)+k.yyx*rock(p+k.yyx*e)+k.yxy*rock(p+k.yxy*e)+k.xxx*rock(p+k.xxx*e));
 }
-vec3 spectral(float nm){
-    vec3 delta=(nm-vec3(607.,532.,457.))/vec3(43.,35.,33.);
-    return .026+exp(-.5*delta*delta);
+float shadow(vec3 p,vec3 l){
+    float s=1.,t=.009;
+    for(int i=0;i<36;i++){
+        float h=rock(p+t*l);
+        s=min(s,4.*h/t);
+        t+=max(.008,h*.65);
+        if(s<.01 || t*l.y>.58)break;
+    }
+    return sat(s);
 }
-vec3 domain(vec2 uv,vec3 halfV,float depth){
-    vec2 st=rot(.81)*uv;
-    // Fault-bounded packets have a distinct mean orientation and layer spacing.
-    float fault=st.x+.14*st.y+.041*(cloud(st*10.)-.5);
-    float j=floor((fault+.24)*4.1);
-    float twin=hash2(vec2(j,13.));
-    float layer=st.y+.12*st.x+.095*twin+.024*cloud(st*11.);
-    float fine=floor(layer*47.);
-    float zoning=cloud(vec2(st.x*1.4,st.y*4.2));
-    vec2 unit=st*vec2(2.1,7.6),cell=floor(unit),fraction=fract(unit);
-    float best=20.,nextBest=20.,packet=0.;
-    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-        vec2 off=vec2(x,y),key=cell+off;
-        vec2 site=off+.16+.68*vec2(hash2(key+10.),hash2(key+31.));
-        float dist=dot(site-fraction,site-fraction);
-        if(dist<best){nextBest=best;best=dist;packet=hash2(key+73.);}
-        else nextBest=min(nextBest,dist);
-    }
-    float spacing=142.+50.*smoothstep(-.57,.53,layer)+7.*twin+5.*zoning+13.*(packet-.48);
-    vec3 g=normalize(vec3(.12*(twin-.5)+.16*st.x+.10,-.05+.16*st.y,1.).xzy);
-    // The illuminated face is polished near the plane of the lamellar flash.
-    float delta=halfV.x-g.x+.48*st.x+.09*sin(st.y*6.)+.16*twin-.02;
-    delta+=.14*(packet-.5);
-    float flash=exp(-delta*delta/.045)*(.39+.54*zoning+.19*hash2(vec2(fine,j)));
-    float wavelength=2.*1.55*spacing*clamp(dot(g,halfV),.70,1.);
-    vec3 spectralRGB=spectral(wavelength);
-    float seam=abs(fract((fault+.24)*4.1)-.5);
-    float split=.5-abs(fract(layer*47.)-.5);
-    float lines=.81+.19*smoothstep(.008,.08,split);
-    float window=.58+.42*smoothstep(.07,.43,packet);
-    float boundary=smoothstep(.005,.113,nextBest-best);
-    float feldspar=.63+.49*smoothstep(.27,.73,noise2(vec2(layer*289.,st.x*15.)+packet));
-    return spectralRGB*flash*lines*window*(.60+.4*boundary)*feldspar*(.73+.27*smoothstep(.012,.04,seam))*
-           (1.-.28*depth);
+// Approximate first-order interference with broadened sensor responses.
+vec3 flash(vec2 q,vec3 halfRay,float oblique){
+    vec2 s=rot(.59)*q;
+    float split=s.x-.17*s.y+.027*(cloud(s*18.)-.5);
+    float branch=smoothstep(.008,.012,split+.29);
+    float y=s.y+.14*branch+.006*cloud(s*10.);
+    float twin=facets(vec2(y*12.,s.x*.8+1.))+.5;
+    float fine=noise2(vec2(y*154.,s.x*6.));
+    float plume=cloud(s*vec2(4.,7.)+4.);
+    float fault=facets(s*vec2(4.,8.)+.06*cloud(s*33.));
+    float plate=smoothstep(-.014,.014,fault+.07);
+    float island=smoothstep(.41,.64,plume+.32*fault);
+    float z=abs(.58*s.x-.53*s.y+.19*branch+.21*(plume-.5));
+    float spacing=154.+31.*smoothstep(.23,.64,z)+11.*(twin-.5)+9.*(plate-.5)+5.*(fine-.5)+13.*island;
+    float wavelength=3.1*spacing*oblique;
+    vec3 d=(wavelength-vec3(592,534,466))/vec3(35,33,38);
+    vec3 tint=exp(-.5*d*d)*vec3(1.,.87,1.19)+.009;
+    vec2 tilt=vec2(.23*(twin-.5)+.145*(branch-.5)+.079*(plate-.5),.19*(plume-.5)+.14*fault);
+    vec2 err=(halfRay.xz-tilt-vec2(-.116,.034))/vec2(.111,.143);
+    float lit=exp(-dot(err,err));
+    float stria=noise2(s*vec2(18,367));
+    return tint*lit*(.22+.88*plume)*(.38+.62*plate)*(.4+.60*smoothstep(.05,.32,abs(fault+.07)))*(.52+.74*fine)*(.68+.6*stria);
 }
-vec3 sampleRock(vec2 film){
-    float tchange=sin(uTime*.94);
-    vec3 v=normalize(vec3(.29+.50*tchange,1.64,1.13)),right=normalize(cross(vec3(0,1,0),v)),up=cross(v,right);
-    vec3 o=v*4.65,d=normalize(-v*4.65+film.x*right+film.y*up);
-    float ground=(-.178-o.y)/d.y,t=intersectStone(o,d,ground);
-    vec3 p=o+d*min(t,ground),light=normalize(vec3(-.70+.42*tchange,1.,-.45));
-    if(t>=ground){
-        float cavity=exp(-max(0.,rim(p.xz))*9.);
-        return vec3(.089,.081,.073)*(.89+.18*cloud(p.xz*5.))*(1.-.54*cavity);
+vec3 shade(vec2 uv){
+    float a=6.2831853*fract(uTime/3.)-2.513274;
+    vec3 lamp=vec3(-.40+1.41*sin(a),2.24,-1.52+.45*cos(a));
+    if(uLightMode==2)lamp=vec3(-3.,.93+.25*cos(a),sin(a));
+    if(uLightMode==3)lamp=vec3(sin(a),1.39,-3.);
+    vec3 eye=normalize(vec3(.23,1.43,1.18)),r=normalize(cross(vec3(0,1,0),eye)),up=cross(eye,r);
+    vec3 aim=vec3(0,.087,0);
+    if(uCamMode==1){uv*=.40;aim+=vec3(.05,.12,0);}
+    vec3 o=aim+eye*4.8,d=normalize(-eye*4.8+r*uv.x+up*uv.y);
+    float floorT=(-.19-o.y)/d.y,t=(.37-o.y)/d.y;
+    bool hit=false;
+    for(int i=0;i<112;i++){
+        float h=rock(o+t*d);
+        if(h<.00025){hit=true;break;}
+        t+=h*(h>.19?.62:.34);
+        if(t>=floorT)break;
     }
-    float e=.0015;
-    vec3 n=normalize(vec3(cut(p+vec3(e,0,0))-cut(p-vec3(e,0,0)),cut(p+vec3(0,e,0))-cut(p-vec3(0,e,0)),cut(p+vec3(0,0,e))-cut(p-vec3(0,0,e))));
-    float grit=cloud(p.xz*9.+p.y*12.);
-    if(n.y<.86){
-        vec2 side=vec2((p.x+.45*p.z)*25.,p.y*115.+5.*cloud(p.xz*13.));
-        float cleave=noise2(side),grain=noise2((p.xz+p.y)*170.);
-        vec3 rough=mix(vec3(.039,.043,.042),vec3(.18,.185,.165),grit*.53+cleave*.36);
-        rough*=.48+.59*max(0.,dot(n,light));
-        return rough+.03*pow(grain,7.)*(.3+max(0.,dot(n,v)));
+    vec3 p=o+d*(hit?t:floorT),l=normalize(lamp-p);
+    if(!hit){
+        float penumbra=outline(p.xz)+.083;
+        for(int k=1;k<=6;k++){
+            float height=.065*float(k);
+            penumbra=min(penumbra,outline(p.xz+height*l.xz/l.y)+max(0.,.09-height*.56));
+        }
+        float v=smoothstep(-.16,.22,penumbra),contact=smoothstep(-.1,.29,outline(p.xz));
+        float grain=.43+cloud(p.xz*6.)*.28+.27*noise2(p.xz*324.);
+        return vec3(.049,.055,.062)*grain*(.19+.81*v)*(.49+.51*contact)*exp(-.24*dot(p.xz,p.xz));
     }
-    vec3 ray=refract(d,n,1./1.55),insideL=-refract(-light,n,1./1.55);
-    vec3 hv=normalize(insideL-ray);
-    vec3 body=vec3(.012,.023,.027)*(.61+.8*grit),fire=vec3(0);
-    for(int k=0;k<4;k++){
-        float depth=.011+.030*float(k);
-        fire+=domain(p.xz+ray.xz*depth/max(.18,-ray.y),hv,float(k)/4.)*(.35-.068*float(k));
+    vec3 n=normalAt(p),h=normalize(l-d);
+    vec2 q=rot(.59)*p.xz;
+    float grain=noise2(q*287.+p.y*119.);
+    float grit=cloud(q*13.+p.y*14.);
+    float f=p.y-.245-.074*p.x+.026*p.z;
+    if(f<-.00029){
+        vec2 st=vec2(q.x-.61*q.y,p.y+.13*q.y);
+        // Blend projections to keep the grain scale on sloping chips.
+        vec3 w=n*n;
+        grain=dot(w,vec3(noise2(p.zy*295.),noise2(p.xz*295.),noise2(p.xy*295.)));
+        grit=.53*dot(w,vec3(cloud(p.zy*20.),cloud(p.xz*20.),cloud(p.xy*20.)))
+             +.25*noise2(st*vec2(55,124))+.22*grain;
+        float cleave=noise2(st*vec2(28.,127.));
+        float v=shadow(p+n*.004,l);
+        float key=max(0.,dot(l,n))*v;
+        float sparkle=pow(max(dot(h,n),0.),36.)*v;
+        vec3 base=mix(vec3(.017,.018,.023),vec3(.139,.143,.139),smoothstep(.28,.78,grit*.69+cleave*.31));
+        float glint=pow(max(0.,dot(normalize(vec3(.63,.67,.39))-d,n)*.54),14.);
+        float occlusion=sat(rock(p+n*.042)/.042);
+        return .0026+.037*min(glint,1.)*grain+(.53+.47*occlusion)*base*(.39+.94*key+.19*n.y)*(.36+.89*grain+.49*cleave)+sparkle*.33;
     }
-    float fissure=p.x+.52*p.z-.085+.038*cloud(p.xz*16.);
-    float secondary=.73*p.x-.81*p.z+.27+.023*cloud(p.xz*19.);
-    float fracture=(.35+.65*smoothstep(.002,.012,abs(fissure)))*(.62+.38*smoothstep(.001,.006,abs(secondary)));
-    vec3 r=reflect(d,n);
-    float polish=exp(-pow(abs((r.x+.25)/.50),4.)-pow(abs((r.z+.54)/.16),4.));
-    float solid=cloud(p.xz*19.+p.y*4.);
-    float inclusions=pow(noise2(rot(.68)*p.xz*vec2(223.,43.)),9.);
-    vec3 c=(body*(.68+.64*solid)+fire*vec3(.79,.94,1.07))*(1.-.81*inclusions)*fracture;
-    c+=vec3(.20,.20,.18)*exp(-abs(fissure-.009)*430.)*(.32+.68*grit);
-    float groove=noise2(rot(.72)*p.xz*vec2(36.,390.));
-    float sky=.010*polish+.012*exp(-pow(abs((r.x+.34)/.18),4.)-pow(abs((r.z+.20)/.56),4.));
-    return c*(.93+.11*groove)+.003+sky;
+    vec3 view=refract(d,n,1./1.55),illum=-refract(-l,n,1./1.55);
+    vec3 halfRay=normalize(illum-view);
+    vec3 fire=vec3(0);
+    for(int i=0;i<4;i++){
+        float z=float(i);
+        fire+=flash(p.xz+view.xz*(.005+.018*z),halfRay,dot(illum,halfRay))*(.46-.10*z);
+    }
+    float crack=q.x-.17*q.y+.027*(cloud(q*18.)-.5)+.28;
+    float vein=q.y-.18*q.x-.16+.024*cloud(q*21.);
+    float mask=smoothstep(.0004,.005,abs(crack))*smoothstep(.0001,.003,abs(vein));
+    float clouding=cloud(q*vec2(6.,13.));
+    float dust=smoothstep(.81,.99,noise2(q*vec2(128,278))+.43*(clouding-.5));
+    float oxide=smoothstep(.56,.84,.57*clouding+.43*noise2(q*vec2(39,74))+.11*(grain-.5));
+    // Secondary breaks terminate at the principal cleavage.
+    float fractures=0.,flecks=0.;
+    for(int j=0;j<9;j++){
+        float k=float(j),seed=hash2(vec2(73,k));
+        vec2 t=rot((seed-.5)*.46)*q;
+        float m=t.y+hash2(vec2(k,93)) *1.4-.7+.023*(cloud(q*21.+k)-.5)+.003*(grain-.5);
+        float strength=smoothstep(.0,.23,crack)*smoothstep(.23,.72,cloud(q*6.+k));
+        fractures+=strength*exp(-abs(m)*609.);
+        flecks+=strength*exp(-abs(m-.0025)*890.)*grain;
+    }
+    vec3 body=vec3(.016,.021,.026)*(.28+grit*1.35+oxide*1.2);
+    vec3 col=(body+fire)*(.16+.84*mask)*(1.-.94*dust)*(1.-.9*oxide)*exp(-2.6*fractures);
+    col+=vec3(.39,.36,.31)*(exp(-abs(crack-.004)*620.)*grit+flecks);
+    vec3 refl=reflect(d,n);
+    vec2 e=(refl-l).xz;
+    float softbox=exp(-sq(e.x/.10)-sq(e.y/.37));
+    return col+.002+.042*softbox+.057*exp(-sq((refl.x+.355)/.022));
+}
+vec3 film(vec3 c){
+    // ACES approximation by Krzysztof Narkowicz
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
 }
 void main(){
-    vec2 p=frame()*.98;vec2 jitter=vec2(.42,.30)/uResolution.y;
-    vec3 c=.5*(sampleRock(p+jitter)+sampleRock(p-jitter));
-    fragColor=vec4(pow(c/(.95+.33*c),vec3(.4545)),1);
+    float px=1.99/min(uResolution.y,uResolution.x*.77);
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)*px,j=px*vec2(.24,.19);
+    vec3 c=.5*(film(shade(uv+j))+film(shade(uv-j)));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

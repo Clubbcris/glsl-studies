@@ -29,12 +29,6 @@ vec2 hash22(vec2 p) {
     return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-float hash13(vec3 p3) {
-    p3 = fract(p3 * 0.1031);
-    p3 += dot(p3, p3.zyx + 31.32);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
 float noise2(vec2 p) {
     vec2 i = floor(p);
     vec2 f = p - i;
@@ -53,19 +47,6 @@ float fbm2(vec2 p) {
     for (int i = 0; i < 5; i++) {
         v += a * noise2(p);
         p = rot * p * 2.04 + vec2(11.7, 6.3);
-        a *= 0.5;
-    }
-    return v;
-}
-
-float ridgedFbm2(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    const mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-        float n = 1.0 - abs(noise2(p) * 2.0 - 1.0);
-        v += a * n * n;
-        p = rot * p * 2.07 + vec2(7.3, 14.1);
         a *= 0.5;
     }
     return v;
@@ -127,129 +108,34 @@ float sdBox(vec3 p, vec3 b) {
 }
 
 // -----------------------------------------------------------------------------
-// Authentic ASM Fractography Model:
-// Keyway Stress-Riser Origin -> Stepped Ratchet Marks -> Broad Velvety Concentric
-// Clamshell Beach Marks -> Abrupt Granular Fast-Fracture Overload & 45° Shear Lip
-// -----------------------------------------------------------------------------
-const float SHAFT_R    = 0.46;
-const float FLANGE_R   = 0.71;
-const float FLANGE_H   = 0.13;
-const vec2  ORIGIN_XZ  = vec2(-0.31, 0.27); // crack initiation right at keyway corner
 
-vec3 toLocal(vec3 p) {
-    vec3 q = p;
-    q.xz = rot2(0.18) * q.xz;
-    return q;
+// Fatigue fracture beach marks. Original study and attributions:
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-metals-lib-13-fatigue-fracture-beach-marks
+// ACES fit by Krzysztof Narkowicz.
+const float SHAFT_R=.46, FLANGE_R=.755, FLANGE_H=.116;
+const vec2 axis=vec2(-.64,.76837491);
+const vec2 side=vec2(-.76837491,-.64);
+vec3 toLocal(vec3 p){return p;}
+float sq(float x){return x*x;}
+
+// Growth measured from the tangent of the root radius at the keyseat.
+// Separate the coarse tear profile from the submillimetric surface finish.
+vec4 front(vec2 p){
+    vec2 d=p-(.346*axis+.058*side);
+    float x=-dot(d,axis), y=dot(d,side);
+    float f=length(vec2(x,y*mix(.96,.55,smoothstep(.0,.65,x))));
+    f+=.039*(fbm2(p*6.)-.5)*smoothstep(.0,.13,f);
+    float limit=.566-.06*clamp(uOpen,0.,1.)+.048*(fbm2(p*12.+17.)-.5)+.06*y;
+    float torn=smoothstep(-.013,.016,f-limit);
+    float lip=smoothstep(.409,.46,length(p))*torn;
+    return vec4(f,torn,lip,atan(y,max(.0001,x)));
 }
-
-vec3 dirToLocal(vec3 d) {
-    vec3 q = d;
-    q.xz = rot2(0.18) * q.xz;
-    return q;
+float relief(vec2 p){
+    vec4 a=front(p);
+    float tear=.006+.031*(fbm2(p*13.)-.5)+.008*(noise2(p*56.)-.5);
+    return -.026*sq(a.x-.32)+tear*a.y+.026*a.z;
 }
-
-vec3 dirFromLocal(vec3 d) {
-    vec3 q = d;
-    q.xz = rot2(-0.18) * q.xz;
-    return q;
-}
-
-struct FractureData {
-    float height;        // signed displacement along fracture plane normal (meters)
-    float overloadMask;  // 0 = velvety fatigue beach-mark zone, 1 = rough granular fast-fracture zone
-    float arrestDark;    // 0..1 dark fretting-oxide / load-pause beach band shading
-    float arrestRidge;   // 0..1 crisp specular beach-mark step edge
-    float striation;     // fine cyclic micro-striation signal (crisp in Macro C=1)
-    float ratchetMask;   // 0..1 stepped ratchet ledges near keyway origin
-    float shearLip;      // 0..1 outer 45-degree shear lip on overload rim
-};
-
-FractureData evalFracture(vec2 xz) {
-    FractureData fd;
-
-    vec2 rel = xz - ORIGIN_XZ;
-    vec2 growthDir = normalize(vec2(0.76, -0.65));
-    vec2 perpDir   = vec2(-growthDir.y, growthDir.x);
-
-    float u = dot(rel, growthDir);
-    float v = dot(rel, perpDir);
-
-    // Organic elliptical/clamshell crack-front coordinate (flattening smoothly across the shaft)
-    float warp = 0.024 * (fbm2(xz * 4.2 + vec2(3.1, 7.4)) - 0.5);
-    float aspect = mix(0.92, 0.58, smoothstep(0.0, 0.72, max(u, 0.0)));
-    float rCrack = length(vec2(max(u, 0.0) + 0.025, v * aspect)) + warp;
-    float ang = atan(v, max(u, 0.001));
-
-    // Critical crack-front boundary where remaining ~35% ligament fails abruptly in overload
-    float openShift = mix(0.0, -0.06, clamp(uOpen, 0.0, 1.0));
-    float rCrit = 0.615 + openShift + 0.022 * sin(ang * 3.8 + 0.7) + 0.024 * (fbm2(xz * 6.5 + 1.9) - 0.5);
-    float overMask = smoothstep(rCrit - 0.015, rCrit + 0.020, rCrack);
-    fd.overloadMask = overMask;
-
-    // 1. Broad, Sweeping, Irregularly-Spaced Clamshell Beach Marks (~9-10 major load-pause bands)
-    // Non-linear Paris-law radial stretch (tighter near origin, wider bands as crack accelerates)
-    float s = pow(max(rCrack, 0.001), 0.72) * 8.2;
-    // Irregular multi-harmonic service-load arrest sequence (distinct alternating broad/narrow clamshell bands!)
-    float bandA = sin(s * PI);
-    float bandB = sin(s * 2.15 * PI + 0.9);
-    float bandC = cos(s * 0.52 * PI - 0.4);
-    float combinedBand = 0.52 * bandA + 0.30 * bandB + 0.18 * bandC;
-
-    // Smooth terraced elevation + crisp arrest-pause ridges (velvety, NEVER corrugated!)
-    float arrestRidge = pow(max(0.5 + 0.5 * bandA, 0.0), 4.5) * (0.65 + 0.35 * smoothstep(-0.3, 0.7, bandC))
-                      + pow(max(0.5 + 0.5 * bandB, 0.0), 6.0) * 0.45;
-    // Darkened fretting-oxide bands sitting inside quiet growth troughs & right behind arrest steps
-    float arrestDark = smoothstep(-0.15, 0.68, combinedBand) * 0.68 + arrestRidge * 0.38;
-
-    float beachH = (0.0036 * combinedBand + 0.0028 * arrestRidge) * (1.0 - overMask);
-
-    // Subtle fine cyclic micro-striations inside each broad beach band (readable in Macro C=1)
-    float microStr = sin(s * 14.5 * PI + 1.2 * fbm2(xz * 18.0));
-    float fineH = 0.00055 * microStr * (1.0 - overMask);
-    fd.striation = microStr * (1.0 - overMask);
-
-    // 2. Crisp Stepped Ratchet Marks fanning FORWARD from the keyway stress-riser corners ONLY!
-    // (Never radiating backward behind the keyway walls)
-    float forwardCone = smoothstep(-0.015, 0.045, u) * smoothstep(1.25, 0.65, abs(ang));
-    float originEnv = smoothstep(0.32, 0.03, rCrack) * smoothstep(-0.005, 0.035, rCrack) * forwardCone;
-    float rCoord = ang * 4.2 + 0.22 * sin(rCrack * 10.0) + 0.15;
-    float rFrac = fract(rCoord);
-    float ratchetTerrace = (smoothstep(0.12, 0.26, rFrac) - 0.5);
-    float ratchetCliff = exp(-30.0 * (rFrac - 0.19) * (rFrac - 0.19));
-    float ratchetH = 0.0082 * ratchetTerrace * originEnv;
-    fd.ratchetMask = clamp(ratchetCliff * originEnv * 1.45, 0.0, 1.0);
-
-    // Delicate radial river steps propagating across the velvety fatigue zone
-    float river = (fbm2(vec2(ang * 14.0, rCrack * 3.5)) - 0.5) * 0.0026 * (1.0 - overMask);
-
-    // 3. Fast-Fracture Overload Zone: Fibrous/Granular Torn Metal (NO spiky Voronoi cones!)
-    vec2 qOver = xz * 10.5 + vec2(2.3, 5.1);
-    float macroTear = (fbm2(qOver) - 0.5) * 0.034;
-    float fibrousRidge = (ridgedFbm2(qOver * 2.4 + vec2(macroTear * 14.0)) - 0.45) * 0.016;
-    float granularMicro = (fbm2(xz * 48.0 + vec2(7.1, 3.3)) - 0.5) * 0.0075;
-    // Abrupt recessed/stepped ductile tear boundary cliff at rCrit
-    float cliffStep = 0.018 * overMask;
-    float overloadH = (cliffStep + macroTear + fibrousRidge + granularMicro) * overMask;
-
-    // 4. 45-degree Slanted Ductile Shear Lip along final outer shaft rim of overload crescent
-    float rShaft = length(xz);
-    float lipMask = smoothstep(SHAFT_R - 0.064, SHAFT_R - 0.005, rShaft) * overMask;
-    float shearLipH = 0.032 * lipMask * lipMask;
-    fd.shearLip = lipMask;
-
-    // Gentle natural macro dish curvature across fracture plane
-    float macroDish = -0.014 * (rCrack - 0.34) * (rCrack - 0.34);
-
-    fd.height = macroDish + beachH + fineH + ratchetH + river + overloadH + shearLipH;
-    fd.arrestDark = clamp(arrestDark * (1.0 - overMask), 0.0, 1.0);
-    fd.arrestRidge = clamp(arrestRidge * (1.0 - overMask), 0.0, 1.0);
-    return fd;
-}
-
-float fracturePlaneY(vec2 xz) {
-    return 0.62 - 0.33 * xz.y + 0.06 * xz.x;
-}
-
+float fracturePlaneY(vec2 p){return .637-.18*p.y+.054*p.x;}
 // Material IDs: 1 = bolted mounting flange, 2 = machined shaft exterior, 3 = fatigue fracture face
 vec2 mapHeroMat(vec3 pWorld) {
     vec3 p = toLocal(pWorld);
@@ -257,8 +143,8 @@ vec2 mapHeroMat(vec3 pWorld) {
     // 1. Machined Circular Mounting Flange at Base (y = 0.0 .. FLANGE_H)
     vec3 pFlange = p - vec3(0.0, FLANGE_H * 0.5, 0.0);
     float dFlange = sdCylinder(pFlange, FLANGE_R - 0.016, FLANGE_H * 0.5 - 0.016) - 0.016;
-    vec2 qBolt = abs(p.xz);
-    vec2 boltCenter = vec2(0.410, 0.410);
+    vec2 qBolt = abs(rot2(-.25)*p.xz);
+    vec2 boltCenter = vec2(0.446, 0.446);
     float dHoleR = length(qBolt - boltCenter);
     float dBoltCyl = dHoleR - 0.058;
     float dBoltSink = (dHoleR - (0.080 - (FLANGE_H - p.y))) * 0.70710678;
@@ -268,7 +154,7 @@ vec2 mapHeroMat(vec3 pWorld) {
 
     // 2. Stepped Shaft Collar & Main Cylindrical Alloy-Steel Drive Shaft
     vec3 pCollar = p - vec3(0.0, 0.165, 0.0);
-    float dCollar = sdCylinder(pCollar, SHAFT_R + 0.052, 0.062) - 0.012;
+    float dCollar = sdCylinder(pCollar, SHAFT_R + 0.035, 0.062) - 0.012;
 
     vec3 pShaft = p - vec3(0.0, 0.54, 0.0);
     float dShaft = sdCylinder(pShaft, SHAFT_R, 0.54);
@@ -277,22 +163,24 @@ vec2 mapHeroMat(vec3 pWorld) {
     dBody = smin(dBody, dShaft, 0.024);
 
     // 3. Machined Axial Keyway Slot (bounded strictly above collar at y >= 0.25)
-    vec2 keyDir = normalize(ORIGIN_XZ);
+    vec2 keyDir = axis;
     vec2 keyPerp = vec2(-keyDir.y, keyDir.x);
     vec3 pKey = vec3(
-        dot(p.xz, keyDir) - (SHAFT_R - 0.044),
+        dot(p.xz, keyDir) - (SHAFT_R - 0.034),
         p.y - 0.62,
         dot(p.xz, keyPerp)
     );
-    float dKeyway = sdBox(pKey, vec3(0.082, 0.35, 0.062)) - 0.005;
+    // Round end milled slot, 0.009 root fillet.
+    float slot=length(vec2(min(p.y-.332,0.),pKey.z))-.058;
+    vec2 ends=vec2(abs(pKey.x)-.071,slot);
+    float dKeyway=length(max(ends,0.))+min(max(ends.x,ends.y),0.)-.009;
     dBody = smax(dBody, -dKeyway, 0.005);
 
     // 4. Angled Fatigue Fracture Surface slicing across the top of the shaft
     float baseY = fracturePlaneY(p.xz);
     float fractDisp = 0.0;
     if (abs(p.y - baseY) < 0.11 && length(p.xz) < SHAFT_R + 0.07) {
-        FractureData fd = evalFracture(p.xz);
-        fractDisp = fd.height;
+        fractDisp = relief(p.xz);
     }
     float dFract = (p.y - (baseY + fractDisp)) * 0.946;
 
@@ -355,87 +243,6 @@ float calcAO(vec3 p, vec3 n) {
 }
 
 // -----------------------------------------------------------------------------
-// Studio Environment & GGX Microfacet PBR
-// -----------------------------------------------------------------------------
-vec3 sampleStudioEnv(vec3 dir, float rough, int lightMode) {
-    vec3 d = normalize(dir);
-    float y = d.y;
-
-    vec3 botCol = vec3(0.036, 0.040, 0.046);
-    vec3 midCol = vec3(0.110, 0.120, 0.138);
-    vec3 topCol = vec3(0.25, 0.27, 0.31);
-
-    vec3 env = mix(botCol, midCol, smoothstep(-0.22, 0.16, y));
-    env = mix(env, topCol, smoothstep(0.12, 0.85, y));
-
-    float sharp = mix(48.0, 3.2, rough);
-    float phase = getPhase();
-    float lSweep = sin(TAU * phase) * 0.24;
-
-    vec3 s1 = normalize(vec3(-0.46 + lSweep, 0.72, 0.52));
-    vec3 s2 = normalize(vec3( 0.80, 0.42, 0.42 - lSweep * 0.5));
-    vec3 s3 = normalize(vec3(-0.14, 0.56, -0.82));
-
-    float b1 = pow(max(dot(d, s1), 0.0), sharp);
-    float b2 = pow(max(dot(d, s2), 0.0), sharp * 0.72);
-    float b3 = pow(max(dot(d, s3), 0.0), sharp * 0.85);
-
-    if (lightMode == 2) {
-        vec3 sg = normalize(vec3(0.92, 0.22, 0.32));
-        env += vec3(2.45, 2.26, 2.02) * pow(max(dot(d, sg), 0.0), sharp * 0.9);
-        env += vec3(0.45, 0.52, 0.62) * b1 * 0.45;
-    } else if (lightMode == 3) {
-        env += vec3(2.85, 2.95, 3.10) * b3;
-        env += vec3(0.55, 0.58, 0.64) * b2 * 0.5;
-    } else {
-        env += vec3(2.12, 2.02, 1.92) * b1;
-        env += vec3(0.84, 0.94, 1.10) * b2;
-        env += vec3(1.16, 1.20, 1.30) * b3;
-    }
-
-    if (lightMode == 1) {
-        env = vec3(dot(env, vec3(0.2126, 0.7152, 0.0722)));
-    }
-    return env;
-}
-
-float D_GGX(float NdotH, float alpha) {
-    float a2 = alpha * alpha;
-    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * d * d, 1e-5);
-}
-
-float G_SmithGGX(float NdotV, float NdotL, float roughness) {
-    float r = roughness + 1.0;
-    float k = (r * r) * 0.125;
-    float gv = NdotV / max(NdotV * (1.0 - k) + k, 1e-5);
-    float gl = NdotL / max(NdotL * (1.0 - k) + k, 1e-5);
-    return gv * gl;
-}
-
-vec3 F_Schlick(float cosTheta, vec3 F0) {
-    float f = pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-    return F0 + (1.0 - F0) * f;
-}
-
-vec3 evalDirectLight(vec3 N, vec3 V, vec3 L, vec3 lightCol, vec3 diffCol, vec3 F0, float roughness, float metallic) {
-    float NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) return vec3(0.0);
-    float NdotV = max(dot(N, V), 0.001);
-    vec3 H = normalize(V + L);
-    float NdotH = max(dot(N, H), 0.0);
-    float HdotV = max(dot(H, V), 0.0);
-
-    float alpha = max(roughness * roughness, 0.012);
-    float D = D_GGX(NdotH, alpha);
-    float G = G_SmithGGX(NdotV, NdotL, roughness);
-    vec3 F = F_Schlick(HdotV, F0);
-
-    vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
-    vec3 kD = (1.0 - F) * (1.0 - metallic);
-    return (kD * diffCol * INV_PI + spec) * lightCol * NdotL;
-}
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -446,25 +253,42 @@ vec3 acesToneMap(vec3 x) {
 }
 
 // -----------------------------------------------------------------------------
-// Main Render
-// -----------------------------------------------------------------------------
+
+float oxide;
+float skin(vec2 p){
+    vec4 a=front(p);
+    float r=a.x+.0018*(noise2(p*99.)-.5);
+    float w=34.*pow(max(.0001,r),.79);
+    float age=noise2(vec2(w,3.95+.38*fbm2(p*8.)));
+    float arrest=noise2(vec2(3.3*w,2.6+p.x*1.4));
+    float lines=noise2(vec2(12.*w,p.y*8.));
+    float ledge=smoothstep(.24,.83,age+.31*(arrest-.5));
+    float fan=smoothstep(.025,.08,r)*(1.-smoothstep(.15,.41,r))*(1.-smoothstep(.8,1.55,abs(a.w)));
+    float ratchet=noise2(vec2(a.w*3.9+.68*fbm2(p*21.),6.*r));
+    oxide=clamp(.49*ledge+.41*arrest+.21*lines+.35*(fbm2(p*14.)-.5)+.33*(1.-smoothstep(.0,.22,r))-.13,.0,1.);
+    return .0031*ledge+.0012*arrest+.00026*lines+.004*fan*ratchet+.00165*fbm2(p*42.)+.00078*fbm2(p*112.);
+}
+vec3 strip(vec3 R,float az,float width,float h,vec3 tint){
+    vec3 d=vec3(sin(az),0.,cos(az));
+    return tint*smoothstep(.0,.5,dot(d,R))*exp(-sq(dot(R.xz,vec2(d.z,-d.x))/width)-sq((R.y-h)/.58));
+}
 void main() {
     vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
     float phase = getPhase();
-    float drift = sin(TAU * phase) * 0.065;
+
 
     vec3 ro, ta;
     float fov;
     if (uCamMode == 1) {
-        // ~2.5x macro close-up spanning sweeping velvety beach marks & abrupt granular overload zone
-        ro = vec3(0.20 + drift * 0.45, 1.24, 0.90 - drift * 0.25);
-        ta = vec3(0.04, 0.59, -0.02);
-        fov = 2.65;
+        // macro close-up spanning sweeping velvety beach marks & abrupt granular overload zone
+        ro = vec3(0.08, 1.58, .69);
+        ta = vec3(-.002, .63, .027);
+        fov = 2.04;
     } else {
         // Clean 3/4 establishing view framing the entire bolted flange, keyway notch & fracture face
-        ro = vec3(0.88 + drift, 1.76, 2.34 - drift * 0.35);
-        ta = vec3(0.0, 0.36, 0.02);
-        fov = 1.94;
+        ro = vec3(.34, 2.24, 2.12);
+        ta = vec3(0.0, .212, .0);
+        fov = 1.72;
     }
 
     vec3 ww = normalize(ta - ro);
@@ -475,7 +299,7 @@ void main() {
     float t = 0.0;
     float tPrev = 0.0;
     bool hit = false;
-    const float hitEps = 0.00045;
+    const float hitEps = 0.00021;
     for (int i = 0; i < 160; i++) {
         vec3 p = ro + rd * t;
         float d = mapScene(p);
@@ -495,11 +319,11 @@ void main() {
             break;
         }
         tPrev = t;
-        t += clamp(d * 0.58, 0.0002, 0.22);
+        t += clamp(d * 0.5, 0.00009, 0.22);
         if (t > 18.0) break;
     }
 
-    vec3 bgCol = sampleStudioEnv(rd, 0.76, uLightMode) * 0.48;
+    vec3 bgCol = vec3(.025);
     float vig = 1.0 - 0.24 * dot(uv, uv);
     vec3 col = bgCol * clamp(vig, 0.58, 1.0);
 
@@ -513,171 +337,58 @@ void main() {
         vec3 N = isBench ? vec3(0.0, 1.0, 0.0) : calcNormalHero(p);
         vec3 V = -rd;
 
-        float lSweep = sin(TAU * phase) * 0.24;
-        vec3 keyDir, fillDir, rimDir;
-        vec3 keyCol, fillCol, rimCol;
-        if (uLightMode == 1) {
-            keyDir  = normalize(vec3(-0.62 + lSweep, 0.52, 0.58));
-            fillDir = normalize(vec3( 0.78, 0.46, 0.42));
-            rimDir  = normalize(vec3(-0.16, 0.56, -0.81));
-            keyCol  = vec3(2.55);
-            fillCol = vec3(1.05);
-            rimCol  = vec3(1.15);
-        } else if (uLightMode == 2) {
-            keyDir  = normalize(vec3( 0.90, 0.22, 0.36));
-            fillDir = normalize(vec3(-0.55, 0.72, 0.42));
-            rimDir  = normalize(vec3(-0.18, 0.48, -0.85));
-            keyCol  = vec3(3.15, 2.94, 2.66);
-            fillCol = vec3(0.68, 0.76, 0.86);
-            rimCol  = vec3(1.12, 1.16, 1.24);
-        } else if (uLightMode == 3) {
-            keyDir  = normalize(vec3(-0.16, 0.48, -0.86));
-            fillDir = normalize(vec3( 0.74, 0.54, 0.40));
-            rimDir  = normalize(vec3(-0.78, 0.42, 0.46));
-            keyCol  = vec3(3.18, 3.24, 3.36);
-            fillCol = vec3(0.84, 0.82, 0.80);
-            rimCol  = vec3(0.96, 1.02, 1.12);
-        } else {
-            keyDir  = normalize(vec3(-0.62 + lSweep, 0.50, 0.58));
-            fillDir = normalize(vec3( 0.78, 0.46, 0.42));
-            rimDir  = normalize(vec3(-0.16, 0.56, -0.81));
-            keyCol  = vec3(2.60, 2.50, 2.38);
-            fillCol = vec3(0.92, 1.00, 1.14);
-            rimCol  = vec3(1.22, 1.28, 1.38);
-        }
 
-        vec3 shOrig = p + N * 0.014;
-        float shKey = softShadowHero(shOrig, keyDir, 5.0, 9.0);
-        float shFill = softShadowHero(shOrig, fillDir, 5.0, 6.5);
-        float ao = calcAO(p, N);
-
-        if (isBench) {
-            float g1 = fbm2(p.xz * 4.0 + vec2(1.9, 4.7));
-            float g2 = noise2(p.xz * 36.0);
-            vec3 benchCol = vec3(0.052, 0.055, 0.061) * mix(0.82, 1.18, g1) * mix(0.92, 1.08, g2);
-            float rough = clamp(0.43 + (g1 - 0.5) * 0.12, 0.30, 0.56);
-            vec3 F0 = vec3(0.04);
-
-            vec3 lit = evalDirectLight(N, V, keyDir, keyCol * shKey, benchCol, F0, rough, 0.0)
-                     + evalDirectLight(N, V, fillDir, fillCol * shFill, benchCol, F0, rough, 0.0)
-                     + evalDirectLight(N, V, rimDir, rimCol * (0.35 + 0.65 * shKey), benchCol, F0, rough, 0.0);
-
-            vec3 R = reflect(-V, N);
-            vec3 envSpec = sampleStudioEnv(R, rough, uLightMode);
-            vec3 envDiff = sampleStudioEnv(N, 0.92, uLightMode);
-            vec3 F = F_Schlick(max(dot(N, V), 0.0), F0);
-            float prox = smoothstep(0.0, 0.55, dHero);
-            lit += benchCol * envDiff * ao * 0.70 + envSpec * F * ao * mix(0.20, 0.54, prox);
-
-            float fog = 1.0 - exp(-0.020 * t * t);
-            col = mix(lit, bgCol, clamp(fog, 0.0, 1.0));
-        } else {
-            vec3 pLoc = toLocal(p);
-            vec3 F0 = vec3(0.68, 0.70, 0.74);
-            vec3 diffCol = vec3(0.09, 0.095, 0.105);
-            float rough = 0.32;
-            float metallic = 0.94;
-            vec3 mN = N;
-
-            if (matId < 2.5) {
-                // 1 & 2: Oil-darkened / fine-turned 4340 alloy-steel drive shaft & mounting flange
-                float rXZ = length(pLoc.xz);
-                float turnCoord = (matId < 1.5) ? rXZ : pLoc.y;
-                // Multi-frequency fine lathe micro-grain (eliminates coarse horizontal moire rings)
-                float latheFine = (noise2(vec2(turnCoord * 165.0, atan(pLoc.z, pLoc.x) * 3.5)) - 0.5);
-                float oilPatina = fbm2(vec2(atan(pLoc.z, pLoc.x) * 3.0, pLoc.y * 5.0));
-
-                vec3 darkSteel = mix(vec3(0.28, 0.30, 0.34), vec3(0.42, 0.44, 0.48), smoothstep(0.32, 0.80, oilPatina));
-                if (matId < 1.5) {
-                    darkSteel = mix(darkSteel, vec3(0.54, 0.56, 0.60), 0.45);
-                }
-                F0 = darkSteel * (1.0 + 0.07 * latheFine);
-                diffCol = vec3(0.060, 0.064, 0.070);
-                rough = clamp(0.34 + 0.14 * oilPatina + 0.04 * latheFine, 0.22, 0.56);
-                metallic = 0.91;
-
-                vec3 turnAxis = (matId < 1.5) ? normalize(vec3(pLoc.x, 0.0, pLoc.z) + vec3(1e-5)) : vec3(0.0, 1.0, 0.0);
-                mN = normalize(N + dirFromLocal(turnAxis) * latheFine * 0.038);
-            } else {
-                // 3: Exposed Fatigue Fracture Face
-                FractureData fd = evalFracture(pLoc.xz);
-
-                const float eps = 0.0012;
-                float hC = fd.height;
-                float hX = evalFracture(pLoc.xz + vec2(eps, 0.0)).height;
-                float hZ = evalFracture(pLoc.xz + vec2(0.0, eps)).height;
-                vec2 grad = vec2(hX - hC, hZ - hC) / eps;
-
-                // Micro-crystalline flat cleavage facets inside overload zone (sparkling steel grain!)
-                vec3 crys = crystalCell(pLoc.xz * 72.0);
-                vec3 microVelvet = vec3(
-                    noise2(pLoc.xz * 220.0 + vec2(1.3, 4.7)) - 0.5,
-                    0.0,
-                    noise2(pLoc.xz * 220.0 + vec2(9.1, 2.8)) - 0.5
-                );
-                vec3 crystalFacetTilt = vec3(crys.x, 0.0, crys.y) * 0.54 * fd.overloadMask * (1.0 - fd.shearLip * 0.7);
-                vec3 locPerturb = vec3(-grad.x * 0.28, 0.0, -grad.y * 0.28)
-                                + microVelvet * mix(0.055, 0.28, fd.overloadMask)
-                                + crystalFacetTilt;
-                mN = normalize(N + dirFromLocal(locPerturb));
-
-                // Velvety burnished silver-steel propagation zone with distinct warm-bronze/slate fretting arrest bands
-                vec3 burnishedSilver = vec3(0.80, 0.82, 0.85);
-                vec3 frettingOxide   = vec3(0.38, 0.31, 0.25);
-                vec3 beachF0 = mix(burnishedSilver, frettingOxide, fd.arrestDark * 0.78);
-                // Crisp specular edge highlight right along major beach-mark arrest ridges & ratchet ledges
-                beachF0 = mix(beachF0, vec3(0.90, 0.91, 0.94), clamp(fd.arrestRidge * 0.34 + fd.ratchetMask * 0.36, 0.0, 0.55));
-                beachF0 *= (1.0 + 0.055 * fd.striation);
-
-                // Matte granular crystalline fast-fracture overload zone (darker matte silver-gray + micro-sparkle)
-                float facetGlint = mix(0.74, 1.26, pow(crys.z, 2.2));
-                vec3 overloadF0 = vec3(0.54, 0.56, 0.59) * facetGlint;
-                overloadF0 = mix(overloadF0, vec3(0.78, 0.80, 0.83), fd.shearLip * 0.65);
-
-                F0 = mix(beachF0, overloadF0, fd.overloadMask);
-
-                // Signature roughness contrast: silky velvety beach zone (0.25..0.44) vs matte granular tear (0.56..0.72)
-                float beachRough = mix(0.25, 0.44, fd.arrestDark);
-                float overRough  = mix(0.56, 0.72, 1.0 - crys.z * 0.6) * mix(1.0, 0.64, fd.shearLip);
-                rough = mix(beachRough, overRough, fd.overloadMask);
-
-                diffCol = mix(vec3(0.095, 0.088, 0.082), vec3(0.145, 0.150, 0.160), fd.overloadMask);
-                metallic = mix(0.94, 0.82, fd.overloadMask);
-            }
-
-            vec3 lit = evalDirectLight(mN, V, keyDir, keyCol * shKey, diffCol, F0, rough, metallic)
-                     + evalDirectLight(mN, V, fillDir, fillCol * shFill, diffCol, F0, rough, metallic)
-                     + evalDirectLight(mN, V, rimDir, rimCol, diffCol, F0, rough, metallic);
-
-            vec3 R = reflect(-V, mN);
-            float NdotV = max(dot(mN, V), 0.0);
-            vec3 F_env = F_Schlick(NdotV, F0);
-
-            vec3 envSharp = sampleStudioEnv(R, rough, uLightMode);
-            vec3 envBroad = sampleStudioEnv(R, min(0.88, rough * 1.95 + 0.14), uLightMode);
-            vec3 envSpec = mix(envSharp, envBroad, 0.30);
-
-            float bBounce = smoothstep(0.15, -0.45, R.y);
-            vec3 benchRef = vec3(0.046, 0.048, 0.054);
-            if (uLightMode == 1) benchRef = vec3(0.048);
-            envSpec = mix(envSpec, benchRef, bBounce * 0.50);
-
-            float specAO = clamp(pow(ao, 0.84), 0.14, 1.0);
-            lit += envSpec * F_env * specAO * 1.15;
-
-            vec3 envDiff = sampleStudioEnv(mN, 0.94, uLightMode);
-            lit += diffCol * envDiff * ao * 0.54;
-            col = lit;
+        float phi=TAU*phase;
+        float swing=.86*sin(phi+.44);
+        vec3 lamp=vec3(swing-.4,1.15,-.28+.45*cos(phi+.44));
+        if(uLightMode==2)lamp=vec3(1.4,.22,swing);
+        if(uLightMode==3)lamp=vec3(swing,.48,-1.4);
+        vec3 L=normalize(lamp);
+        float sh=softShadowHero(p+.014*N,L,2.,4.);
+        float ao=calcAO(p,N);
+        vec2 q=p.xz;
+        float rad=length(q);
+        float grain=noise2(q*660.);
+        if(isBench){
+            float g=fbm2(q*9.)+.24*grain;
+            col=vec3(.043,.055,.066)*(.6+.65*g)*(.34+.66*sh)*smoothstep(.55,.92,rad);
+            col+=.003;
+        }else if(matId>2.5){
+            vec4 a=front(q);
+            float e=.00086;
+            vec2 grad=vec2(skin(q+vec2(e,0)),skin(q+vec2(0,e)));
+            float h=skin(q);
+            grad=(grad-h)/e;
+            vec3 facets=crystalCell(q*171.);
+            vec2 grit=vec2(grain,noise2(q*621.+54.))-.5;
+            vec2 tilt=mix(-grad+.115*grit,.72*facets.xy+.62*grit,a.y);
+            vec3 m=normalize(N+vec3(tilt.x,0.,tilt.y));
+            vec3 R=reflect(rd,m);
+            vec3 steel=mix(vec3(.52,.57,.61),vec3(.131,.119,.106),oxide);
+            steel=mix(steel,vec3(.49,.52,.54)*(.67+.63*facets.z),a.y);
+            float key=exp((dot(R,L)-1.)*mix(16.,6.,a.y));
+            float sky=exp((dot(R,normalize(vec3(.8,.6,-.6)))-1.)*8.);
+            col=steel*(.091+.165*max(0.,dot(m,L))*(.5+.5*sh)+vec3(1.,.89,.74)*key*.69*sh+vec3(.48,.57,.66)*sky);
+            col*=ao*(.82+.36*grain);
+        }else{
+            float coord=mix(p.y,rad,smoothstep(.6,.96,N.y));
+            float cut=noise2(vec2(coord*440.,q.x*5.+q.y*3.));
+            float stain=fbm2(vec2(q.x+q.y,p.y)*14.);
+            vec3 R=reflect(rd,normalize(N+vec3(.009*grain,.085*(cut-.5),0.)));
+            float b=.105+.096*stain;
+            vec3 env=vec3(.036,.045,.056)+.063*max(R.y,0.);
+            env+=strip(R,-1.14+swing*.69,b*1.8,.23,vec3(1.4,1.29,1.11));
+            env+=strip(R,1.69,b,.06,vec3(.73,.87,1.1));
+            env+=strip(R,2.91,b*2.,.49,vec3(.34,.39,.44));
+            env+=strip(R,-2.28,b*.56,.05,vec3(.48,.54,.58));
+            env+=.16*exp(15.*(dot(R,L)-1.))*sh;
+            env+=strip(R,.37,.21,.23,vec3(.086,.093,.1));
+            env*=.56+.44*sh;
+            col=env*(.39+.42*stain)*(.76+.42*cut)*ao*ao;
+            col*=.42+.58*smoothstep(.0,.13,p.y);
+            col+=.003;
         }
     }
-
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
-    }
-
-    col *= 0.94;
-    col = acesToneMap(col) * 0.89;
-    col = pow(max(col, 0.0), vec3(1.0 / 2.2));
-
-    fragColor = vec4(col, 1.0);
+    if(uLightMode==1) col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(.94*acesToneMap(max(col,.002)),vec3(1./2.2)),1.);
 }

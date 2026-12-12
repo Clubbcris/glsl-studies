@@ -1,4 +1,6 @@
 #version 300 es
+// SDF primitives and tetrahedral gradient after Inigo Quilez. ACES fit by Krzysztof Narkowicz.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-optics-lib-15-quadrant-split-image-focusing-screen
 // Quadrant split-image focusing screen: precision SLR ground-glass & Fresnel
 // field screen with a central 4-quadrant opposing split-image rangefinder prism
 // and microprism collar, shearing a backlit test chart dynamically with focus.
@@ -18,7 +20,7 @@ const float TAU = 6.28318530718;
 const float FAR = 18.0;
 
 // Focusing screen carriage & optical zone radii
-const float SCREEN_Y = 0.34;
+float SCREEN_Y, focus;
 const float SCREEN_HALF_T = 0.024;
 const vec2 APERTURE_HALF = vec2(0.88, 0.60);
 const float R_SPLIT = 0.275;       // Central 4-quadrant split-image wedge circle
@@ -70,44 +72,25 @@ float sdCylinderX(vec3 p, float r, float halfLen, float bev) {
 
 vec2 opU(vec2 a, vec2 b) { return (a.x < b.x) ? a : b; }
 
-// Seamless 3.0s focus sweep:
-// At t=1.2 (phase=0.4): defocus ~ +0.82 -> dramatic unmistakable 4-quadrant split shear & microprism sparkle!
-// At t=2.2 (phase=0.733): defocus ~ -0.08 -> snaps nearly into razor-sharp focus alignment!
-float getDefocus() {
-    float phase = fract(uTime / 3.0);
-    return sin(TAU * (phase - 0.24));
-}
+// The rack travel, prism disparities and field blur share one focus coordinate.
+float getDefocus(){return focus;}
 
-// -----------------------------------------------------------------------------
 // 3D Focusing Screen & Viewfinder Carriage Geometry
 // -----------------------------------------------------------------------------
 // Physical 3D micro-relief on top surface of focusing screen:
-//   - Inside R_SPLIT: 4 opposing tilted rangefinder wedges creating real stepped quadrant seams!
+//   - Inside R_SPLIT: four internal wedge normals behind a flat protective face
 //   - R_SPLIT..R_MICRO: microprism collar ring of tiny 4-sided pyramids
 //   - Outer field: concentric Fresnel field-lens step grooves
 float screenSurfaceHeight(vec2 xz) {
     float r = length(xz);
     float h = 0.0;
-    if (r < R_SPLIT) {
-        // 4-quadrant opposing split wedges:
-        // Q(+x,+z) slopes (+x, -z), Q(-x,+z) slopes (+x, +z), Q(-x,-z) slopes (-x, +z), Q(+x,-z) slopes (-x, -z)
-        float sx = (xz.x >= 0.0) ? 1.0 : -1.0;
-        float sz = (xz.y >= 0.0) ? 1.0 : -1.0;
-        // Wedge height profile bounded cleanly within [-0.014, +0.014]
-        float w = (sz * xz.x - sx * xz.y) * 0.14;
-        float rimFade = smoothstep(R_SPLIT, R_SPLIT - 0.012, r);
-        h = clamp(w, -0.015, 0.015) * rimFade;
-    } else if (r < R_MICRO) {
-        // Microprism collar: grid of 4-sided pyramid facets (pitch = 0.030)
-        vec2 cell = abs(fract(xz / 0.030) - 0.5) * 2.0;
-        float pyr = (1.0 - max(cell.x, cell.y)) * 0.0085;
-        float band = smoothstep(R_SPLIT, R_SPLIT + 0.008, r) * smoothstep(R_MICRO, R_MICRO - 0.008, r);
-        h = pyr * band;
-    } else {
-        // Concentric Fresnel condenser grooves (pitch = 0.024)
-        float groove = fract((r - R_MICRO) / 0.024);
-        h = (groove - 0.5) * 0.0022 * smoothstep(R_MICRO, R_MICRO + 0.015, r);
+    // Split wedges are bonded below a flat cover so step walls cannot
+    // occlude the target. Feather the exposed pyramids into both lands.
+    if(r>R_SPLIT && r<R_MICRO){
+        vec2 tile=abs(fract(xz/.024)-.5);
+        h=.024*.28*(.5-max(tile.x,tile.y))*smoothstep(0.,.008,min(r-R_SPLIT,R_MICRO-r));
     }
+    // Subpixel condenser relief is filtered in the optical shading pass.
     return h;
 }
 
@@ -137,9 +120,11 @@ vec2 mapHero(vec3 p) {
         vec3 fp = p - vec3(0.0, SCREEN_Y + 0.006, 0.0);
         float dOuter = sdBox(fp, vec3(1.08, 0.044, 0.78), 0.014);
         // Inner viewing window aperture (chamfered bezel)
-        float dWin = sdBox(fp - vec3(0.0, 0.008, 0.0), vec3(APERTURE_HALF.x, 0.058, APERTURE_HALF.y), 0.006);
-        float dChamf = sdBox(fp - vec3(0.0, 0.040, 0.0), vec3(APERTURE_HALF.x + 0.026, 0.016, APERTURE_HALF.y + 0.026), 0.004);
-        dOuter = max(dOuter, -min(dWin, dChamf));
+        float dWin=sdBox(fp,vec3(.866,.08,.586),.024);
+        float pocket=sdBox(fp-vec3(0,.027,0),vec3(.915,.057,.635),.003);
+        dOuter=max(dOuter,-min(pocket,dWin));
+        float lip=sdBox(fp-vec3(0,.044,0),vec3(.924,.006,.644),.005);
+        dOuter=max(dOuter,-lip);
 
         // Lifting handle tab on rear-left bezel (classic Olympus/Nikon focusing screen tab)
         float dTab = sdBox(p - vec3(-0.78, SCREEN_Y + 0.022, -0.84), vec3(0.11, 0.018, 0.09), 0.007);
@@ -147,40 +132,36 @@ vec2 mapHero(vec3 p) {
 
         // uOpen opens a front-right bezel inspection cutaway showing the side thickness of the glass screen
         if (uOpen > 0.01) {
-            float cutX = mix(1.30, 0.35, clamp(uOpen, 0.0, 1.0));
-            float dCut = sdBox(p - vec3(cutX + 0.45, SCREEN_Y + 0.02, 0.65), vec3(0.55, 0.08, 0.25), 0.005);
+            float cutX = mix(1.0, 0.71, clamp(uOpen, 0.0, 1.0));
+            float dCut = sdBox(p - vec3(0.595, SCREEN_Y + 0.02, cutX), vec3(0.325, 0.08, 0.153), 0.005);
             dOuter = max(dOuter, -dCut);
         }
         res = opU(res, vec2(dOuter, 2.0));
 
         // Four corner stainless support pillars holding carriage above backlit target card
-        vec3 pp = vec3(abs(p.x) - 0.99, p.y - 0.165, abs(p.z) - 0.69);
-        float dPillar = sdCylinderY(pp, 0.036, 0.165, 0.005);
-        res = opU(res, vec2(dPillar, 4.0));
-
-        // Anodized collar feet at base of pillars
-        vec3 pf = vec3(abs(p.x) - 0.99, p.y - 0.022, abs(p.z) - 0.69);
-        float dFoot = sdCylinderY(pf, 0.056, 0.022, 0.006);
-        res = opU(res, vec2(dFoot, 2.0));
+        vec3 post=vec3(abs(p.x)-.997,p.y,abs(p.z)-.699);
+        float stem=sdCylinderY(post-vec3(0,.148,0),.038,.086,.003);
+        float sleeve=sdCylinderY(post-vec3(0,SCREEN_Y-.104,0),.055,.066,.005);
+        float foot=sdCylinderY(post-vec3(0,.045,0),.073,.017,.004);
+        res=opU(res,vec2(stem,4.));
+        res=opU(res,vec2(min(foot,sleeve),2.));
+        vec3 head=post-vec3(0,SCREEN_Y+.056,0);
+        float cap=sdCylinderY(head,.036,.006,.003);
+        head.xz=rot2(.8*p.x+p.z)*head.xz;
+        cap=max(cap,-sdBox(head-vec3(0,.005,0),vec3(.005,.004,.042),.001));
+        res=opU(res,vec2(cap,4.));
     }
 
-    // 3. Brushed brass spring-steel retaining clips with beveled leaf spring tabs & slotted screw heads
-    {
-        for (int i = -1; i <= 1; i += 2) {
-            float fi = float(i);
-            vec3 cp = p - vec3(fi * 0.94, SCREEN_Y + 0.052, 0.0);
-            float dClip = sdBox(cp, vec3(0.068, 0.007, 0.135), 0.003);
-            // Raised inward tension tongue pressing gently onto glass bezel edge
-            float dTongue = sdBox(p - vec3(fi * 0.895, SCREEN_Y + 0.048, 0.0), vec3(0.028, 0.005, 0.058), 0.002);
-            dClip = min(dClip, dTongue);
-            // Slotted brass retaining screw on clip
-            vec3 scp = p - vec3(fi * 0.985, SCREEN_Y + 0.060, 0.0);
-            float dScr = sdCylinderY(scp, 0.022, 0.008, 0.003);
-            float dSlot = sdBox(scp - vec3(0.0, 0.006, 0.0), vec3(0.0035, 0.005, 0.024), 0.001);
-            dScr = max(dScr, -dSlot);
-            res = opU(res, vec2(min(dClip, dScr), 3.0));
-        }
-    }
+    // Formed leaf: flat screwed end, offset bend, and narrow glass contact.
+    vec3 cp=vec3(abs(p.x),p.y-SCREEN_Y,p.z);
+    float bend=smoothstep(.872,.915,cp.x);
+    float leaf=sdBox(vec3(cp.x-.939,cp.y-.030-.026*bend,cp.z),
+                     vec3(.096,.006,.065+.032*bend),.005)*.58;
+    vec3 screw=cp-vec3(.982,.072,0.);
+    float screwD=sdCylinderY(screw,.032,.010,.004);
+    screw.xz=rot2(.52*p.x)*screw.xz;
+    screwD=max(screwD,-sdBox(screw-vec3(0,.008,0),vec3(.005,.005,.038),.001));
+    res=opU(res,vec2(min(leaf,screwD),3.));
 
     // 4. Precision Knurled Brass Focus Micrometer Drum on Right Side (rotates with focus sweep!)
     {
@@ -190,10 +171,12 @@ vec2 mapHero(vec3 p) {
         res = opU(res, vec2(dShaft, 4.0));
 
         // Knurled brass focus wheel rotating in sync with defocus
-        float kAng = atan(mp.z, mp.y) + defocus * 1.45;
-        float knurl = 0.0045 * sin(kAng * 36.0) * smoothstep(0.095, 0.075, abs(mp.x));
+        float kAng = atan(mp.z, mp.y+1.e-8) + defocus * 1.45;
+        float knurl = 0.0035 * sin(kAng * 36.0) * (1.-smoothstep(.066,.079,abs(mp.x)));
         float dDrum = sdCylinderX(mp, 0.115 + knurl, 0.092, 0.010);
-        res = opU(res, vec2(dDrum, 3.0));
+        res = opU(res, vec2(.75*dDrum, 3.0));
+        float bearing=sdCylinderX(p-vec3(1.103,SCREEN_Y+.006,0),.063,.023,.005);
+        res=opU(res,vec2(bearing,2.));
 
         // Anodized end-cap index ring on micrometer drum
         float dCap = sdCylinderX(mp - vec3(0.092, 0.0, 0.0), 0.088, 0.014, 0.004);
@@ -202,7 +185,7 @@ vec2 mapHero(vec3 p) {
 
     // 5. Backlit Optical Calibration Target Card on Bench (extends wider than frame so reference lines show!)
     {
-        float dCard = sdBox(p - vec3(0.0, TARGET_Y * 0.5, 0.0), vec3(1.24, TARGET_Y * 0.5, 0.92), 0.006);
+        float dCard = sdBox(p - vec3(0.0, TARGET_Y * 0.5, 0.0), vec3(1.145, TARGET_Y * 0.5, 0.847), 0.006);
         res = opU(res, vec2(dCard, 5.0));
     }
 
@@ -230,61 +213,34 @@ vec3 calcNormal(vec3 p) {
 // High-Contrast Backlit Optical Calibration Chart (with Analytic Blur Support)
 // -----------------------------------------------------------------------------
 // blurAmt in [0.002, 0.045] models real ground-glass optical defocus circle of confusion!
-vec3 evalCalibrationChart(vec2 xz, float blurAmt, int mode) {
-    float b = max(blurAmt, 0.0022);
-
-    // Warm ivory-white backlit opal diffuser panel
-    vec3 col = vec3(0.92, 0.89, 0.82);
-
-    // Fine architectural millimeter calibration grid
-    vec2 gCell = abs(fract(xz / 0.16 + 0.5) - 0.5) * 0.16;
-    float grid = 1.0 - smoothstep(0.0025, 0.0025 + b * 0.8, min(gCell.x, gCell.y));
-    col = mix(col, vec3(0.72, 0.70, 0.66), grid * 0.60);
-
-    // BOLD CENTRAL VERTICAL TARGET BAR (x = 0) + flanking twin precision Vernier stripes!
-    // Designed specifically to make horizontal split-image shear across the Z=0 seam UNMISTAKABLE!
-    float vCore = 1.0 - smoothstep(0.024, 0.024 + b, abs(xz.x));
-    float vFlank = 1.0 - smoothstep(0.009, 0.009 + b, abs(abs(xz.x) - 0.072));
-    col = mix(col, vec3(0.05, 0.07, 0.10), vCore);
-    col = mix(col, vec3(0.82, 0.19, 0.08), vFlank); // crisp vermilion twin vertical bars
-
-    // BOLD CENTRAL HORIZONTAL TARGET BAR (z = 0) + flanking twin cobalt-teal stripes!
-    // Designed specifically to make vertical split-image shear across the X=0 seam UNMISTAKABLE!
-    float hCore = 1.0 - smoothstep(0.024, 0.024 + b, abs(xz.y));
-    float hFlank = 1.0 - smoothstep(0.009, 0.009 + b, abs(abs(xz.y) - 0.072));
-    col = mix(col, vec3(0.05, 0.07, 0.10), hCore);
-    col = mix(col, vec3(0.06, 0.44, 0.68), hFlank); // crisp cobalt-teal twin horizontal bars
-
-    // Crisp concentric calibration ring passing right through the 4-quadrant split boundary (r = 0.165)
-    // and another passing through the microprism collar (r = 0.345)!
-    float r = length(xz);
-    float ringSplit = 1.0 - smoothstep(0.011, 0.011 + b, abs(r - 0.165));
-    float ringMicro = 1.0 - smoothstep(0.014, 0.014 + b, abs(r - 0.345));
-    float ringOuter = 1.0 - smoothstep(0.010, 0.010 + b, abs(r - 0.52));
-    col = mix(col, vec3(0.10, 0.12, 0.15), ringSplit * 0.92);
-    col = mix(col, vec3(0.12, 0.14, 0.18), max(ringMicro * 0.85, ringOuter * 0.65));
-
-    // Outer resolution test bar clusters in the 4 outer corners (showing ground-glass defocus softness)
-    vec2 qAbs = abs(xz);
-    float inBarZone = step(0.46, qAbs.x) * step(qAbs.x, 0.78) * step(0.22, qAbs.y) * step(qAbs.y, 0.48);
-    if (inBarZone > 0.5) {
-        float freq = 58.0;
-        float barWave = sin(qAbs.x * freq);
-        // Analytic attenuation of high-frequency bars under optical defocus!
-        float mtf = exp(-sq(b * freq * 0.38));
-        float barMask = smoothstep(-0.15, 0.15, barWave) * mtf + 0.5 * (1.0 - mtf);
-        col = mix(col, vec3(0.12, 0.14, 0.18), barMask * 0.78);
+float stroke(float x,float width,float blur){
+    return smoothstep(-blur,blur,x+width)-smoothstep(-blur,blur,x-width);
+}
+vec3 evalCalibrationChart(vec2 p,float b,int mode){
+    vec2 a=abs(p);
+    float r=length(p);
+    vec3 ink=vec3(.008,.013,.022);
+    vec3 paper=vec3(.93,.888,.744);
+    vec2 grid=abs(fract(p/.08+.5)-.5)*.08;
+    vec3 c=paper*(1.-.19*stroke(min(grid.x,grid.y),.001,b));
+    c=mix(c,ink,stroke(min(a.x,a.y),.020,b));
+    c=mix(c,vec3(.75,.045,.009),stroke(a.x-.066,.009,b));
+    c=mix(c,vec3(.009,.223,.48),stroke(a.y-.066,.009,b));
+    c=mix(c,ink,max(stroke(r-.168,.012,b),stroke(r-.347,.010,b)));
+    c=mix(c,ink,.92*max(stroke(r-.205,.003,b),stroke(r-.512,.005,b)));
+    if(a.x>.41&&a.y>.12){
+        // Graduated horizontal and vertical line pairs, with a finite blur footprint.
+        for(int j=0;j<3;j++){
+            float pitch=.054-float(j)*.014;
+            vec2 g=a-vec2(.631,.21+.092*float(j));
+            float mask=stroke(g.x,.124,b)*stroke(g.y,.032,b);
+            float axis=p.x*p.y>0.?g.x:g.y;
+            float contrast=exp(-sq(1.45*b/pitch));
+            float lines=.5+.5*contrast*clamp(cos(TAU*axis/pitch)*pitch/max(.006,3.*b),-1.,1.);
+            c=mix(c,ink,mask*lines);
+        }
     }
-
-    // Crisp dark chart border frame on the card perimeter
-    vec2 edge = abs(xz) - vec2(1.16, 0.84);
-    float border = smoothstep(-0.008, 0.004, max(edge.x, edge.y));
-    col = mix(col, vec3(0.09, 0.10, 0.12), border);
-
-    if (mode == 1) {
-        col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
-    }
-    return col;
+    return mix(c,vec3(.023,.029,.034),smoothstep(-.003,.003,max(a.x-1.101,a.y-.792)));
 }
 
 // -----------------------------------------------------------------------------
@@ -329,8 +285,8 @@ vec3 studioEnv(vec3 d, float rough, int mode) {
 
     // At the environment pole the surface normal has no azimuth.
     float az = dot(d.xz, d.xz) > 1e-12 ? atan(d.z, d.x) : 0.0;
-    float win1 = exp(-sq((az - 2.10) / (0.16 + rough * 0.45))) * smoothstep(-0.05, 0.18, d.y) * smoothstep(0.72, 0.30, d.y);
-    float win2 = exp(-sq((az + 0.90) / (0.18 + rough * 0.52))) * smoothstep(-0.05, 0.18, d.y) * smoothstep(0.68, 0.28, d.y);
+    float win1 = exp(-sq((az - 2.10) / (0.16 + rough * 0.45))) * smoothstep(-0.05, 0.18, d.y) * (1.-smoothstep(0.30,0.72,d.y));
+    float win2 = exp(-sq((az + 0.90) / (0.18 + rough * 0.52))) * smoothstep(-0.05, 0.18, d.y) * (1.-smoothstep(0.28,0.68,d.y));
 
     vec3 env = base;
     env += above * (vec3(1.48, 1.44, 1.38) * softbox + vec3(1.10, 1.34, 1.64) * strip);
@@ -338,7 +294,7 @@ vec3 studioEnv(vec3 d, float rough, int mode) {
 
     if (mode == 2) {
         env *= 0.62;
-        env += vec3(1.85, 1.65, 1.40) * exp(-sq((az - 2.45) / (0.12 + rough * 0.35))) * smoothstep(-0.05, 0.22, d.y) * smoothstep(0.55, 0.18, d.y);
+        env += vec3(1.85, 1.65, 1.40) * exp(-sq((az - 2.45) / (0.12 + rough * 0.35))) * smoothstep(-0.05, 0.22, d.y) * (1.-smoothstep(0.18,0.55,d.y));
     } else if (mode == 3) {
         env += vec3(2.15, 2.10, 2.02) * exp(-sq((az + 1.55) / (0.28 + rough * 0.45))) * smoothstep(-0.05, 0.35, d.y);
     } else if (mode == 1) {
@@ -444,7 +400,10 @@ vec3 shadePBR(vec3 p, vec3 n, vec3 v, vec3 baseCol, float metal, float rough, fl
     vec3 Fv = F_Schlick(NoV, F0);
     vec3 ibl = ((1.0 - metal) * (1.0 - Fv) * baseCol * envD * 0.50 + Fv * envS * mix(0.85, 0.35, rough)) * envGain * ao;
 
-    return max(vec3(0.0), direct + ibl);
+    vec3 refl=normalize(R+vec3(.67*p.x,0,.71*p.z));
+    float window=exp(-sq((refl.x+.31)/.23))+.6*exp(-sq((refl.z+.49)/.12));
+    vec3 lit=direct+ibl*(.14+.86*window)+metal*baseCol*window*.39*ao;
+    return max(vec3(.002),lit*ao*ao);
 }
 
 // -----------------------------------------------------------------------------
@@ -465,10 +424,9 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
     float surfRough = 0.04;
     vec3 transmitted = vec3(0.0);
 
-    // Optical projection coordinate onto the backlit target plane beneath the focusing screen
-    // (small parallax refraction through the screen plate)
-    vec3 vIn = refract(rd, vec3(0.0, 1.0, 0.0), 1.0 / IOR_GLASS);
-    vec2 baseSampleXZ = xz + vIn.xz * 0.032;
+    // Linearized pupil sampling of the projected target.
+
+    vec2 baseSampleXZ = xz; // aerial image registered at the screen plane
 
     if (r < R_SPLIT) {
         // === ZONE 1: Central 4-Quadrant Opposing Split-Image Rangefinder Prisms ===
@@ -476,24 +434,24 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
         float sz = (xz.y >= 0.0) ? 1.0 : -1.0;
 
         // Crisp 3D angled glass wedge normal per quadrant (catches distinct specular sheen!)
-        nOpt = normalize(vec3(-sz * 0.21, 1.0, sx * 0.21));
+        nOpt = normalize(vec3(-sz * 0.057, 1.0, sx * 0.057));
         surfRough = 0.025;
 
-        // Opposing Snell deflection proportional to optical defocus:
+        // Opposing effective pupil offsets proportional to optical defocus:
         //   - Crossing Z=0 flips dx -> vertical target bars shear dramatically LEFT vs RIGHT!
         //   - Crossing X=0 flips dz -> horizontal target bars shear dramatically UP vs DOWN!
-        vec2 splitShift = defocus * vec2(sz * 0.072, -sx * 0.072);
+        vec2 splitShift = defocus * vec2(sz * 0.058, -sx * 0.058);
 
         // Inside the clear polished split-image wedges, the image stays razor-sharp (aerial image!),
         // making the misaligned shear unmistakable!
-        transmitted = evalCalibrationChart(baseSampleXZ + splitShift, 0.0022, mode);
+        transmitted = evalCalibrationChart(baseSampleXZ + splitShift, 0.0014, mode);
 
-        // Crisp physical 3D glass wedge step seams: thin dark TIR micro-bevel + directional specular catch!
+        // Bond lines between adjacent prism faces.
         float seamX = 1.0 - smoothstep(0.0012, 0.0032, abs(xz.x));
         float seamZ = 1.0 - smoothstep(0.0012, 0.0032, abs(xz.y));
         float seamRing = 1.0 - smoothstep(0.0018, 0.0052, abs(r - R_SPLIT));
         float seam = max(max(seamX, seamZ), seamRing);
-        transmitted *= (1.0 - 0.36 * seam);
+        transmitted *= (1.0 - 0.64 * seam);
 
         // Subtle physical crown-glass facet tint differentiating the four opposing wedge orientations!
         float qParity = sx * sz;
@@ -505,7 +463,7 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
         }
     } else if (r < R_MICRO) {
         // === ZONE 2: Crystalline Microprism Collar (4-Sided Pyramid Array) ===
-        float pitch = 0.028;
+        float pitch = 0.024;
         vec2 cellUV = fract(xz / pitch) - 0.5;
         vec2 fDir;
         if (abs(cellUV.x) > abs(cellUV.y)) {
@@ -513,7 +471,7 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
         } else {
             fDir = vec2(0.0, sign(cellUV.y));
         }
-        nOpt = normalize(vec3(fDir.x * 0.36, 1.0, fDir.y * 0.36));
+        nOpt = normalize(vec3(fDir.x * 0.28, 1.0, fDir.y * 0.28));
         surfRough = 0.038;
 
         // Each microprism facet deflects light in its facet direction by defocus
@@ -523,15 +481,15 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
         // Crisp faceted microprism edge sparkle / shading contrast
         float ridge = 1.0 - smoothstep(0.02, 0.075, abs(abs(cellUV.x) - abs(cellUV.y)));
         float cellBorder = smoothstep(0.43, 0.49, max(abs(cellUV.x), abs(cellUV.y)));
-        float facetShade = 0.86 + 0.22 * dot(nOpt, keyDir);
-        transmitted = sFacet * facetShade * (1.0 - 0.20 * max(ridge, cellBorder));
+        float facetShade = 0.77 + 0.31 * dot(nOpt, keyDir);
+        transmitted = sFacet * facetShade * (1.0 - 0.34 * max(ridge, cellBorder));
 
         // Crisp collar perimeter hairline
         float collarEdge = 1.0 - smoothstep(0.0018, 0.0048, abs(r - R_MICRO));
         transmitted *= (1.0 - 0.45 * collarEdge);
     } else {
         // === ZONE 3: Frosted Ground-Glass Field + Directional Concentric Fresnel Condenser Grooves ===
-        float pitchF = 0.022;
+        float pitchF = 0.014;
         float gFrac = fract((r - R_MICRO) / pitchF);
         vec2 radDir = xz / max(r, 1e-4);
         float grooveSlope = mix(0.11, 0.22, clamp((r - R_MICRO) / 0.55, 0.0, 1.0));
@@ -541,14 +499,14 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
         surfRough = 0.20;
 
         // Optical defocus blur on the matte ground glass (sharp when defocus=0, creamy soft when defocused!)
-        float defBlur = 0.004 + abs(defocus) * 0.028;
+        float defBlur = 0.0024 + abs(defocus) * 0.037;
         transmitted = evalCalibrationChart(baseSampleXZ, defBlur, mode);
 
         // Directional optical Fresnel groove sheen ("bow-tie" catchlight along light-facing arcs, NOT flat gray circles!)
-        float grooveStep = 1.0 - smoothstep(0.015, 0.09, gFrac);
+        float grooveStep = 1.0 - smoothstep(0., .27, min(gFrac,1.-gFrac));
         float lightAlign = dot(radDir, normalize(keyDir.xz));
         float bowTie = exp(-sq(dot(radDir, normalize(vec2(-keyDir.z, keyDir.x))) / 0.45));
-        transmitted *= (0.97 + 0.07 * lightAlign * grooveStep - 0.045 * grooveStep + 0.035 * frost1);
+        transmitted *= (0.97 + 0.13 * lightAlign * grooveStep - 0.12 * grooveStep + 0.18 * frost1);
         transmitted += ((mode == 1) ? vec3(0.05) : vec3(0.055, 0.062, 0.072)) * bowTie * (0.4 + 0.6 * grooveStep);
 
         // Engraved black SLR viewfinder framing brackets & central metering hairlines
@@ -563,7 +521,8 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
 
     // Subtle glass transmittance attenuation (optical crown glass)
     float transGain = (mode == 1) ? 0.66 : ((mode == 2) ? 0.62 : ((mode == 3) ? 0.96 : 0.78));
-    transmitted *= transGain;
+    float edge=min(.91-abs(xz.x),.63-abs(xz.y));
+    transmitted *= transGain*(.99-.49*sq(r))*(.42+.58*smoothstep(0.,.085,edge));
 
     // Exterior Fresnel & specular reflection from the actual 3D micro-prism / wedge / Fresnel normal!
     float NoV = clamp(dot(v, nOpt), 0.001, 1.0);
@@ -580,14 +539,14 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
     vec3 reflCol = envR + keyCol * sp1 + rimCol * sp2;
 
     // Side wall of glass plate (visible when uOpen > 0 exposes the edge cutaway)
-    float isSide = 1.0 - smoothstep(0.65, 0.92, abs(n.y));
+    float isSide = smoothstep(.0,.005,-edge+.005);
     if (isSide > 0.05) {
         vec3 sideCol = studioEnv(reflect(rd, n), 0.08, mode) * ((mode == 1) ? vec3(0.55) : vec3(0.35, 0.72, 0.66));
         transmitted = mix(transmitted, sideCol, isSide * 0.82);
     }
 
     // Combine transmitted backlit optical image + crisp surface Fresnel reflection
-    float reflMix = clamp(fresnel * 0.95 + 0.05, 0.05, 0.78);
+    float reflMix = clamp(fresnel * 0.60 + 0.004, 0.025, 0.78);
     // In Grayscale (L=1), emphasize the 3D glass wedge/microprism facet relief slightly more so geometry pops!
     if (mode == 1) {
         reflMix = clamp(reflMix * 1.45 + 0.08, 0.12, 0.85);
@@ -597,7 +556,11 @@ vec3 shadeFocusingScreen(vec3 p, vec3 n, vec3 rd, int mode) {
     if (mode == 1) {
         col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
     }
-    return col;
+    float land=min(abs(r-R_SPLIT),abs(r-R_MICRO));
+    col=mix(col,vec3(.023,.039,.048),.86*stroke(land,.002,.0015));
+    col+=vec3(.23,.32,.38)*stroke(land-.004,.0006,.0012);
+    float shade=1.-smoothstep(.0,.035,max(.852-abs(xz.x),abs(xz.y)-.061));
+    return col*(1.-.53*shade);
 }
 
 // -----------------------------------------------------------------------------
@@ -622,26 +585,30 @@ vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
         float rHole = length(cell) * 0.38;
         float holeMask = 1.0 - smoothstep(0.016, 0.022, rHole);
         float rad = exp(-0.15 * dot(gp, gp));
-        baseCol = vec3(0.032, 0.040, 0.050) * (0.76 + 0.52 * rad);
+        baseCol = vec3(.017,.028,.039)*(.55+.48*rad)*(.61+.58*valueNoise(gp*4.)+.27*valueNoise(gp*158.));
         baseCol = mix(baseCol, vec3(0.015, 0.019, 0.024), holeMask * 0.85);
+        baseCol*=1.-.9*holeMask;
+        baseCol+=vec3(.055)*stroke(rHole-.021,.002,.002)*smoothstep(-.04,.04,cell.y);
         metal = 0.06;
         rough = 0.72;
     } else if (matId < 2.5) {
         // Black-anodized machined SLR viewfinder carriage
-        float brushed = 0.94 + 0.06 * sin(p.x * 220.0);
-        baseCol = vec3(0.058, 0.064, 0.074) * brushed;
+        float brushed = 0.83 + .32*valueNoise(p.xz*vec2(8,492));
+        baseCol = vec3(.031,.041,.055) * brushed;
         metal = 0.76;
         rough = 0.27;
         // Subtle engraved white alignment index ticks on top front/back bezel edge
         if (p.y > SCREEN_Y + 0.044 && abs(p.z) > 0.65 && abs(p.z) < 0.73) {
-            float tick = 1.0 - smoothstep(0.0025, 0.0055, abs(fract(p.x * 5.0 + 0.5) - 0.5) / 5.0);
+            float tick=stroke(fract(p.x*5.+.5)*.2-.1,.003,.0015);
+            float minor=stroke(fract(p.x*25.+.5)*.04-.02,.00135,.0013);
+            tick=max(tick,minor*(1.-smoothstep(.675,.679,abs(p.z))));
             float inSpan = step(abs(p.x), 0.62);
-            baseCol = mix(baseCol, vec3(0.72, 0.74, 0.76), tick * inSpan * 0.65);
+            baseCol=mix(baseCol,abs(p.x)<.018?vec3(.92,.068,.012):vec3(.72,.74,.76),tick*inSpan*.85);
             metal = mix(metal, 0.15, tick * inSpan);
         }
     } else if (matId < 3.5) {
         // Warm brushed precision brass (retaining leaf clips, knurled focus drum)
-        baseCol = vec3(0.78, 0.58, 0.24);
+        baseCol = vec3(.84,.438,.108);
         metal = 0.91;
         rough = 0.21;
     } else if (matId < 4.5) {
@@ -657,7 +624,7 @@ vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
         baseCol = chart * 0.42;
         metal = 0.02;
         rough = 0.40;
-        float emGain = (mode == 1) ? 0.24 : 0.36;
+        float emGain = .073;
         emissive = chart * emGain * (0.58 + 0.42 * shCard);
     }
 
@@ -668,6 +635,34 @@ vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
     vec3 col = shadePBR(p, n, v, baseCol, metal, rough, ao, keyDir, keyCol, rimDir, rimCol, envGain, mode) + emissive;
     if (mode == 1) {
         col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
+    }
+    if(matId<.5){
+        float gap=length(max(abs(p.xz)-vec2(1.145,.847),0.));
+        col*=.15+.85*smoothstep(0.,.18,gap);
+        col*=.45+.65*exp(-sq(length(p.xz+vec2(.8,.3))*.75));
+        col*=.72+.36*valueNoise(p.xz*320.)+.16*valueNoise(p.xz*12.);
+        col*=1.-.85*stroke(length(fract(p.xz/.38+.5)-.5)*.38,.017,.003);
+    }else if(matId>4.5){
+        float foot=length(abs(p.xz)-vec2(.997,.699));
+        col*=.14+.86*smoothstep(.068,.128,foot);
+        col*=.39+.61*smoothstep(.61,.85,abs(p.z));
+    }else{
+        vec2 local=abs(p.xz)-vec2(.997,.699);
+        if(abs(p.z)<.15)local=abs(p.xz)-vec2(.982,0.);
+        float radius=length(local);
+        float grain=valueNoise(p.xz*vec2(21,640));
+        if(radius<.036 && p.y>SCREEN_Y+.054){
+            float fan=dot(local/max(.001,radius),normalize(vec2(-.6,.8)+p.xz*.45));
+            col*=.51+1.7*exp(-sq(fan/.38))+.25*valueNoise(vec2(radius*722.,0));
+        }else if(p.y>SCREEN_Y+.048 && p.x<1.075){
+            col*=.52+.48*smoothstep(.03,.052,radius);
+            col*=.79+.36*grain+.13*valueNoise(p.xz*297.);
+        }
+        if(p.x>1.148){
+            float a=atan(p.z,p.y-SCREEN_Y-.006+1e-8)+1.45*focus;
+            float mark=stroke(a,.088,.015)*(1.-smoothstep(1.173,1.178,p.x));
+            col=mix(col,vec3(.97,.05,.007),mark);
+        }
     }
     return col;
 }
@@ -695,15 +690,15 @@ vec3 renderSample(vec2 fragCoord) {
     if (uCamMode == 1) {
         // Macro close-up: tight oblique view right across the central 4-quadrant split-image
         // wedge seams, sheared vertical/horizontal target bars, and surrounding microprism pyramids!
-        ro = vec3(0.32, 1.18, 0.76);
-        ta = vec3(0.02, SCREEN_Y, 0.02);
+        ro = vec3(.22, 1.46, .67);
+        ta = vec3(0., SCREEN_Y, 0.); ro.y+=SCREEN_Y-.34;
         focal = 2.65;
     } else {
         // Hero elevated 3/4 view: whole SLR viewfinder carriage, brass focus micrometer drum,
         // exposed unbroken target chart beneath, and central 4-quadrant sheared split-image prism!
-        ro = vec3(0.42, 2.58, 2.02);
-        ta = vec3(0.08, 0.24, 0.0);
-        focal = 2.52;
+        ro = vec3(.53, 3.22, 1.86);
+        ta = vec3(.085,.207,.034);
+        focal = 2.86;
     }
 
     vec3 fw = normalize(ta - ro);
@@ -739,6 +734,9 @@ vec3 renderSample(vec2 fragCoord) {
 }
 
 void main() {
+    float drive=sin(TAU*(fract(uTime/3.)-.24));
+    focus=drive*(.32+.68*drive*drive);
+    SCREEN_Y=.34+.043*focus;
     vec3 c0 = renderSample(gl_FragCoord.xy + vec2(-0.24, 0.18));
     vec3 c1 = renderSample(gl_FragCoord.xy + vec2( 0.24,-0.18));
     vec3 linear = max(vec3(0.0), 0.5 * (c0 + c1));

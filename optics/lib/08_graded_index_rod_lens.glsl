@@ -5,7 +5,24 @@ precision highp float;
 precision highp int;
 uniform vec2 uResolution;
 uniform float uTime;
+uniform int uLightMode;
+uniform int uCamMode;
+uniform float uOpen;
+// Hash adapted from David Hoskins, filmic curve by Krzysztof Narkowicz.
+// See THIRD_PARTY_NOTICES.md.
 out vec4 fragColor;
+float pixel;
+float grain(vec2 p){
+ vec3 a=fract(p.xyx*vec3(.1031,.11369,.13787));
+ a+=dot(a,a.yzx+19.19);
+ return fract((a.x+a.y)*a.z);
+}
+float noise2(vec2 p){
+ vec2 i=floor(p),f=fract(p);
+ f=f*f*(3.-2.*f);
+ return mix(mix(grain(i),grain(i+vec2(1,0)),f.x),
+            mix(grain(i+vec2(0,1)),grain(i+1.),f.x),f.y);
+}
 const float PI=3.14159265;
 const float FAR=24.;
 float sq(float x){return x*x;}
@@ -24,58 +41,75 @@ vec2 nearer(vec2 a,vec2 b){return a.x<b.x?a:b;}
 struct Finish {vec3 base;float metal;float rough;};
 struct View {vec3 eye;vec3 at;float focal;};
 const float INDEX=1.55;
-const vec3 EXTINCTION=vec3(.67,.13,.19);
-const float R=.289,L=1.0,Y=.44,K=3.53;
-float detectorX(){return L+cos(2.*L*K)/(K*sin(2.*L*K));}
-View view(){return View(vec3(-1.24,1.78,3.84),vec3(.06,.35,0),3.69);}
-float volume(vec3 p){return disk(vec3(p.y-Y,p.x,p.z),R,L,.015);}
+const vec3 EXTINCTION=vec3(1.36,.35,.22);
+const float R=.253,L=1.,Y=.465,K=3.395;
+// Paraxial transfer in (height, reduced angle). Output plane at A + gap*C = 0.
+float gap(){return cos(2.*L*K)/(INDEX*K*sin(2.*L*K));}
+float detectorX(){return L+gap();}
+float tilt(){return .068*sin(2.*PI*fract(uTime/3.));}
+float focusY(){return tilt()/sin(2.*L*K);}
+View view(){
+ if(uCamMode==1)return View(vec3(-.58,1.15,2.48),vec3(.875,Y,0),4.93);
+ return View(vec3(-2.93,2.42,4.69),vec3(.163,.395,0),5.72);
+}
+float volume(vec3 p){return disk(vec3(p.y-Y,p.x,p.z),R,L,.009);}
+float hexagon(vec2 p){p=abs(p);return max(p.x,dot(p,vec2(.5,.8660254)));}
 vec2 scene(vec3 p){
-    vec2 m=vec2(volume(p),1);
-    for(int i=0;i<2;i++){
-        vec3 s=p-vec3(i==0?-.72:.64,.117,0.);
-        float saddle=box3(s,vec3(.104,.116,.334),.018);
-        saddle=max(saddle,.287-length(vec2(p.y-Y,p.z)));
-        m=nearer(m,vec2(saddle,2));
-    }
-    vec3 plate=p-vec3(detectorX(),.36,0);
-    m=nearer(m,vec2(box3(plate,vec3(.021,.35,.29),.015),3));
-    return m;
+ vec2 m=vec2(volume(p),1);
+ vec3 q=vec3(abs(p.x)-.712,p.y,abs(p.z));
+ float foot=box3(q-vec3(0,.037,0),vec3(.153,.037,.442),.013);
+ float r=length(q.yz-vec2(Y,0));
+ float shoe=max(box3(q-vec3(0,.195,0),vec3(.109,.121,.274),.015),R+.018-r);
+ float liner=max(max(box3(q-vec3(0,.253,0),vec3(.111,.062,.228),.005),R-r),r-R-.018);
+ m=nearer(m,vec2(min(foot,shoe),2));
+ m=nearer(m,vec2(liner,4));
+ vec3 v=q-vec3(0,.096,.356);
+ float bolt=max(disk(v,.048,.022,.005),-max(hexagon(v.xz)-.021,.004-v.y));
+ m=nearer(m,vec2(bolt,5));
+ vec3 a=p-vec3(detectorX(),Y,0);
+ float frame=box3(a-vec3(.054,0,0),vec3(.043,.352,.329),.021);
+ float base=box3(vec3(a.x-.053,p.y-.0565,a.z),vec3(.121,.0565,.359),.015);
+ m=nearer(m,vec2(min(frame,base),2));
+ m=nearer(m,vec2(box3(a-vec3(.0055,0,0),vec3(.0055,.312,.289),.005),3));
+ return m;
 }
-vec3 floorColor(vec3 p){return vec3(.040,.073,.083);}
-float tilt(){return .092*sin(uTime);}
-float focusY(){return tilt()*(sin(2.*L*K)+(detectorX()-L)*K*cos(2.*L*K));}
+vec3 key(){return normalize(uLightMode==2?vec3(-4.,1.,.5):uLightMode==3?vec3(1.,2.,-4.):vec3(-2.,4.,1.));}
+float gain(){return uLightMode==1?.085:1.;}
 Finish material(vec3 p,float id){
-    if(id==2.)return Finish(vec3(.135,.153,.158),.80,.23);
-    float spot=length(vec2(p.y-Y-focusY(),p.z));
-    return Finish(vec3(.355,.382,.329)+vec3(12.,3.6,.075)*exp(-spot*91.),.12,.41);
+ if(id==2.)return Finish(vec3(.057,.082,.11),.83,.27);
+ if(id==4.)return Finish(vec3(.56,.295,.095),.91,.17);
+ if(id==5.)return Finish(vec3(.49,.54,.57),.92,.18);
+ vec2 uv=vec2(p.z,p.y-Y);
+ vec2 g=abs(mod(uv+.0275,.055)-.0275);
+ float grid=1.-smoothstep(.0007,.003,min(g.x,g.y));
+ float axes=1.-smoothstep(.001,.004,min(abs(uv.x),abs(uv.y)));
+ float ring=1.-smoothstep(.001,.004,abs(length(uv)-.22));
+ float ink=max(grid*.34,max(axes,ring)*.81);
+ return Finish(vec3(.235,.31,.34)*(1.-ink),.06,.48);
 }
-float airBeams(vec3 o,vec3 d){
-    float light=0.;
-    for(int i=-2;i<=2;i++){
-        float off=float(i)*.095;
-        vec3 a=vec3(L,Y+off*cos(2.*L*K)+tilt()*sin(2.*L*K),0.);
-        vec3 b=vec3(detectorX()-.022,Y+focusY(),0.);
-        vec3 v=b-a,w=a-o;
-        float t=clamp(-dot(w-d*dot(w,d),v-d*dot(v,d))/max(.00001,dot(v,v)-sq(dot(v,d))),0.,1.);
-        vec3 nearest=w+t*v;
-        light+=exp(-dot(cross(nearest,d),cross(nearest,d))/.000020);
-    }
-    return light;
-}
-float beam(vec3 p){
-    float x=p.x+L,ph=clamp(x,0.,2.*L)*K;
-    float value=0.;
-    for(int j=-2;j<=2;j++){
-        float y=.095*float(j)*cos(ph)+tilt()*sin(ph);
-        y+=max(x-2.*L,0.)*K*(-.095*float(j)*sin(ph)+tilt()*cos(ph));
-        y+=min(x,0.)*tilt()*K;
-        float d=length(vec2(p.y-Y-y,p.z));
-        value+=exp(-d*d/.000034)+.031*exp(-d*d/.00050);
-    }
-    return value;
+// Show the meridional section directly so the cylindrical sidewall does
+// not magnify the teaching rays or displace their exit points.
+vec3 pathLight(vec3 o,vec3 d,float stop){
+ float t=-o.z/d.z;
+ vec3 p=o+d*t;
+ if(p.x < -L-.018 || p.x>detectorX()+.01 || t>stop+.008)return vec3(0);
+ float phase=K*clamp(p.x+L,0.,2.*L);
+ float a=cos(phase),b=sin(phase),light=0.,haze=0.;
+ float w=sqrt(.00255*.00255+.20*pixel*pixel);
+ for(int j=-2;j<=2;j++){
+   float h=.078*float(j);
+   float slope=K*(tilt()*a-h*b)*(p.x>L?INDEX:1.);
+   float y=h*a+tilt()*b+slope*max(0.,p.x-L);
+   float dist=(p.y-Y-y)*inversesqrt(1.+slope*slope);
+   light+=exp(-sq(dist/w))*.00255/w;
+   haze+=.125*exp(-sq(dist/.011))+.016*exp(-sq(dist/.043));
+ }
+ float edge=smoothstep(-L-.006,-L+.003,p.x)*(1.-smoothstep(detectorX()-.002,detectorX()+.003,p.x));
+ float strength=1.-.29*smoothstep(L-.002,L+.002,p.x);
+ return gain()*edge*strength*(vec3(1.85,.57,.078)*light+vec3(1.28,.239,.022)*haze);
 }
 vec3 sky(vec3 d,vec3 p,float rough){
-    vec3 c=mix(vec3(.045,.052,.066),vec3(.30,.36,.42),smoothstep(-.20,.8,d.y));
+    vec3 c=mix(vec3(.012,.023,.04),vec3(.24,.36,.52),smoothstep(-.20,.8,d.y));
     // Finite-distance strip and window banks give flat faces a changing reflection.
     vec3 a=normalize(d+vec3(.07*p.x,.025*p.y,.08*p.z));
     vec2 uv=a.xz/max(.15,a.y);
@@ -84,13 +118,16 @@ vec3 sky(vec3 d,vec3 p,float rough){
     float strip=1.-smoothstep(-blur,blur,max(abs(uv.x-1.32)-.17,abs(uv.y-.27)-1.55));
     float flag=1.-smoothstep(-blur,blur,max(abs(uv.y-1.7)-.23,abs(uv.x)-1.75));
     float above=smoothstep(.05,.25,a.y);
-    float azimuth=atan(a.z,a.x);
+    float azimuth=atan(a.z,a.x+1.e-8);
+    float band=abs(a.y-.63-.08*a.x);
+    c+=vec3(3.,4.,5.)*(1.-smoothstep(.022,.05+rough*.5,band))*smoothstep(-.7,.45,a.z);
+    c+=vec3(.28,.44,.63)*exp(-sq((a.y+.79)/(.018+rough*.27)));
     float vertical=exp(-sq((azimuth+.95)/(.095+rough*.54)))*
                    smoothstep(-.65,-.15,a.y)*(1.-smoothstep(.39,.78,a.y));
     float window=exp(-sq((azimuth-2.45)/(.20+rough*.6)))*
                  smoothstep(-.26,-.03,a.y)*(1.-smoothstep(.48,.8,a.y));
     c+=vec3(1.95,2.08,2.19)*vertical+vec3(1.36,1.14,.90)*window;
-    return c*(1.-.79*flag*above)+above*(vec3(1.85,1.78,1.67)*panel+vec3(1.47,1.77,2.16)*strip);
+    return c*(1.-.79*flag*above)+above*(vec3(1.45,1.48,1.57)*panel+vec3(.88,1.07,1.35)*strip);
 }
 vec3 surfaceNormal(vec3 p){
     const vec2 e=vec2(.0012,0);
@@ -100,8 +137,8 @@ vec2 trace(vec3 o,vec3 d,float limit){
     float t=.002;
     for(int j=0;j<190;j++){
         vec2 m=scene(o+t*d);
-        if(m.x<.00066)return vec2(t,m.y);
-        t+=max(.00045,m.x*.85);
+        if(m.x<.00024)return vec2(t,m.y);
+        t+=max(.00010,m.x*.85);
         if(t>limit)break;
     }
     return vec2(limit,-1);
@@ -133,7 +170,7 @@ float microfacet(vec3 n,vec3 eye,vec3 light,float roughness){
 }
 vec3 opaque(vec3 p,vec3 n,vec3 rd,float id){
     Finish m=material(p,id);
-    vec3 l=normalize(vec3(-2.6,4.6,2.2)-p*.24);
+    vec3 l=key();
     float shade=shadow(p+.003*n,l);
     float ao=1.;
     for(int j=1;j<=3;j++){
@@ -154,12 +191,19 @@ vec3 opaque(vec3 p,vec3 n,vec3 rd,float id){
     vec3 softbox=vec3(.63,.59,.54)*microfacet(n,-rd,l,m.rough)*shade;
     vec3 side=normalize(vec3(2.7,1.9,-.6)-.20*p);
     softbox+=vec3(.24,.31,.38)*microfacet(n,-rd,side,m.rough);
-    return max(vec3(0),ao*(diffuse+F*(env*(.65+.35*shade)+softbox)));
+    vec2 uv=abs(n.x)>.95?p.zy:p.xy+vec2(.54,.86)*p.z;
+    float textureGain=.88+.18*noise2(uv*340.)+.13*noise2(uv*vec2(9.,205.));
+    vec3 col=textureGain*ao*ao*(diffuse+F*(env*(.52+.48*shade)+softbox));
+    if(id==3.){
+        float spot=length(vec2(p.y-Y-focusY(),p.z));
+        col+=gain()*vec3(1.,.29,.027)*(5.*exp(-sq(spot/.017))+1.2*exp(-spot*24.));
+    }
+    return col;
 }
 vec3 boardHit(vec3 o,vec3 d){
-    if(d.y>=-.006){vec3 light=sky(d,o,.16);return light/(1.+.80*light);}
+    if(d.y>=-.006){vec3 light=sky(d,o,.16);return light*vec3(.34,.52,.64)/(1.+2.6*light);}
     vec3 p=o-d*(o.y/d.y);
-    return floorColor(p)*(.59+.46*exp(-.086*dot(p.xz-vec2(-.7,1.4),p.xz-vec2(-.7,1.4))));
+    return vec3(.013,.029,.048)*(.47+.73*exp(-sq(p.z))+.4*exp(-sq(p.x-.5)));
 }
 vec3 behind(vec3 o,vec3 d){
     float floorT=d.y<-.006?clamp(-o.y/d.y,0.,FAR):FAR;
@@ -199,49 +243,58 @@ vec3 lens(vec3 p,vec3 n,vec3 rd){
     }
     vec3 ray=dot(outDir,outDir)<.1?reflect(v,-en):outDir;
     vec3 trans=dot(outDir,outDir)<.1?sky(ray,end,.24)*.37:behind(end+en*.006,ray);
-        float radiance=0.;
-    for(int j=0;j<48;j++){
-        float f=(float(j)+.5)/48.;
-        radiance+=beam(mix(p,end,f));
-    }
-    trans+=vec3(.98,.35,.022)*radiance*depth*1.48;
+    trans+=vec3(.004,.013,.018)*depth;
     vec3 atten=exp(-EXTINCTION*depth);
     float base=sq((ior-1.)/(ior+1.));
     float f=base+(1.-base)*pow(1.-incidence,5.);
     vec3 reflected=sky(reflect(rd,n),p,.07);
-    if(reflect(rd,n).y<-.01)reflected=boardHit(p,reflect(rd,n));
-    return mix(trans*atten,reflected,clamp(f,.025,.98));
+    if(reflect(rd,n).y<-.01)reflected+=boardHit(p,reflect(rd,n));
+    reflected+=vec3(.04,.16,.21)*exp(-sq((abs(p.x)-.991)/.008));
+    // Narrow strip reflections from the overhead diffuser and the polished rim.
+    float h=(p.y-Y)/R;
+    float strip=exp(-sq((h-.909-.043*p.x)/.019));
+    float edge=exp(-sq((h+.62+.025*p.x)/.012));
+    float ends=exp(-sq((abs(p.x)-.992)/.006));
+    vec3 c=mix(trans*atten,reflected,clamp(f,.025,.98));
+    c+=(vec3(.53,.73,.85)*strip+vec3(.09,.21,.27)*edge)*smoothstep(.02,.45,n.z);
+    c+=ends*vec3(.06,.15,.18)*(.5+.5*h);
+    return c;
 }
-vec3 renderSurface(vec2 offset){
-    View camera=view();
-    vec3 forward=normalize(camera.at-camera.eye);
-    vec3 right=normalize(cross(forward,vec3(0,1,0))),up=cross(right,forward);
-    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/max(1.,min(uResolution.y,uResolution.x*.75));
-    vec3 rd=normalize(camera.focal*forward+uv.x*right+uv.y*up);
-    float groundT=rd.y<-.002?min(FAR,-camera.eye.y/rd.y):FAR;
-    vec2 h=trace(camera.eye,rd,groundT);
-    vec3 p=camera.eye+rd*h.x;
-    if(h.y<0.){
-        if(groundT>=FAR)return floorColor(vec3(0,0,-12.))*.58;
-        vec3 light=normalize(vec3(-2.6,4.6,2.2)-.24*p);
-        float sh=shadow(p+vec3(0,.003,0),light);
-        float illumination=.58+.49*exp(-.086*dot(p.xz-vec2(-.7,1.4),p.xz-vec2(-.7,1.4)));
-        return floorColor(p)*(.32+.68*sh)*illumination;
-    }
-    vec3 n=surfaceNormal(p);
-    if(h.y==1.)return lens(p,n,rd);
-
-    return opaque(p,n,rd,h.y);
+vec3 bench(vec3 p){
+ vec2 uv=p.xz;
+ float ao=1.;
+ for(int i=1;i<=4;i++){
+   float h=.031*float(i*i);
+   ao-=.22*clamp(1.-scene(p+vec3(0,h,0)).x/h,0.,1.);
+ }
+ float sh=shadow(p+vec3(0,.003,0),key());
+ float dust=noise2(uv*205.);
+ float pool=exp(-.32*dot(uv+vec2(.7,.3),uv+vec2(.7,.3)));
+ float finish=.74+.18*noise2(uv*5.)+.34*dust+.19*noise2(uv*vec2(4.,144.));
+ vec3 c=vec3(.028,.049,.079)*finish*(.22+.92*pool);
+ vec2 q=mod(uv+.178,.356)-.178;
+ float r=length(q);
+ float rim=exp(-sq((r-.033)/.005));
+ c=c*(.15+.85*smoothstep(.022,.032,r))+vec3(.076,.09,.11)*rim*max(0.,dot(q,vec2(.78,-.6))/.044);
+ c+=vec3(.035,.11,.13)*exp(-sq((p.z+.18)/.063))*(1.-smoothstep(.8,1.1,abs(p.x)));
+ return mix(vec3(.009,.016,.03),c,smoothstep(-4.,-1.,p.z))*ao*ao*(.22+.78*sh);
 }
 vec3 render(vec2 offset){
-    View c=view();vec3 f=normalize(c.at-c.eye),x=normalize(cross(f,vec3(0,1,0))),y=cross(x,f);
-    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/max(1.,min(uResolution.y,.75*uResolution.x));
-    vec3 d=normalize(c.focal*f+x*uv.x+y*uv.y);
-    return renderSurface(offset)+vec3(.37,.125,.012)*airBeams(c.eye,d);
+ View c=view();vec3 f=normalize(c.at-c.eye),x=normalize(cross(f,vec3(0,1,0))),y=cross(x,f);
+ vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/max(1.,min(uResolution.y,.75*uResolution.x));
+ vec3 d=normalize(c.focal*f+x*uv.x+y*uv.y);
+ float groundT=-c.eye.y/d.y;
+ vec2 h=trace(c.eye,d,groundT);
+ vec3 p=c.eye+d*h.x;
+ vec3 light=pathLight(c.eye,d,h.y==1.?groundT:h.x);
+ if(h.y<0.)return bench(p)+light;
+ if(h.y==1.)return lens(p,boundaryNormal(p),d)+light;
+ return opaque(p,surfaceNormal(p),d,h.y)+light;
 }
 void main(){
+    pixel=(uCamMode==1?1.2:2.02)/min(uResolution.y,.75*uResolution.x);
     vec3 a=render(vec2(-.24,.18)),b=render(vec2(.24,-.18));
-    vec3 linear=max(vec3(0),.5*(a+b));
-    vec3 c=pow(linear/(.90+.36*linear),vec3(.45455));
-    fragColor=vec4(clamp(c,0.,1.),1.);
+    vec3 v=max(vec3(0),.45*(a+b));
+    if(uLightMode==1)v=vec3(dot(v,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(clamp(v*(2.51*v+.03)/(v*(2.43*v+.59)+.14),0.,1.),vec3(.45455)),1.);
 }

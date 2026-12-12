@@ -1,4 +1,7 @@
 #version 300 es
+// Arcane chain lightning arc | vfx_palette/09, original study 913ad1c
+// Hoskins hash, Quilez tetrahedral normal, Narkowicz filmic curve.
+// See THIRD_PARTY_NOTICES.md and credit.md#shader-vfx_palette-lib-09-arcane-chain-lightning-arc-glsl
 precision highp float;
 precision highp int;
 
@@ -159,7 +162,7 @@ vec2 sdPylon(vec3 p, vec3 basePos, float height, float yaw) {
     // Quick bounding sphere/cylinder reject
     float rBound = length(vec2(max(length(q.xz) - 0.56, 0.0), max(abs(q.y - height * 0.5) - (height * 0.55 + 0.12), 0.0)));
     if (rBound > 0.35) {
-        return vec2(rBound + 0.25, MAT_OBSIDIAN);
+        return vec2(rBound, MAT_OBSIDIAN);
     }
 
     q.xz = rot2(yaw) * q.xz;
@@ -191,11 +194,11 @@ vec2 sdPylon(vec3 p, vec3 basePos, float height, float yaw) {
     float dVert = max(0.145 - q.y, q.y - height);
     float dOb = max(dHex * 0.86, dVert);
 
-    // Subtle chiseled obsidian facet planes (Lipschitz-safe small displacement)
-    float facetCut = sin(q.y * 7.5 + atan(obXZ.y, obXZ.x) * 3.0) * 0.0045
-                   + sin(q.y * 13.0 - obXZ.x * 11.0 + obXZ.y * 9.0) * 0.0025;
-    dOb += facetCut * smoothstep(0.18, 0.35, q.y) * (1.0 - 0.7 * tTip);
-
+    // Inset gold binding at shoulder and socket. Round the facet intersections.
+    dOb = max(dOb,(length(obXZ)-rOb*1.113)*.83);
+    float binding = max(dHex-.012, min(abs(q.y-.228)-.033,abs(q.y-shoulderY+.048)-.019));
+    dPed = min(dPed,binding*.86-.003);
+    dPed = min(dPed,sdBevelHexTier(q,.036,.051,.358,.004));
     return opU(vec2(dPed, MAT_PEDESTAL), vec2(dOb, MAT_OBSIDIAN));
 }
 
@@ -208,7 +211,7 @@ void tileInfo(vec2 xz, out vec2 tileId, out vec2 localUV, out float grout) {
     localUV = fract(g) - 0.5;
     vec2 edge = 0.5 - abs(localUV);
     float dEdge = min(edge.x, edge.y) * tileSize;
-    grout = smoothstep(0.018, 0.003, dEdge);
+    grout = 1.0-smoothstep(0.002, 0.012, dEdge);
 }
 
 vec2 mapScene(vec3 p) {
@@ -216,8 +219,8 @@ vec2 mapScene(vec3 p) {
     vec2 tid, luv;
     float grout;
     tileInfo(p.xz, tid, luv, grout);
-    float tileJitter = (hash12(tid) - 0.5) * 0.004;
-    float dFloor = p.y - tileJitter + grout * 0.012;
+
+    float dFloor = p.y + grout * 0.004;
 
     vec2 res = vec2(dFloor, MAT_FLOOR);
     res = opU(res, sdPylon(p, P0_BASE, P0_H,  0.22));
@@ -266,11 +269,11 @@ vec2 raymarch(vec3 ro, vec3 rd, float tMax) {
     for (int i = 0; i < 96; i++) {
         vec3 p = ro + rd * t;
         vec2 h = mapScene(p);
-        if (h.x < 0.0012 * (1.0 + t * 0.25)) {
+        if (h.x < 0.00032 * (1.0 + t * 0.1)) {
             mat = h.y;
             break;
         }
-        t += h.x * 0.92;
+        t += h.x * 0.82;
         if (t > tMax) break;
     }
     return vec2(t, mat);
@@ -348,202 +351,85 @@ float raySegDist(vec3 ro, vec3 rd, vec3 a, vec3 b, out float tRay, out float uSe
     return length(pRay - pSeg);
 }
 
-void addBoltSeg(
-    vec3 ro, vec3 rd, float tMax,
-    vec3 a, vec3 b,
-    float radius, float intensity, float chainPhase,
-    inout vec3 accum
-) {
-    float tRay, uSeg;
-    float d = raySegDist(ro, rd, a, b, tRay, uSeg);
-    if (tRay <= 0.001 || tRay > tMax + 0.04) return;
-
-    float occ = smoothstep(tMax + 0.04, tMax - 0.03, tRay);
-    float dn = d / max(radius, 1e-4);
-
-    // Subtle chain-link energy nodes along the plasma filament
-    float linkMod = 0.84 + 0.24 * pow(0.5 + 0.5 * sin(uSeg * PI * 3.0 + chainPhase), 2.0);
-
-    // Three-layer Pixar plasma profile: white-gold core + electric cyan sheath + deep cobalt corona
-    float core   = exp(-dn * dn * 1.95);
-    float sheath = 1.0 / (1.0 + dn * dn * 0.42);
-    float corona = 1.0 / (1.0 + dn * dn * 0.032);
-
-    vec3 col = COL_CORE * (core * 2.1 * linkMod)
-             + COL_CYAN * (sheath * 0.92 * linkMod)
-             + COL_COBALT * (corona * 0.26);
-
-    accum += col * intensity * occ;
+float angle(){return TAU*fract(uTime/3.);}
+float pulse(float path){
+    float x=cos(angle()-.55-1.42*path);
+    return exp(5.*(x-1.));
 }
 
-// Periodic 3D jagged offset in a 3-second loop (18 crackle frames per 3s)
-vec3 boltJitter(float seed, float idx, float snapA, float snapB, float blend, float amp) {
-    vec3 jA = hash31(seed * 37.1 + idx * 13.7 + snapA * 5.3) - 0.5;
-    vec3 jB = hash31(seed * 37.1 + idx * 13.7 + snapB * 5.3) - 0.5;
-    return mix(jA, jB, blend) * amp;
+vec3 sweepCurve(float u,float a){
+    float m=1.-u;
+    return m*m*m*P1_TIP+3.*m*m*u*vec3(-.48,2.48,-.32)
+         +3.*m*u*u*vec3(-.90,2.25,-.7)+u*u*u*vec3(.53,2.39,-.72)
+         +sin(PI*u)*vec3(.12*cos(a),.066*sin(2.*a),.18*sin(a));
 }
 
-// Primary arched bolt between two 3D points
-void evalBridgeBolt(
-    vec3 ro, vec3 rd, float tMax,
-    vec3 pStart, vec3 pEnd, float bowY, float seed,
-    float snapA, float snapB, float blend, float phase,
-    float thick, float intensity,
-    inout vec3 accum
-) {
-    const int SEGS = 8;
-    vec3 prev = pStart;
-    for (int i = 1; i <= SEGS; i++) {
-        float u = float(i) / float(SEGS);
-        float env = sin(u * PI);
-        vec3 baseP = mix(pStart, pEnd, u);
-        baseP.y += bowY * env;
-        vec3 jit = boltJitter(seed, float(i), snapA, snapB, blend, 0.26) * env;
-        vec3 curr = (i == SEGS) ? pEnd : (baseP + jit);
-        addBoltSeg(ro, rd, tMax, prev, curr, thick, intensity, phase + float(i) * 1.4, accum);
-        prev = curr;
-    }
+// Coherent leaders retain the large bends as the smaller kinks change.
+vec3 kink(float i,float a){
+    vec3 k=hash31(i)*2.-1.;
+    return k*.61+.39*sin(a+6.28*hash31(i+114.));
+}
+vec3 channel(int id,float t,float a){
+    if(t==0.) return id==0?P0_TIP:P1_TIP;
+    if(t==1. && id!=2) return id==0?P1_TIP:P2_TIP;
+    vec3 p=id==2?sweepCurve(t,a):mix(id==0?P0_TIP:P1_TIP,id==0?P1_TIP:P2_TIP,t);
+    float f=sin(PI*t);
+    if(id!=2) p.y+=f*(.235+.076*sin(a*2.+float(id)*3.+t*4.));
+    float i=float(id)*78.;
+    float k=t*8.;
+    vec3 bend=mix(kink(i+floor(k),a*2.),kink(i+floor(k)+1.,a*2.),fract(k));
+    return p+sqrt(max(f,0.))*(.126*bend+.048*kink(i+t*48.+23.,a*4.));
 }
 
-// Dramatic sweeping upper arcane lightning whip from center pylon curving upper-left -> top
-vec3 sweepCurve(float u, float loopAng) {
-    // Cubic Bezier matching the sweeping upper-left crescent in reference
-    vec3 c0 = P1_TIP;
-    vec3 c1 = vec3(-0.85, 1.98, -0.25);
-    vec3 c2 = vec3(-1.82, 2.38,  0.10);
-    vec3 c3 = vec3( 0.22, 2.52, -0.95);
-    float m = 1.0 - u;
-    vec3 p = m*m*m*c0 + 3.0*m*m*u*c1 + 3.0*m*u*u*c2 + u*u*u*c3;
-    // Gentle seamless 3s breathing sway
-    p.y += 0.05 * sin(loopAng + u * 4.0) * sin(u * PI);
-    p.x += 0.04 * cos(loopAng + u * 3.0) * sin(u * PI);
-    return p;
+vec3 strand(vec3 ro,vec3 rd,float lim,vec3 start,vec3 end,float width,float power){
+    float t,u;
+    float d=raySegDist(ro,rd,start,end,t,u);
+    float x=d/width;
+    float core=exp(-x*x);
+    float skin=1./(1.+x*x*.24);
+    float haze=1./(1.+d*d*275.);
+    return power*(1.-smoothstep(lim-.006,lim+.008,t))*
+        (COL_CORE*core*3.+COL_CYAN*skin*.68+COL_COBALT*haze*.105*smoothstep(.002,.005,width));
 }
 
-void evalLightningSystem(vec3 ro, vec3 rd, float tMax, float energyScale, inout vec3 accum) {
-    if (energyScale <= 0.001) return;
-
-    float loopT = fract(uTime / 3.0);
-    float loopAng = loopT * TAU;
-
-    // 18 crackle states per 3s loop with snappy transition
-    float fSnap = loopT * 18.0;
-    float snapA = mod(floor(fSnap), 18.0);
-    float snapB = mod(snapA + 1.0, 18.0);
-    float blend = smoothstep(0.65, 1.0, fract(fSnap));
-
-    float flicker = 0.90 + 0.10 * sin(loopAng * 6.0) * cos(loopAng * 3.0 + 0.7);
-    float phase = loopAng * 4.0;
-    float open = clamp(uOpen, 0.0, 1.0);
-
-    vec3 boltCol = vec3(0.0);
-
-    // 1. Primary bridge: Left tip -> Center tip
-    evalBridgeBolt(ro, rd, tMax, P0_TIP, P1_TIP, 0.24, 1.1, snapA, snapB, blend, phase, 0.023, 0.92 * flicker, boltCol);
-
-    // 2. Primary bridge: Center tip -> Right tip
-    evalBridgeBolt(ro, rd, tMax, P1_TIP, P2_TIP, 0.22, 2.3, snapA, snapB, blend, phase + 1.7, 0.023, 0.92 * flicker, boltCol);
-
-    // 3. Sweeping upper chain-lightning arc from center pylon curving high to upper-left
-    {
-        const int WSEGS = 10;
-        vec3 prev = P1_TIP;
-        for (int i = 1; i <= WSEGS; i++) {
-            float u = float(i) / float(WSEGS);
-            vec3 baseP = sweepCurve(u, loopAng);
-            float env = sin(u * PI) * (1.0 - 0.25 * u);
-            vec3 jit = boltJitter(3.7, float(i), snapA, snapB, blend, 0.28) * env;
-            vec3 curr = baseP + jit;
-            float taper = mix(1.0, 0.35, u * u);
-            float fadeTail = smoothstep(1.0, 0.62, u);
-            addBoltSeg(ro, rd, tMax, prev, curr, 0.020 * taper, 0.78 * fadeTail * flicker, phase + float(i) * 1.8, boltCol);
-            prev = curr;
+void evalLightningSystem(vec3 ro,vec3 rd,float lim,float gain,inout vec3 accum){
+    float a=angle(), boost=clamp(uOpen,0.,1.);
+    for(int id=0;id<3;id++){
+        vec3 prev=channel(id,0.,a);
+        vec3 trunk=vec3(0),twigs=vec3(0);
+        for(int i=1;i<=48;i++){
+            float t=float(i)/48.;
+            vec3 p=channel(id,t,a);
+            float surge=pulse(id==2?1.+t:float(id)+t);
+            float fade=id==2?1.-smoothstep(.58,1.,t):1.;
+            float w=(.0043+.0024*surge)*(.88+.23*hash11(float(i+id*81)));
+            trunk=max(trunk,strand(ro,rd,lim,prev,p,w,(.55+1.24*surge)*fade));
+            if((i%9==4 || (boost>0. && i%9==8)) && i<44){
+                float seed=float(i+id*73);
+                float flick=.5+.5*sin(3.*a+seed);
+                float side=i%2==0?1.:-1.;
+                vec3 dir=vec3((id==0?-1.:1.)*(.25+.24*hash11(seed)),side*.32,.18*cos(seed));
+                if(id==2)dir=vec3(-.35,-.22,.28);
+                dir*=.56+.34*flick+.32*boost;
+                vec3 root=p;
+                for(int j=1;j<=12;j++){
+                    float u=float(j)/12.;
+                    vec3 q=p+u*dir+.051*kink(seed*4.+float(j),a*3.)+.06*sin(u*PI)*kink(seed,a);
+                    twigs=max(twigs,strand(ro,rd,lim,root,q,.0036-.002*u,
+                        (i%9==4?1.:boost)*(.22+.46*flick+.62*boost)*(1.-u)*fade*(.5+surge)));
+                    root=q;
+                }
+            }
+            prev=p;
         }
+        accum+=gain*(trunk+twigs);
+        vec3 tip=id==0?P0_TIP:id==1?P1_TIP:P2_TIP;
+        float t=dot(tip-ro,rd);
+        vec3 v=tip-ro-rd*t;
+        float d=dot(v,v),power=.58+1.6*pulse(float(id));
+        accum+=gain*power*(COL_CORE*3.*exp(-d*820.)+COL_CYAN*.52/(1.+d*90.)+
+                            COL_COBALT*.19/(1.+d*13.))*(1.-smoothstep(lim-.12,lim+.07,t));
     }
-
-    // 4. Secondary crackling filaments (always present softly, supercharged by uOpen 0..1)
-    float forkBoost = mix(0.45, 1.15, open);
-    // Twin delicate companion arcs hugging the primary bridges
-    evalBridgeBolt(ro, rd, tMax, P0_TIP + vec3(0.02, -0.04, 0.0), P1_TIP, 0.33, 4.9, snapA, snapB, blend, phase + 2.1, 0.011, 0.42 * forkBoost, boltCol);
-    evalBridgeBolt(ro, rd, tMax, P1_TIP, P2_TIP + vec3(-0.02, -0.04, 0.0), 0.08, 5.7, snapA, snapB, blend, phase + 0.9, 0.011, 0.40 * forkBoost, boltCol);
-
-    // Outward branching forks supercharged by uOpen
-    int numForks = 3 + int(floor(open * 5.0 + 0.5));
-    for (int f = 0; f < 8; f++) {
-        if (f >= numForks) break;
-        float ff = float(f);
-        float branchFade = (f < 3) ? 1.0 : smoothstep(float(f - 3) * 0.18, float(f - 2) * 0.20, open);
-        if (branchFade <= 0.01) continue;
-
-        vec3 origin;
-        vec3 dir;
-        if (f == 0) {
-            origin = mix(P0_TIP, P1_TIP, 0.52) + vec3(0.0, 0.18, 0.0);
-            dir = vec3(-0.45, 0.42, -0.25);
-        } else if (f == 1) {
-            origin = mix(P1_TIP, P2_TIP, 0.48) + vec3(0.0, 0.16, 0.0);
-            dir = vec3(0.48, 0.34, -0.18);
-        } else if (f == 2) {
-            origin = sweepCurve(0.38, loopAng);
-            dir = vec3(-0.42, -0.22, 0.32);
-        } else if (f == 3) {
-            origin = P0_TIP;
-            dir = vec3(-0.62, 0.48, 0.18);
-        } else if (f == 4) {
-            origin = P2_TIP;
-            dir = vec3(0.65, 0.44, 0.22);
-        } else if (f == 5) {
-            origin = mix(P0_TIP, P2_TIP, 0.45) + vec3(0.0, 0.12, 0.0);
-            dir = vec3(0.15, -0.35, 0.45);
-        } else if (f == 6) {
-            origin = sweepCurve(0.62, loopAng);
-            dir = vec3(0.55, 0.38, -0.22);
-        } else {
-            origin = P1_TIP;
-            dir = vec3(0.12, 0.72, -0.36);
-        }
-
-        // 3-segment jagged fork branch
-        vec3 fp = origin;
-        float lenScale = mix(0.65, 1.18, open);
-        for (int s = 1; s <= 3; s++) {
-            float su = float(s) / 3.0;
-            vec3 jit = boltJitter(10.0 + ff * 3.1, float(s), snapA, snapB, blend, 0.26);
-            vec3 fn = origin + (dir * lenScale) * su + jit * su;
-            float segThick = mix(0.011, 0.0055, su);
-            float segInt = 0.55 * (1.0 - 0.55 * su) * branchFade * forkBoost * flicker;
-            addBoltSeg(ro, rd, tMax, fp, fn, segThick, segInt, phase + ff, boltCol);
-            fp = fn;
-        }
-    }
-
-    // 5. Explosive plasma convergence nodes at the three pylon tips
-    vec3 tips[3];
-    tips[0] = P0_TIP;
-    tips[1] = P1_TIP;
-    tips[2] = P2_TIP;
-    float tipStrength[3];
-    tipStrength[0] = 0.78;
-    tipStrength[1] = 1.25; // Center junction brightest, matching reference
-    tipStrength[2] = 0.78;
-
-    for (int i = 0; i < 3; i++) {
-        vec3 toTip = tips[i] - ro;
-        float tTip = dot(toTip, rd);
-        if (tTip > 0.0 && tTip < tMax + 0.06) {
-            float dTip = length(toTip - rd * tTip);
-            float occ = smoothstep(tMax + 0.06, tMax - 0.04, tTip);
-            float cGlow = exp(-dTip * dTip * 135.0);
-            float sGlow = 1.0 / (1.0 + dTip * dTip * 28.0);
-            float halo  = 1.0 / (1.0 + dTip * dTip * 4.5);
-            vec3 nodeCol = COL_CORE * (cGlow * 1.45)
-                         + COL_CYAN * (sGlow * 0.55)
-                         + COL_COBALT * (halo * 0.16);
-            boltCol += nodeCol * tipStrength[i] * flicker * occ;
-        }
-    }
-
-    accum += boltCol * energyScale;
 }
 
 // ============================================================================
@@ -594,7 +480,7 @@ void addSpark(vec3 ro, vec3 rd, float tMax, vec3 pos, float size, float bright, 
     float dn = d / max(size, 1e-4);
     float core = exp(-dn * dn * 2.2);
     float halo = 1.0 / (1.0 + dn * dn * 0.28);
-    accum += (COL_CORE * core * 1.4 + COL_GOLD * halo * 0.55) * bright;
+    accum += (vec3(1.,.44,.055)*core*2.1 + COL_GOLD*halo*.24) * bright;
 }
 
 void addBillboardRune(vec3 ro, vec3 rd, float tMax, vec3 pos, vec3 camR, vec3 camU, float scale, int runeId, float bright, inout vec3 accum) {
@@ -607,7 +493,7 @@ void addBillboardRune(vec3 ro, vec3 rd, float tMax, vec3 pos, vec3 camR, vec3 ca
     float d = sdArcaneRune(uv, runeId);
     float line = exp(-d * d * 520.0);
     float glow = 1.0 / (1.0 + d * d * 55.0);
-    accum += (COL_CORE * line * 1.15 + COL_GOLD * glow * 0.42) * bright;
+    accum += (vec3(1.,.46,.058)*line*1.7 + vec3(1.,.33,.04)*glow*.35*(1.-smoothstep(.23,.64,dot(uv,uv)))) * bright;
 }
 
 void evalGoldenSparksAndRunes(
@@ -622,86 +508,39 @@ void evalGoldenSparksAndRunes(
     float open = clamp(uOpen, 0.0, 1.0);
     vec3 goldCol = vec3(0.0);
 
-    // 1. Floating golden runes along the sweeping upper lightning crescent
-    for (int i = 0; i < 6; i++) {
-        float fi = float(i);
-        float u = 0.28 + fi * 0.135;
-        vec3 baseP = sweepCurve(u, loopAng);
-        vec3 offset = vec3(
-            0.22 * sin(fi * 2.4 + loopAng),
-            0.16 * cos(fi * 1.9 + loopAng) + 0.14,
-            0.14 * sin(fi * 3.1 - loopAng)
-        );
-        float pulse = 0.72 + 0.28 * sin(loopAng * 2.0 + fi * 1.3);
-        addBillboardRune(ro, rd, tMax, baseP + offset, camR, camU, 0.18, i & 3, 0.78 * pulse, goldCol);
+    for(int i=0;i<5;i++){
+        float k=float(i);
+        vec3 p=vec3(-.99+.141*k,2.05+.235*sqrt(k)+.021*sin(loopAng+k),-.80);
+        addBillboardRune(ro,rd,tMax,p,camR,camU,.13,i&3,.8+.28*sin(loopAng-k),goldCol);
     }
-
-    // 2. Drifting golden ember sparks along the upper crescent arc
-    for (int i = 0; i < 16; i++) {
-        float fi = float(i);
-        float u = fract(fi * 0.0625 + 0.14);
-        vec3 baseP = sweepCurve(u, loopAng);
-        vec3 h = hash31(fi * 17.3 + 4.1) - 0.5;
-        vec3 drift = vec3(
-            sin(loopAng + fi * 1.7) * 0.10,
-            cos(loopAng + fi * 2.3) * 0.08,
-            sin(loopAng * 2.0 + fi * 1.1) * 0.08
-        );
-        vec3 sp = baseP + h * vec3(0.65, 0.48, 0.45) + drift;
-        float tw = 0.55 + 0.45 * sin(loopAng * 3.0 + fi * 2.7);
-        float sz = mix(0.011, 0.022, hash11(fi * 9.1));
-        addSpark(ro, rd, tMax, sp, sz, 0.85 * tw * mix(0.85, 1.25, open), goldCol);
+    for(int i=0;i<72;i++){
+        float k=float(i);
+        vec3 h=vec3(hash22(vec2(k,7.4)),hash11(11.4*k+.71));
+        float age=fract(loopT+hash11(k*1.97+6.2));
+        vec3 origin=i<36?sweepCurve(h.x,loopAng):i<54?P0_TIP:P2_TIP;
+        vec3 pos=origin+vec3(h.x-.5,h.z*.83-.46,h.y-.5)*age*1.15;
+        pos.y-=age*age*.26;
+        addSpark(ro,rd,tMax,pos,.003+.008*h.z,(.52+open)*sin(PI*age),goldCol);
     }
-
-    // 3. Floor-skimming S-curve stream of golden sparks weaving between pylons into foreground
-    for (int i = 0; i < 18; i++) {
-        float fi = float(i);
-        float u = fi / 17.0;
-        // S-curve from left-mid -> between pylons -> front-right -> front-center
-        float ang = u * 4.4 - 0.6;
-        vec3 curveP = vec3(
-            sin(ang) * 0.92 + 0.12 * cos(u * 6.0),
-            0.035 + 0.09 * hash11(fi * 5.7) + 0.025 * sin(loopAng + fi * 1.9),
-            mix(-0.25, 1.85, u) + 0.18 * cos(ang * 1.4)
-        );
-        vec3 jitter = (hash31(fi * 29.1 + 8.3) - 0.5) * vec3(0.28, 0.05, 0.24);
-        float tw = 0.60 + 0.40 * sin(loopAng * 2.0 + fi * 3.1);
-        float sz = mix(0.010, 0.021, hash11(fi * 13.3));
-        addSpark(ro, rd, tMax, curveP + jitter, sz, 0.90 * tw, goldCol);
-    }
-
     accum += goldCol * energyScale;
 }
 
-// Floor-projected glowing golden arcane runes (appear crisp on floor & in wet reflections)
-vec3 evalFloorRunes(vec3 p) {
-    float loopAng = fract(uTime / 3.0) * TAU;
-    vec3 glow = vec3(0.0);
+// Brass meridian and graduated engraved track on the sanctuary floor.
+vec3 evalFloorRunes(vec3 p){
+    vec2 q=p.xz-vec2(.01,.478);
+    float r=length(q), a=atan(q.x,q.y+.00001);
+    float tick=abs(fract(a*24./PI+.5)-.5);
+    float d=min(abs(r-.61),abs(r-.70));
+    d=min(d,max(tick*.104,abs(r-.655)-.022));
+    float outer=min(abs(r-2.04),abs(r-2.075));
+    d=min(d,outer);
 
-    vec2 rPos[4];
-    rPos[0] = vec2(-0.55,  0.18);
-    rPos[1] = vec2( 0.58,  1.22);
-    rPos[2] = vec2(-0.08,  1.72);
-    rPos[3] = vec2( 0.88,  0.86);
-
-    float rScale[4];
-    rScale[0] = 0.24;
-    rScale[1] = 0.28;
-    rScale[2] = 0.34;
-    rScale[3] = 0.16;
-
-    for (int i = 0; i < 4; i++) {
-        vec2 uv = (p.xz - rPos[i]) / rScale[i];
-        uv = rot2(0.32 * float(i) - 0.25) * uv;
-        if (dot(uv, uv) < 0.55) {
-            float d = sdArcaneRune(uv, (i + 1) & 3);
-            float line = exp(-d * d * 560.0);
-            float halo = 1.0 / (1.0 + d * d * 48.0);
-            float pulse = 0.78 + 0.22 * sin(loopAng * 2.0 + float(i) * 1.6);
-            glow += (COL_CORE * line * 1.35 + COL_GOLD * halo * 0.48) * pulse;
-        }
-    }
-    return glow;
+    float glyph=mod(a+PI/8.,PI/4.)-PI/8.;
+    vec2 uv=vec2(glyph*.455,r-.455)/.22;
+    float mark=sdArcaneRune(uv,int(floor(a*4./PI+.5))&3);
+    float power=.27+.52*exp(3.*(cos(a-angle())-1.));
+    return vec3(1.,.43,.085)*((.08+.33*power)*exp(-d*190.)+
+                       power*(exp(-mark*mark*670.)+.115*exp(-abs(mark)*7.)));
 }
 
 // ============================================================================
@@ -757,99 +596,51 @@ vec3 shadePylon(vec3 p, vec3 n, vec3 v, float mat, float emissiveScale, float ao
     vec3 lDir, lCol, fillDir, fillCol, ambCol;
     getKeyLight(lDir, lCol, fillDir, fillCol, ambCol);
 
-    // Subtle crystal facet micro-normal perturbation on obsidian
-    vec2 vor = voronoi3Edge(p * 4.4);
-    float veinMask = smoothstep(0.065, 0.008, vor.y);
-
-    vec3 albedo;
-    float rough;
-    vec3 F0;
-
-    if (uLightMode == 1) {
-        albedo = (mat == MAT_PEDESTAL) ? vec3(0.36) : vec3(0.22);
-        rough  = (mat == MAT_PEDESTAL) ? 0.34 : 0.22;
-        F0     = vec3(0.05);
-    } else if (mat == MAT_PEDESTAL) {
-        float grain = fbm2(p.xz * 14.0 + p.y * 8.0);
-        albedo = mix(vec3(0.065, 0.082, 0.135), vec3(0.11, 0.135, 0.195), grain);
-        rough  = mix(0.24, 0.42, grain);
-        F0     = vec3(0.08, 0.09, 0.12);
-    } else {
-        // Sculpted dark volcanic obsidian
-        float grain = fbm2(p.xy * 7.0 + p.zy * 5.0);
-        albedo = mix(vec3(0.020, 0.028, 0.060), vec3(0.045, 0.062, 0.115), grain);
-        rough  = mix(0.11, 0.24, grain);
-        F0     = vec3(0.06, 0.08, 0.12);
+    bool left=length(p.xz-P0_BASE.xz)<.52;
+    bool right=length(p.xz-P2_BASE.xz)<.52;
+    vec3 q=p-(left?P0_BASE:right?P2_BASE:P1_BASE);
+    float height=left?P0_H:right?P2_H:P1_H;
+    float pulseNow=pulse(left?0.:right?2.:1.);
+    q.xz=rot2((left?.22:right?-.26:-.08)+.5236)*q.xz;
+    float angleFace=atan(q.x,q.z+.00001);
+    float across=length(q.xz)*sin(mod(angleFace+PI/6.,PI/3.)-PI/6.);
+    vec2 st=vec2(across,p.y);
+    float grain=fbm2((p.xy+p.zy*.63)*72.);
+    float flow=fbm2(st*vec2(49.,4.)+p.x*12.);
+    bool metal=mat==MAT_PEDESTAL && (p.y>.18 || abs(p.y-.043)<.015 || length(q.xz)>.42);
+    vec3 albedo=metal?vec3(.49,.202,.039):mat==MAT_PEDESTAL?vec3(.066,.076,.112):vec3(.017,.029,.071);
+    albedo*=.44+.68*grain+.48*flow;
+    vec3 r=reflect(-v,n);
+    float fres=pow(1.-clamp(dot(v,n),0.,1.),4.);
+    vec3 env=vec3(.038,.062,.15)+COL_CYAN*.48*exp(-abs(r.x+.52)*10.)
+        +vec3(.97,.79,.58)*1.6*exp(-abs(r.y-.27)*15.)+COL_COBALT*.8*exp(-abs(r.z+.56)*12.);
+    vec3 col=albedo*(ambCol+lCol*max(dot(n,lDir),0.)+fillCol*max(dot(n,fillDir),0.))*.5;
+    env+=vec3(1.,.76,.38)*(metal?3.:.37)*exp(-abs(r.x-.18)*36.);
+    col+=env*(metal?albedo:vec3(.058+.34*fres))*(.48+grain);
+    for(int i=0;i<3;i++){
+        vec3 delta=(i==0?P0_TIP:i==1?P1_TIP:P2_TIP)+vec3(0,.07,0)-p;
+        vec3 l=normalize(delta);
+        float diffuse=max(dot(n,l),0.);
+        float shine=pow(max(dot(r,l),0.),36.);
+        col+=mix(COL_COBALT,COL_CYAN,.43)*(.44+pulse(float(i)))*emissiveScale*
+             (albedo*diffuse+shine*.44)/(.16+dot(delta,delta));
     }
-
-    float ndv = max(dot(n, v), 0.001);
-    vec3 F = fresnelSchlick(ndv, F0);
-
-    // Key + Fill directional lights
-    float ndl1 = max(dot(n, lDir), 0.0);
-    float ndl2 = max(dot(n, fillDir), 0.0);
-    vec3 col = albedo * ambCol * ao;
-    col += (albedo * (1.0 - F) / PI + F * ggxSpec(n, v, lDir, rough)) * lCol * ndl1;
-    col += (albedo * (1.0 - F) / PI + F * ggxSpec(n, v, fillDir, rough + 0.08)) * fillCol * ndl2;
-
-    // Vivid electric blue-cyan dynamic lighting from the 3 lightning tips + upper arc
-    if (emissiveScale > 0.001) {
-        vec3 lights[4];
-        lights[0] = P0_TIP + vec3(0.0, 0.05, 0.0);
-        lights[1] = P1_TIP + vec3(0.0, 0.06, 0.0);
-        lights[2] = P2_TIP + vec3(0.0, 0.05, 0.0);
-        lights[3] = vec3(-0.65, 2.05, -0.25);
-
-        vec3 lColors[4];
-        lColors[0] = mix(COL_COBALT, COL_CYAN, 0.58) * 1.45;
-        lColors[1] = mix(COL_COBALT, COL_CYAN, 0.72) * 2.10;
-        lColors[2] = mix(COL_COBALT, COL_CYAN, 0.58) * 1.45;
-        lColors[3] = mix(COL_COBALT, COL_CYAN, 0.45) * 1.25;
-
-        for (int i = 0; i < 4; i++) {
-            vec3 toL = lights[i] - p;
-            float d2 = dot(toL, toL) + 0.18;
-            vec3 L = normalize(toL);
-            float ndl = max(dot(n, L), 0.0);
-            float att = 1.0 / d2;
-            float spec = ggxSpec(n, v, L, rough);
-            col += (albedo * (1.0 - F) * 0.55 + F * spec * 1.35) * lColors[i] * ndl * att * emissiveScale;
-        }
-
-        // Subtle warm golden bounce on lower pedestal & obelisk edges from floor rune stream
-        vec3 toGold = vec3(0.15, 0.10, 1.15) - p;
-        float gd2 = dot(toGold, toGold) + 0.45;
-        float gNdl = max(dot(n, normalize(toGold)), 0.0);
-        col += (albedo * 0.4 + F * ggxSpec(n, v, normalize(toGold), rough + 0.12)) * COL_GOLD * (0.42 * gNdl / gd2) * emissiveScale;
-
-        // Glowing internal cyan obsidian fracture veins (concentrated toward upper half)
-        if (mat == MAT_OBSIDIAN) {
-            float hMask = smoothstep(0.32, 1.28, p.y);
-            float veinGlow = veinMask * (0.14 + 0.72 * hMask);
-            col += mix(COL_COBALT, COL_CYAN, 0.65) * veinGlow * 0.68 * emissiveScale;
-
-            // Subtle cyan energy seam right at the base of the obelisk where it meets the pedestal
-            float seam = exp(-abs(p.y - 0.17) * 32.0);
-            col += COL_CYAN * seam * 0.34 * emissiveScale;
-
-            // Carved glowing golden arcane rune on front-facing facet of left pylon (matching 09.png!)
-            vec3 lp = p - P0_BASE;
-            if (length(lp.xz) < 0.35 && lp.y > 0.72 && lp.y < 1.18 && n.z > 0.35) {
-                vec2 ruv = vec2(lp.x, lp.y - 0.94) / 0.16;
-                float rd = sdArcaneRune(ruv, 1);
-                float rLine = exp(-rd * rd * 420.0);
-                float rHalo = 1.0 / (1.0 + rd * rd * 42.0);
-                col += (COL_CORE * rLine * 1.1 + COL_GOLD * rHalo * 0.45) * emissiveScale;
-            }
-        }
+    if(mat==MAT_OBSIDIAN){
+        vec2 vor=voronoi3Edge(p*vec3(6.,2.8,6.)+.31*flow+.07*grain);
+        float veins=exp(-abs(vor.y)*42.)*smoothstep(.28,.74,flow);
+        float energy=(.56+pulseNow)*smoothstep(.21,height,p.y);
+        col+=emissiveScale*(COL_CYAN*veins*.95+COL_COBALT*flow*flow*.34)*energy;
+        vec2 uv=vec2(across,(p.y-.65)*.78);
+        float border=abs(abs(uv.x)+.34*abs(uv.y)-.078);
+        float rune=sdArcaneRune(uv/.166,left?1:right?2:0)*.166;
+        float d=min(border,rune);
+        col+=vec3(1.,.444,.08)*(.09+emissiveScale*(.48+pulseNow))*
+             (exp(-d*d*55000.)+.136*exp(-abs(d)*64.));
+    } else if(metal){
+        col+=vec3(.12,.043,.009)*(.4+grain)*(.65+pulseNow);
+        col*=.56+.44*smoothstep(.001,.006,abs(p.y-.221));
     }
-
-    // Crisp cool rim edge highlight
-    float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.6);
-    vec3 rimCol = (uLightMode == 1) ? vec3(0.35) : mix(COL_COBALT, COL_CYAN, 0.45) * 0.42;
-    col += rimCol * rim * ao;
-
-    return col;
+    return col*ao;
 }
 
 // ============================================================================
@@ -860,15 +651,8 @@ vec3 evalBackground(vec3 rd) {
         float g = clamp(0.18 + 0.14 * max(rd.y, 0.0), 0.14, 0.36);
         return vec3(g);
     }
-    float horizon = exp(-abs(rd.y) * 5.0);
-    vec3 bg = COL_FLOOR * (1.10 + 0.55 * horizon);
-    bg += COL_COBALT * (0.065 * horizon + 0.03 * clamp(rd.y, 0.0, 1.0));
-    if (uLightMode == 3) {
-        // Backlit cool horizon rim glow
-        float back = pow(max(dot(rd, normalize(vec3(-0.12, 0.16, -0.98))), 0.0), 6.0);
-        bg += mix(COL_COBALT, COL_CYAN, 0.4) * back * 0.45;
-    }
-    return bg;
+    float cloud = fbm2(rd.xy*6.0 + vec2(2.2,3.1));
+    return COL_FLOOR*(.035+.21*cloud*cloud) + COL_COBALT*(uLightMode==3?.23:.06)*exp(-abs(rd.y+.13)*9.)*cloud;
 }
 
 // ============================================================================
@@ -886,20 +670,20 @@ vec3 acesToneMap(vec3 x) {
 // ============================================================================
 // MAIN RENDER PIPELINE
 // ============================================================================
-void main() {
+vec3 render(vec2 offset) {
     vec2 res = max(uResolution, vec2(1.0));
-    vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
+    vec2 uv = (gl_FragCoord.xy + offset - 0.5 * res) / res.y;
 
     // Camera setup (0 = Hero cinematic 3/4 matching 09.png, 1 = ~2.5x macro on lightning junction)
     vec3 ro, ta;
     float fov;
     if (uCamMode == 1) {
-        ro  = vec3(-0.35, 1.92, 1.95);
+        ro  = vec3(-0.47, 1.92, 1.95);
         ta  = vec3(-0.18, 1.32, -0.35);
-        fov = 1.68; // ~2.5x closer framing on tips, crystal facets & plasma junction
+        fov = 1.84; // ~2.5x closer framing on tips, crystal facets & plasma junction
     } else {
-        ro  = vec3( 0.06, 3.05, 4.15);
-        ta  = vec3(-0.04, 1.08, 0.08);
+        ro  = vec3( 0.34, 3.05, 4.35);
+        ta  = vec3(0.0, 1.16, 0.08);
         fov = 1.24;
     }
 
@@ -987,11 +771,13 @@ void main() {
                     float d2 = dot(toL, toL) + 0.55;
                     vec3 L = normalize(toL);
                     float ndl = max(dot(bumpN, L), 0.0);
-                    float spec = ggxSpec(bumpN, v, L, mix(0.28, 0.075, wet));
-                    col += (baseAlbedo * 0.55 + F * spec * (0.45 + 0.95 * wet)) * pLCols[i] * (ndl / d2) * emissiveScale;
+                    float spec = min(5.,ggxSpec(bumpN, v, L, mix(0.39, 0.21, wet)));
+                    col += (baseAlbedo * 0.55 + F * spec * (0.45 + 0.95 * wet)) * pLCols[i] * (.38+.62*pulse(float(i))) * (ndl / d2) * emissiveScale;
                 }
             }
 
+            float grain = fbm2(p.xz*48.);
+            col *= (uLightMode==1?.9:.27)*(.42+grain+micro*.35)*(1.-.8*grout);
             // TRUE PLANAR REFLECTION ON WET OBSIDIAN TILES
             vec3 rDir = reflect(rd, bumpN);
             rDir.y = max(rDir.y, 0.01);
@@ -1018,8 +804,10 @@ void main() {
                 reflCol += rGold * mix(0.28, 0.82, wet);
             }
 
-            float reflStrength = mix(0.24, 0.88, wet) * (0.42 + 0.58 * F.b);
-            col += reflCol * reflStrength * ao;
+            float reflStrength = mix(0.06, 0.36, wet) * (0.42 + 0.58 * F.b);
+            float foot = min(length(p.xz-P0_BASE.xz),min(length(p.xz-P1_BASE.xz),length(p.xz-P2_BASE.xz)));
+            col += reflCol * reflStrength * ao*(1.-.85*grout);
+            col *= .16+.84*smoothstep(.465,.65,foot);
 
             // Floor-projected arcane golden rune glyphs
             if (emissiveScale > 0.001) {
@@ -1030,8 +818,8 @@ void main() {
         }
 
         // Smooth cinematic distance fog (keeps horizon rich deep obsidian, never pure black)
-        float fog = 1.0 - exp(-tHit * tHit * 0.0125);
-        col = mix(col, evalBackground(rd), clamp(fog, 0.0, 0.92));
+        float fog = 1.0 - exp(-tHit * tHit * 0.008);
+        col = mix(col, evalBackground(rd), clamp(fog, 0.0, 1.0));
     }
 
     // Additive 3D analytical chain-lightning & drifting golden rune sparks (properly depth-occluded)
@@ -1052,8 +840,13 @@ void main() {
     }
 
     // ACES filmic tone mapping + sRGB gamma (0% NaN, <1% clipped, <2% black)
-    col = acesToneMap(max(col, vec3(0.0)) * 0.92);
+    col = acesToneMap(min(vec3(2.6),max(col, vec3(.004)) * 0.84));
     col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
 
-    fragColor = vec4(col, 1.0);
+    return col;
+}
+
+void main(){
+    vec3 c=render(vec2(-.26,.16))+render(vec2(.26,-.16));
+    fragColor=vec4(.5*c,1.);
 }

@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-urban-lib-10-expansion-joint-elastomeric-sealant
 precision highp float;
 precision highp int;
 
@@ -66,25 +67,9 @@ float vnoise2(vec2 p) {
     );
 }
 
-float vnoise3(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    vec3 u = f * f * (3.0 - 2.0 * f);
-    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
-    float nx00 = mix(n000, n100, u.x);
-    float nx10 = mix(n010, n110, u.x);
-    float nx01 = mix(n001, n101, u.x);
-    float nx11 = mix(n011, n111, u.x);
-    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
-}
 
+// Original study credits retained: Hoskins hashes, Worley cells, Quilez
+// distance blends / tetrahedral normal, GGX and Narkowicz ACES curve.
 float fbm2(vec2 p) {
     float v = 0.0;
     float a = 0.5;
@@ -92,17 +77,6 @@ float fbm2(vec2 p) {
     for (int i = 0; i < 4; i++) {
         v += a * vnoise2(p);
         p = m * p * 2.03 + 11.7;
-        a *= 0.5;
-    }
-    return v;
-}
-
-float fbm3(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 4; i++) {
-        v += a * vnoise3(p);
-        p = p * 2.04 + vec3(7.3, 13.1, 5.7);
         a *= 0.5;
     }
     return v;
@@ -151,152 +125,40 @@ float sdRoundBox(vec3 p, vec3 b, float r) {
 }
 
 // ----------------------------------------------------------------------------
-// Joint kinematics driven by uOpen (0..1)
-// ----------------------------------------------------------------------------
-struct JointParams {
-    float open;
-    float halfGap;
-    float rodY;
-    float rodRx;
-    float rodRy;
-    float yEdge;
-    float topSag;
-    float botNeck;
-};
-
-JointParams getJointParams() {
-    JointParams jp;
-    jp.open    = clamp(uOpen, 0.0, 1.0);
-    jp.halfGap = mix(0.115, 0.215, jp.open);
-    jp.rodY    = mix(0.405, 0.392, jp.open);
-    jp.rodRx   = jp.halfGap + mix(0.006, 0.003, jp.open);
-    jp.rodRy   = mix(0.145, 0.116, jp.open);
-    jp.yEdge   = SLAB_H - 0.042;
-    jp.topSag  = mix(0.032, 0.106, jp.open);
-    jp.botNeck = 0.026 * jp.open;
-    return jp;
+// Work in a frame with a fixed cut at +SLAB_Z. The rod is a confined
+// ellipse with flat sides. The single internal interface is never marched.
+float gap, rx, ry, cy, sag, strain;
+const float lip=.670;
+void loadJoint(){
+    float cycle=.5-.5*cos(6.28318530718*fract(uTime/3.));
+    strain=mix(cycle,1.,clamp(uOpen,0.,1.));
+    gap=.120+.050*strain;
+    float k=.82+.12*strain*(1.58-.58*strain);
+    rx=gap/k;
+    ry=.19-.016*strain;
+    float edge=sqrt(1.-k*k);
+    cy=.47-ry*edge;
+    // Mean height of an elliptical cap above its chord. Mean depth
+    // of the parabolic tooling trough is 2/3 its central depth.
+    float cap=.5*ry*(asin(k)/k-edge);
+    sag=1.5*(.20-cap-.0144/gap);
 }
-
-// ----------------------------------------------------------------------------
-// Concrete slab SDF (symmetric left & right slabs)
-// ----------------------------------------------------------------------------
-float sdConcreteSlabs(vec3 p, JointParams jp) {
-    // Mirror across X to evaluate both slabs simultaneously
-    float ax = abs(p.x);
-    float slabCenterX = jp.halfGap + SLAB_W * 0.5;
-    vec3 q = vec3(ax - slabCenterX, p.y - SLAB_H * 0.5, p.z);
-
-    // Base rounded concrete block grounded cleanly at y = 0
-    float dBox = sdRoundBox(q, vec3(SLAB_W * 0.5, SLAB_H * 0.5, SLAB_Z), 0.007);
-
-    // Architectural 45-degree chamfer along top inner joint edge
-    // Inner face is at ax = jp.halfGap, top face is at p.y = SLAB_H
-    float lx = ax - jp.halfGap;
-    float ly = SLAB_H - p.y;
-    float dChamfer = (CHAMFER - (lx + ly)) * 0.70710678;
-    float d = smax(dBox, dChamfer, 0.006);
-
-    // Subtle broom-finish micro-relief on top surface (outside the smooth tooled margin)
-    if (d < 0.03 && p.y > SLAB_H - 0.025) {
-        float broomMask = smoothstep(0.085, 0.145, lx) * smoothstep(SLAB_Z, SLAB_Z - 0.025, abs(p.z));
-        if (broomMask > 0.001) {
-            // Transverse broom bristles run perpendicular to the joint (ridges along X, varying with Z)
-            float stria1 = sin(p.z * 165.0 + vnoise2(vec2(p.x * 3.0, p.z * 12.0)) * 2.2);
-            float stria2 = sin(p.z * 310.0 + hash12(floor(vec2(p.z * 48.0, 1.0))) * 6.28);
-            float broom = (stria1 * 0.65 + stria2 * 0.35) * 0.0013 * broomMask;
-            d -= broom;
-        }
-    }
-
-    return d;
+float crown(float x){
+    float u=x/rx;
+    return cy+ry*sqrt(max(0.,1.-u*u));
 }
-
-// ----------------------------------------------------------------------------
-// Closed-cell polyethylene foam backer rod SDF
-// ----------------------------------------------------------------------------
-float sdBackerRod(vec3 p, JointParams jp) {
-    vec2 q = vec2(p.x / jp.rodRx, (p.y - jp.rodY) / jp.rodRy);
-    float lenQ = length(q);
-    // Accurate ellipse distance approximation
-    float dEll = (lenQ - 1.0) * min(jp.rodRx, jp.rodRy);
-    // Cutaway end slightly proud (+0.005) at front face for crisp reading
-    float dZ = abs(p.z) - (SLAB_Z + 0.004);
-    float d = smax(dEll, dZ, 0.004);
-    return d;
+vec2 mapHero(vec3 p){
+    float x=abs(p.x)-gap;
+    vec3 q=vec3(x-SLAB_W*.5,p.y-SLAB_H*.5,p.z);
+    float slab=sdRoundBox(q,vec3(.5*SLAB_W,.5*SLAB_H,SLAB_Z),.005);
+    slab=smax(slab,(CHAMFER-x+p.y-SLAB_H)*.70710678,.009);
+    float t=min(1.,abs(p.x)/gap);
+    float top=lip-(sag+.0015*sin(10.*p.z)*(.12/gap))*(1.-t*t);
+    float bottom=(length(vec2(p.x/rx,min(p.y-cy,0.)/ry))-1.)*min(rx,ry);
+    float joint=max(bottom,max(x,(p.y-top)*.84));
+    joint=smax(joint,abs(p.z)-SLAB_Z,.003);
+    return slab<joint ? vec2(slab,MAT_CONCRETE_TOP):vec2(joint,MAT_SEALANT);
 }
-
-// ----------------------------------------------------------------------------
-// Concave polyurethane elastomeric sealant bead SDF
-// ----------------------------------------------------------------------------
-float sdSealantBead(vec3 p, JointParams jp) {
-    float hg = jp.halfGap;
-    float xClamped = clamp(abs(p.x), 0.0, hg);
-    float t = xClamped / hg;
-
-    // Subtle longitudinal hand-tooling ripple along Z
-    float toolWave = 0.0012 * sin(p.z * 11.5) * (1.0 - t * t);
-
-    // Top concave meniscus profile: smooth parabolic/quartic U-channel
-    // Meets concrete wall cleanly at yEdge with tiny meniscus upturn
-    float topProfile = (1.0 - t * t) * (1.0 - 0.12 * t * t);
-    float yTop = jp.yEdge - jp.topSag * topProfile + toolWave;
-
-    // Exact slope dyTop/dx for Lipschitz-safe Euclidean distance
-    float dProfileDt = -2.0 * t * (1.0 - 0.12 * t * t) - (1.0 - t * t) * (0.24 * t);
-    float slopeTop = (-jp.topSag * dProfileDt) / hg;
-    float dTop = (p.y - yTop) / sqrt(1.0 + slopeTop * slopeTop);
-
-    // Bottom profile: hugs top arc of backer rod and necks upward under tension
-    float rx = jp.rodRx;
-    float u = min(abs(p.x) / rx, 0.96);
-    float arch = sqrt(max(0.001, 1.0 - u * u));
-    float yBot = jp.rodY + jp.rodRy * arch + jp.botNeck * (1.0 - t * t) - 0.008;
-
-    float dArchDx = -(u / (rx * arch));
-    float slopeBot = jp.rodRy * dArchDx - (2.0 * jp.botNeck * t) / hg;
-    float dBot = (yBot - p.y) / sqrt(1.0 + slopeBot * slopeBot);
-
-    // Side bond walls embedded slightly into concrete joint walls for zero-gap seal
-    float dSide = abs(p.x) - (hg + 0.005);
-
-    // Combine cross-section with crisp-yet-smooth elastomer corners
-    float d2D = smax(dTop, dBot, 0.006);
-    d2D = smax(d2D, dSide, 0.004);
-
-    // Extrude along Z with razor-sliced front cutaway bevel
-    float dZ = abs(p.z) - (SLAB_Z + 0.0015);
-    float d = smax(d2D, dZ, 0.0045);
-
-    return d;
-}
-
-// ----------------------------------------------------------------------------
-// Hero scene SDF: returns vec2(distance, materialID)
-// ----------------------------------------------------------------------------
-vec2 mapHero(vec3 p) {
-    JointParams jp = getJointParams();
-
-    float dConcrete = sdConcreteSlabs(p, jp);
-    float matConcrete = (p.z > SLAB_Z - 0.012) ? MAT_CONCRETE_CUT : MAT_CONCRETE_TOP;
-    vec2 res = vec2(dConcrete, matConcrete);
-
-    // Bounding cull for joint interior
-    if (abs(p.x) < jp.halfGap + 0.08 && abs(p.z) < SLAB_Z + 0.08) {
-        float dSeal = sdSealantBead(p, jp);
-        if (dSeal < res.x) {
-            res = vec2(dSeal, MAT_SEALANT);
-        }
-
-        float dRod = sdBackerRod(p, jp);
-        if (dRod < res.x) {
-            res = vec2(dRod, MAT_BACKER_ROD);
-        }
-    }
-
-    return res;
-}
-
-// ----------------------------------------------------------------------------
 // Unit-weight tetrahedral normal (Rule 1)
 // ----------------------------------------------------------------------------
 vec3 calcNormal(vec3 p) {
@@ -340,89 +202,6 @@ float calcAO(vec3 p, vec3 n) {
         sca *= 0.72;
     }
     return clamp(1.0 - 2.6 * occ, 0.14, 1.0);
-}
-
-// ----------------------------------------------------------------------------
-// Studio Environment Sky with Softboxes + Negative-Fill Flags (Rule 4)
-// ----------------------------------------------------------------------------
-vec3 evalStudioEnv(vec3 rd, int lightMode) {
-    vec3 d = normalize(rd);
-
-    // Base neutral architectural studio cyclorama gradient
-    float up = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 skyBot = vec3(0.11, 0.115, 0.125);
-    vec3 skyMid = vec3(0.24, 0.25, 0.27);
-    vec3 skyTop = vec3(0.32, 0.34, 0.37);
-
-    if (lightMode == 1) {
-        // Pure neutral grayscale studio
-        skyBot = vec3(0.12);
-        skyMid = vec3(0.26);
-        skyTop = vec3(0.35);
-    } else if (lightMode == 2) {
-        // Grazing: moody studio ambience to accentuate raking light
-        skyBot = vec3(0.08, 0.085, 0.095);
-        skyMid = vec3(0.17, 0.18, 0.20);
-        skyTop = vec3(0.24, 0.25, 0.28);
-    } else if (lightMode == 3) {
-        // Backlit: cool dark front, luminous rear horizon
-        skyBot = vec3(0.08, 0.09, 0.105);
-        skyMid = vec3(0.18, 0.19, 0.22);
-        skyTop = vec3(0.26, 0.28, 0.32);
-    }
-
-    vec3 col = mix(skyBot, skyMid, smoothstep(0.35, 0.58, up));
-    col = mix(col, skyTop, smoothstep(0.58, 0.95, up));
-
-    // Overhead studio ceiling softbox (rectangular diffuser)
-    if (d.y > 0.22) {
-        vec2 uv = d.xz / (d.y + 0.001);
-        vec2 box = smoothstep(vec2(1.15, 0.72), vec2(0.78, 0.42), abs(uv - vec2(-0.15, 0.10)));
-        float softTop = box.x * box.y;
-        vec3 topTint = (lightMode == 1) ? vec3(1.0) : vec3(1.02, 1.00, 0.97);
-        float topGain = (lightMode == 2) ? 0.55 : 1.05;
-        col += topTint * softTop * topGain;
-    }
-
-    // Primary Key Softbox (positioned to paint a crisp specular ribbon on the concave sealant)
-    vec3 keyBoxDir = normalize(vec3(-0.62, 0.66, 0.42));
-    vec3 keyTint   = vec3(1.06, 1.01, 0.95);
-    float keyGain  = 2.15;
-    if (lightMode == 1) {
-        keyTint = vec3(1.0);
-        keyGain = 2.05;
-    } else if (lightMode == 2) {
-        keyBoxDir = normalize(vec3(-0.90, 0.26, 0.34));
-        keyTint   = vec3(1.08, 0.99, 0.89);
-        keyGain   = 2.65;
-    } else if (lightMode == 3) {
-        keyBoxDir = normalize(vec3(-0.22, 0.52, -0.82));
-        keyTint   = vec3(1.05, 1.02, 0.98);
-        keyGain   = 3.10;
-    }
-    float keyDot = dot(d, keyBoxDir);
-    float keyPanel = smoothstep(0.84, 0.96, keyDot);
-    col += keyTint * keyPanel * keyGain;
-
-    // Secondary Fill Softbox (broad cool architectural fill)
-    vec3 fillDir = normalize(vec3(0.78, 0.42, 0.46));
-    vec3 fillTint = (lightMode == 1) ? vec3(0.85) : vec3(0.78, 0.86, 0.98);
-    float fillPanel = smoothstep(0.76, 0.93, dot(d, fillDir));
-    col += fillTint * fillPanel * 0.92;
-
-    // Rear Rim Strip Softbox (for glossy elastomer contour separation)
-    vec3 rimDir = normalize(vec3(0.18, 0.48, -0.86));
-    vec3 rimTint = (lightMode == 1) ? vec3(0.95) : vec3(0.92, 0.96, 1.04);
-    float rimPanel = smoothstep(0.86, 0.97, dot(d, rimDir));
-    col += rimTint * rimPanel * ((lightMode == 3) ? 1.80 : 1.05);
-
-    // Negative-fill flags (dark matte studio gobos carving contrast on rubber & concrete)
-    float negFlagL = smoothstep(0.78, 0.93, dot(d, normalize(vec3(-0.92, 0.14, -0.35))));
-    float negFlagR = smoothstep(0.80, 0.94, dot(d, normalize(vec3(0.94, 0.08, -0.32))));
-    col *= (1.0 - 0.58 * negFlagL);
-    col *= (1.0 - 0.48 * negFlagR);
-
-    return col;
 }
 
 // ----------------------------------------------------------------------------
@@ -483,242 +262,6 @@ vec3 shadePBR(
 }
 
 // ----------------------------------------------------------------------------
-// Material evaluation with procedural micro-normal perturbation
-// ----------------------------------------------------------------------------
-struct SurfaceMat {
-    vec3 albedo;
-    float roughness;
-    vec3 F0;
-    float clearcoat;
-    float clearcoatRough;
-    vec3 N;
-};
-
-SurfaceMat evalMaterial(vec3 p, vec3 N, float matID, bool isBench, JointParams jp) {
-    SurfaceMat m;
-    m.albedo         = vec3(0.5);
-    m.roughness      = 0.7;
-    m.F0             = vec3(0.04);
-    m.clearcoat      = 0.0;
-    m.clearcoatRough = 0.2;
-    m.N              = N;
-
-    if (isBench) {
-        // Studio architectural bench: smooth matte warm-neutral slate/plaster surface
-        float g1 = fbm2(p.xz * 2.2);
-        float g2 = vnoise2(p.xz * 24.0);
-        float rad = length(p.xz);
-        float vig = smoothstep(4.6, 0.6, rad);
-        vec3 baseBench = (uLightMode == 1)
-            ? vec3(0.24)
-            : vec3(0.245, 0.242, 0.238);
-        m.albedo = baseBench * (0.86 + 0.16 * g1 + 0.03 * g2) * mix(0.68, 1.0, vig);
-        m.roughness = 0.66 + 0.12 * g1;
-        m.F0 = vec3(0.035);
-        return m;
-    }
-
-    if (matID == MAT_CONCRETE_TOP) {
-        // Gritty matte broomed sidewalk concrete with smooth tooled edger strip along the joint
-        float lx = max(abs(p.x) - jp.halfGap, 0.0);
-        float topMask = smoothstep(0.65, 0.92, N.y);
-        // Smooth troweled "picture-frame" edger margin near the joint chamfer (0..0.11)
-        float edgerMask = (1.0 - smoothstep(0.085, 0.125, lx)) * topMask;
-        float broomMask = smoothstep(0.095, 0.140, lx) * topMask;
-
-        // Multi-scale concrete mortar & sand-grain variation
-        float macroMot = fbm3(p * 3.8);
-        float medGrit  = fbm3(p * 18.0);
-        float fineSand = vnoise3(p * 68.0);
-        float microSpeck = hash13(floor(p * 180.0));
-
-        // Broom striations running perpendicular to joint (grooves parallel to X)
-        float bWarp = fbm2(vec2(p.x * 2.5, p.z * 9.0)) * 2.4;
-        float b1 = sin(p.z * 165.0 + bWarp);
-        float b2 = sin(p.z * 320.0 + vnoise2(vec2(p.x * 8.0, p.z * 32.0)) * 3.1);
-        float broomGroove = (b1 * 0.62 + b2 * 0.38) * broomMask;
-
-        // Tiny pinholes / entrapped air pores
-        float pore = smoothstep(0.84, 0.93, vnoise3(p * 52.0));
-
-        // Base limestone-gray sidewalk concrete color
-        vec3 baseCol = (uLightMode == 1)
-            ? vec3(0.48)
-            : vec3(0.505, 0.492, 0.468);
-        // Slightly denser, slightly cooler-gray troweled edger margin
-        vec3 edgerCol = baseCol * 0.93;
-        vec3 col = mix(baseCol, edgerCol, edgerMask);
-        col *= (0.88 + 0.18 * macroMot + 0.08 * medGrit + 0.05 * fineSand);
-        col += (microSpeck - 0.5) * 0.045;
-        col *= (1.0 - 0.065 * broomGroove * 0.5);
-        col *= (1.0 - 0.22 * pore);
-
-        // Slight darkening near the joint wall (primer / subtle weathering)
-        float jointEdge = smoothstep(0.06, 0.0, lx) * smoothstep(SLAB_H - 0.25, SLAB_H - 0.04, p.y);
-        col *= (1.0 - 0.09 * jointEdge);
-
-        // Normal perturbation for gritty concrete & broom bristles
-        vec3 bump = vec3(
-            vnoise3(p * 54.0 + vec3(1.7, 0.0, 0.0)) - vnoise3(p * 54.0 - vec3(1.7, 0.0, 0.0)),
-            vnoise3(p * 54.0 + vec3(0.0, 1.7, 0.0)) - vnoise3(p * 54.0 - vec3(0.0, 1.7, 0.0)),
-            vnoise3(p * 54.0 + vec3(0.0, 0.0, 1.7)) - vnoise3(p * 54.0 - vec3(0.0, 0.0, 1.7))
-        ) * 0.16;
-
-        // Strong directional Z-gradient for broom ridges on top
-        float bGradZ = (cos(p.z * 165.0 + bWarp) * 0.62 + cos(p.z * 320.0 + 1.0) * 0.38) * broomMask;
-        bump.z += bGradZ * 0.22;
-        bump -= N * dot(bump, N);
-
-        m.N = normalize(N + bump);
-        m.albedo = clamp(col, 0.12, 0.78);
-        m.roughness = clamp(mix(0.86, 0.74, edgerMask) + 0.08 * (1.0 - fineSand), 0.68, 0.95);
-        m.F0 = vec3(0.035);
-        return m;
-    }
-
-    if (matID == MAT_CONCRETE_CUT) {
-        // Front saw-cut concrete cutaway cross-section: exposed coarse & fine aggregate pebbles!
-        vec2 uv = p.xy;
-        vec3 vCoarse = voronoi2(uv * 13.5 + vec2(3.1, 1.7));
-        vec3 vFine   = voronoi2(uv * 32.0 + vec2(7.4, 2.9));
-
-        float edgeCoarse = vCoarse.y - vCoarse.x;
-        float edgeFine   = vFine.y - vFine.x;
-
-        // Only a realistic fraction (~46%) of Voronoi cells are exposed cut stones
-        float isCoarseStone = step(0.52, vCoarse.z) * smoothstep(0.04, 0.14, edgeCoarse);
-        float isFineStone   = step(0.45, vFine.z)   * smoothstep(0.05, 0.16, edgeFine) * (1.0 - isCoarseStone);
-
-        float mortarNoise = fbm2(uv * 16.0);
-        float fineGrain   = vnoise2(uv * 85.0);
-        vec3 mortarCol = (uLightMode == 1)
-            ? vec3(0.40) * (0.90 + 0.18 * mortarNoise)
-            : vec3(0.425, 0.415, 0.398) * (0.90 + 0.18 * mortarNoise);
-
-        // Varied natural river/crushed gravel aggregate colors (slate, basalt, warm chert, quartz)
-        float stoneSeed = fract(vCoarse.z * 17.31);
-        vec3 stoneCol;
-        if (uLightMode == 1) {
-            stoneCol = vec3(mix(0.16, 0.62, stoneSeed));
-        } else if (stoneSeed < 0.32) {
-            stoneCol = vec3(0.24, 0.25, 0.27); // dark basalt/slate
-        } else if (stoneSeed < 0.65) {
-            stoneCol = vec3(0.52, 0.48, 0.42); // warm limestone/chert
-        } else if (stoneSeed < 0.86) {
-            stoneCol = vec3(0.36, 0.34, 0.33); // medium granite
-        } else {
-            stoneCol = vec3(0.64, 0.61, 0.56); // light quartz pebble
-        }
-        stoneCol *= (0.88 + 0.22 * vnoise2(uv * 42.0 + vCoarse.z * 11.0));
-
-        vec3 fineStoneCol = (uLightMode == 1)
-            ? vec3(mix(0.22, 0.56, fract(vFine.z * 11.7)))
-            : mix(vec3(0.30, 0.29, 0.28), vec3(0.55, 0.51, 0.45), fract(vFine.z * 11.7));
-
-        vec3 col = mortarCol;
-        col = mix(col, fineStoneCol, isFineStone * 0.82);
-        col = mix(col, stoneCol, isCoarseStone * 0.94);
-
-        // Occasional entrapped air bugholes in the cut cement paste
-        float bughole = smoothstep(0.86, 0.94, vnoise2(uv * 28.0 + 4.3)) * (1.0 - isCoarseStone);
-        col *= (1.0 - 0.52 * bughole);
-
-        // Subtle diamond-saw kerf micro-striations
-        float sawKerf = sin((uv.x * 0.7 + uv.y * 0.7) * 240.0) * 0.015;
-        col += sawKerf;
-
-        // Micro-bump: stones are slightly smoother & flatter than porous mortar
-        float mortarRoughMask = 1.0 - 0.72 * isCoarseStone - 0.35 * isFineStone;
-        vec2 gB = vec2(
-            vnoise2(uv * 72.0 + vec2(0.05, 0.0)) - vnoise2(uv * 72.0 - vec2(0.05, 0.0)),
-            vnoise2(uv * 72.0 + vec2(0.0, 0.05)) - vnoise2(uv * 72.0 - vec2(0.0, 0.05))
-        ) * 0.14 * mortarRoughMask;
-
-        m.N = normalize(N + vec3(gB.x, gB.y, 0.0));
-        m.albedo = clamp(col, 0.10, 0.74);
-        m.roughness = clamp(mix(0.56, 0.86, mortarRoughMask) + 0.04 * fineGrain, 0.48, 0.92);
-        m.F0 = vec3(0.04);
-        return m;
-    }
-
-    if (matID == MAT_SEALANT) {
-        // Smooth dark-gray polyurethane elastomeric sealant bead
-        // Hero material contrast: glossy-satin smooth rubbery caulk sheen vs gritty matte concrete!
-        float t = clamp(abs(p.x) / jp.halfGap, 0.0, 1.0);
-        float centerNeck = (1.0 - t * t);
-        float stretch = jp.open * centerNeck;
-
-        // Subtle longitudinal tooling lines along Z on the concave top surface
-        float topMask = smoothstep(0.35, 0.85, N.y);
-        float cutMask = smoothstep(0.65, 0.95, N.z);
-        float toolStreak = sin(p.x * 260.0 + vnoise2(vec2(p.x * 18.0, p.z * 4.0)) * 1.4) * 0.5 + 0.5;
-        float microRubber = vnoise3(p * 110.0);
-
-        // Dark charcoal-slate polyurethane albedo (subtle tensile stress-lightening when stretched)
-        vec3 baseSeal = (uLightMode == 1)
-            ? vec3(0.095)
-            : vec3(0.092, 0.097, 0.106);
-        // Very slight lightening & satin shift in the stretched tensile neck
-        baseSeal = mix(baseSeal, baseSeal * 1.24 + vec3(0.012), stretch * 0.65);
-        // Slightly deeper, denser matte-satin interior on the razor-sliced cutaway face
-        baseSeal = mix(baseSeal, baseSeal * 0.86, cutMask * 0.5);
-
-        // Ultra-smooth rubbery normal with barely-perceptible tooling & tension micro-ripples
-        vec3 bump = vec3(0.0);
-        bump.x = (toolStreak - 0.5) * 0.022 * topMask;
-        // Faint transverse tensile strain ripples along Z when stretched
-        bump.z = sin(p.z * 42.0 + p.x * 8.0) * 0.014 * stretch * topMask;
-        bump += (vec3(microRubber) - 0.5) * 0.012;
-        bump -= N * dot(bump, N);
-
-        m.N = normalize(N + bump);
-        m.albedo = baseSeal;
-        // Glossy-satin elastomeric finish on tooled top, slightly more satin on cut cross-section
-        m.roughness = mix(0.24, 0.34, cutMask) + 0.03 * (1.0 - toolStreak) - 0.03 * stretch;
-        m.F0 = vec3(0.048); // Polyurethane elastomer IOR ~1.52
-        // Clearcoat rubbery caulk sheen (strongest on smooth concave top meniscus)
-        m.clearcoat = mix(0.62, 0.25, cutMask);
-        m.clearcoatRough = mix(0.14, 0.24, cutMask);
-        return m;
-    }
-
-    // MAT_BACKER_ROD: Closed-cell polyethylene foam backer rod
-    {
-        float cutMask = smoothstep(0.65, 0.95, N.z);
-        // Fine closed-cell foam bubbles visible on the cut front cross-section
-        vec2 foamUV = (p.xy - vec2(0.0, jp.rodY)) * vec2(1.0, 1.0);
-        vec3 vCell1 = voronoi2(foamUV * 58.0);
-        vec3 vCell2 = voronoi2(foamUV * 125.0 + 5.2);
-
-        float cellWall1 = smoothstep(0.04, 0.16, vCell1.y - vCell1.x);
-        float cellWall2 = smoothstep(0.05, 0.18, vCell2.y - vCell2.x);
-        float cellDimple = mix(1.0, 0.72 + 0.28 * cellWall1 * (0.85 + 0.15 * cellWall2), cutMask);
-
-        // Light-medium cool ash-gray polyethylene foam (reads clearly against dark sealant & shadow)
-        vec3 foamCol = (uLightMode == 1)
-            ? vec3(0.36)
-            : vec3(0.35, 0.365, 0.385);
-        foamCol *= (0.90 + 0.16 * vCell1.z) * cellDimple;
-
-        // Subtle cellular dimple normal perturbation on the cut face
-        vec2 cGrad = vec2(
-            voronoi2((foamUV + vec2(0.002, 0.0)) * 58.0).x - vCell1.x,
-            voronoi2((foamUV + vec2(0.0, 0.002)) * 58.0).x - vCell1.x
-        ) * 14.0 * cutMask;
-
-        m.N = normalize(N + vec3(cGrad.x, cGrad.y, 0.0));
-        m.albedo = clamp(foamCol, 0.14, 0.58);
-        m.roughness = mix(0.62, 0.78, cutMask);
-        m.F0 = vec3(0.036);
-        m.clearcoat = 0.08 * (1.0 - cutMask);
-        m.clearcoatRough = 0.35;
-        return m;
-    }
-}
-
-// ----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping
-// ----------------------------------------------------------------------------
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -728,8 +271,6 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-// ----------------------------------------------------------------------------
-// Lighting rig per uLightMode
 // ----------------------------------------------------------------------------
 void getLights(
     int mode,
@@ -773,130 +314,137 @@ void getLights(
 }
 
 // ----------------------------------------------------------------------------
-// Main rendering & raymarching
-// ----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera setup (uCamMode 0 = hero 3/4 cutaway, 1 = ~2.5x macro cross-section)
-    vec3 ro, ta;
-    float focal;
-    if (uCamMode == 1) {
-        ro    = vec3(0.40, 0.70, 1.54);
-        ta    = vec3(0.00, 0.50, 0.70);
-        focal = 2.65;
-    } else {
-        ro    = vec3(1.14, 1.20, 2.34);
-        ta    = vec3(0.00, 0.37, 0.08);
-        focal = 1.95;
+// Broken stone in a sawn plane: truncate cells by an independent radius,
+// leave a paste film between grains, vary mineral colours within each cut.
+vec3 stone(vec2 uv,float scale,float grain,out float mask){
+    vec3 c=voronoi2(uv*scale);
+    float seed=fract(c.z*53.81);
+    float d=min(.24+.38*seed-c.x,.63*(c.y-c.x)-.028);
+    mask=smoothstep(-.014,.035,d+.047*(grain-.5));
+    vec3 rock=mix(vec3(.065,.07,.073),vec3(.39,.36,.32),c.z);
+    if(c.z>.72)rock=mix(vec3(.22,.164,.118),vec3(.55,.52,.456),seed);
+    return rock*(.78+.37*grain+.19*smoothstep(.69,.78,grain));
+}
+float comb(vec2 uv){
+    float z=uv.y+.014*(fbm2(uv*vec2(3.,6.))-.5);
+    return .58*vnoise2(vec2(uv.x*6.,z*116.))+.42*vnoise2(vec2(uv.x*19.,z*244.));
+}
+vec3 render(vec2 uv){
+    bool macro=uCamMode==1;
+    vec3 ta=macro?vec3(0.,.485,.855):vec3(-.077,.292,.255);
+    vec3 ro=macro?vec3(.24,.98,2.52):vec3(1.06,1.56,3.68);
+    vec3 f=normalize(ta-ro), r=normalize(cross(f,vec3(0,1,0)));
+    vec3 rd=normalize(f*(macro?2.33:1.69)+uv.x*r+uv.y*cross(r,f));
+    float floorT=-ro.y/rd.y;
+    float t=max((SLAB_Z-ro.z)/rd.z,(SLAB_H-ro.y)/rd.y);
+    vec2 hit;
+    for(int i=0;i<128;i++){
+        hit=mapHero(ro+t*rd);
+        if(hit.x<.00008 || t>=floorT)break;
+        t+=hit.x*.94;
     }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + focal * cw);
-
-    // Raymarch combined hero + infinite bench plane (y = 0)
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    vec2 heroHit = vec2(1e5, 0.0);
-
-    for (int i = 0; i < 128; i++) {
-        vec3 p = ro + rd * t;
-        heroHit = mapHero(p);
-        float d = min(heroHit.x, p.y);
-        if (d < 0.0005) {
-            hit = true;
-            break;
+    bool bench=t>=floorT||hit.x>=.00008;
+    vec3 p=ro+rd*(bench?floorT:t);
+    vec3 n=bench?vec3(0,1,0):calcNormal(p);
+    vec3 N=n, albedo;
+    float rough=.8;
+    float x=abs(p.x)-gap;
+    bool seal=false;
+    if(bench){
+        float spot=exp(-.34*dot(p.xz+vec2(1.,.2),p.xz+vec2(1.,.2)));
+        albedo=vec3(.037,.052,.069)*(.43+.85*spot+.12*fbm2(p.xz*8.));
+    }else if(hit.y==MAT_CONCRETE_TOP){
+        float X=sign(p.x)*(x+.763);
+        bool cut=p.z>SLAB_Z-.0051;
+        vec2 st=cut?vec2(X,p.y):vec2(X+sign(X)*(p.y-SLAB_H),p.z);
+        float dust=vnoise2(st*386.);
+        float sand=vnoise2(st*168.);
+        float grit=fbm2(st*47.);
+        float mottling=fbm2(st*5.);
+        float pore=smoothstep(.822,.99,vnoise2(st*55.+7.)+.13*(sand-.5));
+        float pin=smoothstep(.82,.97,sand);
+        float b=0.;
+        vec3 bump=vec3(dust-.5,vnoise2(st*217.+13.)-.5,sand-.5);
+        if(cut){
+            vec2 warped=st+.009*vec2(grit-.5,fbm2(st*58.+5.)-.5);
+            float a,h;
+            vec3 coarse=stone(warped,10.6,grit,a);
+            vec3 fine=stone(warped+7.,32.,sand,h);
+            a*=smoothstep(.007,.046,min(x,SLAB_H-p.y)+.013*(grit-.5));
+            albedo=mix(mix(vec3(.338,.32,.281),fine,.69*h),coarse,a);
+            pore*=1.-a;
+            bump*=.27*(1.-.8*a);
+            rough-=.24*a;
+        }else{
+            float brushed=smoothstep(.10,.128,x+.012*grit)*smoothstep(.76,.96,n.y);
+            b=comb(st);
+            albedo=vec3(.345,.321,.277)*(.83+brushed*(.15+.45*(b-.5)));
+            bump*=.4;
+            bump.z+=brushed*1.75*(comb(st-vec2(0,.002))-comb(st+vec2(0,.002)));
+            albedo*=1.-.26*exp(-max(x,0.)*70.);
         }
-        t += d * 0.92;
-        if (t > tMax) break;
+        albedo*=max(.2,1.+.53*(mottling-.48)+.51*(grit-.48)+.42*(sand-.5)+.43*(dust-.5));
+        albedo*=1.-.64*pore;
+        albedo*=1.-.55*pin;
+        N=normalize(n+bump-n*dot(n,bump));
+    }else if(p.y<crown(p.x)){
+        float rel=p.x/gap;
+        float fy=(p.y-cy)/ry;
+        vec2 cell=vec2(.9*rel,fy*sqrt(max(.001,1.-.81*rel*rel)/max(.001,1.-p.x*p.x/(rx*rx))));
+        vec3 v=voronoi2(cell*21.2+2.+.16*vec2(vnoise2(cell*17.),vnoise2(cell*25.)));
+        float web=1.-smoothstep(.01,.19,v.y-v.x);
+        float micro=vnoise2(cell*57.);
+        albedo=vec3(.29,.323,.35)*(.45+.47*v.z+.28*web+.36*(micro-.5));
+        albedo*=.54+.46*smoothstep(0.,.14,min(1.-length(vec2(p.x/rx,fy)),-x/gap));
+        N=normalize(n+vec3(.44*(v.z-.5),.53*(micro-.5),0));
+    }else{
+        seal=true;
+        float face=smoothstep(.4,.92,n.z);
+        float u=p.x/gap;
+        float skin=vnoise2(vec2(u*38.,p.z*7.));
+        float grain=vnoise2(vec2(u*52.,p.y*390.+p.z*213.));
+        float tooling=vnoise2(vec2(110.*u,p.z*3.5));
+        albedo=vec3(.026,.031,.038)*(.83+.32*grain+.1*strain+.19*tooling);
+        albedo*=1.-.46*exp(-max(p.y-crown(p.x),0.)*380.);
+        N=normalize(n+vec3(.036*(skin-.5)+.016*(tooling-.5),.014*(grain-.5),.016*(grain-.5)));
+        rough=.395+.16*face;
     }
-
-    vec3 col = evalStudioEnv(rd, uLightMode);
-
-    if (hit) {
-        vec3 p = ro + rd * t;
-        vec2 hFinal = mapHero(p);
-        float dHero = hFinal.x;
-        // Rule 2: exact bench classification
-        bool isBench = (p.y <= dHero + 0.001);
-
-        vec3 Ngeom = isBench ? vec3(0.0, 1.0, 0.0) : calcNormal(p);
-        vec3 V = -rd;
-
-        JointParams jp = getJointParams();
-        SurfaceMat mat = evalMaterial(p, Ngeom, hFinal.y, isBench, jp);
-        vec3 N = mat.N;
-
-        // Lighting
-        vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
-        getLights(uLightMode, keyDir, keyCol, fillDir, fillCol, rimDir, rimCol);
-
-        // Rule 3: Hero-only soft shadow with bias p + N * 0.014
-        vec3 shadOrigin = p + Ngeom * 0.014;
-        float shKey  = softShadow(shadOrigin, keyDir, 14.0);
-        float shRim  = softShadow(shadOrigin, rimDir, 10.0);
-        float ao     = calcAO(p, Ngeom);
-
-        // Direct PBR lighting
-        vec3 Lo = vec3(0.0);
-        Lo += shadePBR(N, V, keyDir,  keyCol,  mat.albedo, mat.roughness, mat.F0, mat.clearcoat, mat.clearcoatRough) * shKey;
-        Lo += shadePBR(N, V, fillDir, fillCol, mat.albedo, mat.roughness, mat.F0, mat.clearcoat, mat.clearcoatRough) * (0.45 + 0.55 * ao);
-        Lo += shadePBR(N, V, rimDir,  rimCol,  mat.albedo, mat.roughness, mat.F0, mat.clearcoat, mat.clearcoatRough) * shRim;
-
-        // Studio IBL diffuse + glossy environment reflection (critical for elastomeric sealant sheen!)
-        vec3 envDiff = evalStudioEnv(N, uLightMode) * 0.42 + evalStudioEnv(vec3(0.0, 1.0, 0.0), uLightMode) * 0.16;
-        vec3 R = reflect(-V, N);
-        float NoV = max(dot(N, V), 0.001);
-        vec3 Fenv = F_Schlick(NoV, mat.F0);
-
-        // Roughness-attenuated studio environment reflection
-        vec3 envSpecSharp = evalStudioEnv(R, uLightMode);
-        vec3 envSpecSoft  = evalStudioEnv(normalize(mix(R, N, mat.roughness * 0.72)), uLightMode);
-        vec3 envSpec = mix(envSpecSharp, envSpecSoft, mat.roughness);
-
-        float specOcc = mix(ao, 1.0, 0.35);
-        vec3 ambient = (vec3(1.0) - Fenv) * mat.albedo * envDiff * ao;
-        ambient += Fenv * envSpec * (1.0 - 0.55 * mat.roughness) * specOcc * 0.95;
-
-        // Clearcoat IBL reflection for smooth glossy-satin rubberized caulk
-        if (mat.clearcoat > 0.001) {
-            float cF = 0.04 + 0.96 * pow(clamp(1.0 - NoV, 0.0, 1.0), 5.0);
-            vec3 cEnv = evalStudioEnv(R, uLightMode);
-            ambient += vec3(cF * mat.clearcoat) * cEnv * (1.0 - 0.35 * mat.clearcoatRough) * specOcc * 0.85;
-        }
-
-        // Subtle warm ground-bounce from studio bench onto undersides / joint cavity
-        float bounceMask = clamp(0.5 - 0.5 * N.y, 0.0, 1.0);
-        ambient += mat.albedo * vec3(0.11, 0.11, 0.115) * bounceMask * ao;
-
-        col = Lo + ambient;
-
-        // Gentle studio distance blend on the infinite bench horizon
-        if (isBench) {
-            float fog = smoothstep(3.2, 11.5, t);
-            col = mix(col, evalStudioEnv(rd, uLightMode), fog);
-        }
+    vec3 K,k,F,h,R,rim;
+    getLights(uLightMode,K,k,F,h,R,rim);
+    vec3 base=p+n*.006;
+    float ao=calcAO(p,n);
+    float sk=softShadow(base,K,6.);
+    float sr=softShadow(base,R,5.);
+    vec3 V=-rd;
+    if(seal){
+        float wall=1.-.64*exp(-max(0.,-x)*61.);
+        ao*=wall;
+        sr*=wall*.38;
+        sk*=wall;
     }
-
-    // Exposure & ACES filmic tone mapping (calibrated for hero lum 12..245, 0% clipped/crushed)
-    float exposure = (uLightMode == 2) ? 0.96 : 0.92;
-    col *= exposure;
-    col = acesToneMap(col);
-
-    // Subtle studio vignette
-    float vig = 1.0 - 0.12 * dot(uv, uv);
-    col *= clamp(vig, 0.82, 1.0);
-
-    // Pure grayscale enforcement in lightMode 1
-    if (uLightMode == 1) {
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = vec3(lum);
+    vec3 col=shadePBR(N,V,K,k,albedo,rough,vec3(.035),0.,.3)*sk;
+    col+=shadePBR(N,V,F,h*.63,albedo,rough,vec3(.035),0.,.3)*ao;
+    col+=shadePBR(N,V,R,rim*.68,albedo,rough,vec3(.035),0.,.3)*sr;
+    col+=albedo*vec3(.114,.143,.178)*ao;
+    if(seal){
+        vec3 d=reflect(rd,N);
+        float strip=exp(-89.*(d.x+.18)*(d.x+.18))*smoothstep(.06,.32,d.y);
+        float fres=.043+.957*pow(clamp(1.-dot(N,V),0.,1.),5.);
+        col+=vec3(.79,.89,1.)*fres*(.72*strip+.056)*ao;
     }
-
-    // sRGB gamma encode
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
-    fragColor = vec4(col, 1.0);
+    if(bench){
+        float nearEdge=length(max(vec2(max(-x,x-SLAB_W),abs(p.z)-SLAB_Z),0.));
+        col*=.28+.72*smoothstep(0.,.32,nearEdge);
+    }
+    float pool=exp(-.56*dot(p.xz+vec2(.36,.22),p.xz+vec2(.36,.22)));
+    col*=.77+.54*pool;
+    col=acesToneMap(col*(.98-.19*dot(uv,uv)));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    return pow(max(col,vec3(.00024)),vec3(1./2.2));
+}
+void main(){
+    loadJoint();
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    vec2 d=vec2(.32,.16)/uResolution.y;
+    fragColor=vec4(.25*(render(uv+d)+render(uv-d)+render(uv+vec2(-d.y,d.x))+render(uv+vec2(d.y,-d.x))),1.);
 }

@@ -21,45 +21,21 @@ precision highp float;
 //     * Marschner et al. (2003), ACM TOG https://doi.org/10.1145/882262.882345
 //     * Chiang et al. (2016), CGF https://doi.org/10.1111/cgf.12830
 //     * Kajiya & Kay (1989), SIGGRAPH https://doi.org/10.1145/74333.74361
-//
-// Artistic approximations (flagged explicitly):
-//   - Underlying anatomy is an idealized asymmetric neck-and-shoulder collar
-//     arch rather than a full head/torso mesh, allowing 360-degree inspection of
-//     lock attachment, directional weight, and open perimeter.
-//   - Coarse lock tufts are modeled as curved 3D Voronoi strand bundles with
-//     gravity sag and per-lock S-wave curl, rather than individually simulated
-//     strands.
-//
-// Geometry & coverage method:
-//   - Ray-stepped volumetric curved-tuft lock field over an asymmetric neck
-//     collar SDF (`furBaseSDF`). Unlike dense closed shells (zebra, rex, otter),
-//     the mane uses large, separated, gravity-weighted lock bundles whose
-//     centerlines curve outward from the collar and droop downward/backward with
-//     asymmetric parting and S-wave curl. Each lock tapers to a frayed, curved
-//     tuft tip, producing a deeply broken, open silhouette perimeter with clear
-//     inter-lock air gaps and readable root attachment.
-//
-// Explicit entry points:
-//   FurSpec furSpecDefault()
-//   float   furBaseSDF(vec3 p, FurSpec s)
-//   float   furOuterBound(vec3 p, FurSpec s)
-//   vec3    furFlowDir(vec3 p, vec3 n, FurSpec s)
-//   vec4    furSample(vec3 p, vec3 n, float h, float hNorm, FurSpec s,
-//                     out vec3 tangent, out vec3 albedo, out float rough, out int compId)
-//   vec3    furShadeFibre(vec3 T, vec3 N, vec3 L, vec3 V, vec3 albedo,
-//                         float rough, float shadow, float scatter, int compId)
-//   vec3    furRender(vec3 ro, vec3 rd, FurSpec s)
+precision highp int;
+uniform int uCamMode;
+uniform float uOpen;
+// Projected, stratified grooming on a lateral relief of the head and neck.
 //
 // Supported uniform controls:
 //   uResolution, uTime, uCamPos, uCamTarget, uCamFov
-//   uLightMode  0=Hero studio, 1=Neutral comparable, 2=Grazing, 3=Backlight
+//   uLightMode  0=Warm daylight, 1=Neutral comparable, 2=Grazing, 3=Backlight
 //   uColorMode  0=Natural tawny-to-dark mane, 1=Neutral grayscale, 2=Lock/Undercoat ID
 //   uDensity    [0.35, 2.0] default 1.0 (lock fullness & strand packing)
 //   uLength     [0.35, 2.0] default 1.0 (lock length & gravitational drape)
 //   uModeParam  [0.0, 1.0]  melanism level (0=golden-chestnut, 1=dark melanistic mane)
 //   uSeed       stable disorder seed
-//   uDebugMode  0=Beauty, 1=Tangent, 2=Lock ID, 3=Step budget
-//   uBgColor    negative = default studio backdrop
+//   uDebugMode  0=Beauty, 1=Tangent, 2=Lock ID, 3=layer, length fraction, coverage
+//   uBgColor    negative = default habitat
 // =============================================================================
 
 uniform vec2  uResolution;
@@ -127,6 +103,8 @@ vec3 hash33(vec3 q) {
     q += dot(q, q.yxz + 33.33);
     return fract((q.xxy + q.yxx) * q.zyx);
 }
+// Original 3D field API retained for callers that sample the standalone study.
+// The beauty path below resolves projected hairs instead of marching that volume.
 float vnoise3(vec3 p) {
     vec3 i = floor(p), f = p - i;
     f = f * f * (3.0 - 2.0 * f);
@@ -388,184 +366,246 @@ vec3 furShadeFibre(vec3 T, vec3 N, vec3 L, vec3 V, vec3 albedo,
 
     return diff * shadow + spec * shadow + trans;
 }
-
-// ------------------------------------------------------------------ lighting & backdrop
-void getLights(int mode, out vec3 L1, out vec3 C1, out vec3 L2, out vec3 C2, out vec3 amb) {
-    if (mode == 1) {
-        L1 = normalize(vec3(0.58, 0.72, 0.62));
-        C1 = vec3(1.55);
-        L2 = normalize(vec3(-0.70, 0.35, -0.45));
-        C2 = vec3(0.55);
-        amb = vec3(0.22);
-    } else if (mode == 2) {
-        L1 = normalize(vec3(0.92, 0.18, -0.32));
-        C1 = vec3(2.10, 2.00, 1.88);
-        L2 = normalize(vec3(-0.65, 0.45, 0.55));
-        C2 = vec3(0.24, 0.26, 0.30);
-        amb = vec3(0.11);
-    } else if (mode == 3) {
-        L1 = normalize(vec3(-0.22, 0.45, -0.88));
-        C1 = vec3(2.45, 2.28, 2.05);
-        L2 = normalize(vec3(0.55, 0.35, 0.75));
-        C2 = vec3(0.32, 0.34, 0.38);
-        amb = vec3(0.11);
-    } else {
-        L1 = normalize(vec3(0.60, 0.74, 0.56));
-        C1 = vec3(1.70, 1.60, 1.44);
-        L2 = normalize(vec3(-0.74, 0.36, -0.56));
-        C2 = vec3(0.56, 0.62, 0.74);
-        amb = vec3(0.20, 0.20, 0.22);
-    }
-}
-
-vec3 studioBackdrop(vec3 ro, vec3 rd) {
-    if (uBgColor.x >= 0.0) return uBgColor;
-    float g = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 sky = mix(vec3(0.20, 0.20, 0.21), vec3(0.32, 0.33, 0.35), smoothstep(0.25, 0.9, g));
-    if (rd.y < -0.001) {
-        float tf = (-0.98 - ro.y) / rd.y;
-        if (tf > 0.0 && tf < 18.0) {
-            vec3 fp = ro + rd * tf;
-            float r2 = dot(fp.xz, fp.xz);
-            float sh = 1.0 - 0.50 * exp(-r2 * 0.95);
-            vec3 flr = vec3(0.24, 0.235, 0.225) * sh;
-            return mix(sky, flr, exp(-tf * 0.14));
-        }
-    }
-    return sky;
-}
-
-// ------------------------------------------------------------------ volumetric renderer
-vec3 furRender(vec3 ro, vec3 rd, FurSpec s) {
-    vec3 bg = studioBackdrop(ro, rd);
-
-    float bRad = 0.55 + s.maxLen + s.gravitySag * 0.65;
-    float b = dot(ro, rd);
-    float c = dot(ro, ro) - bRad * bRad;
-    float disc = b * b - c;
-    if (disc < 0.0) return bg;
-    float tNear = max(0.0, -b - sqrt(disc));
-    float tFar  = -b + sqrt(disc);
-    if (tFar <= 0.0) return bg;
-
-    // March to outer lock envelope
-    float t = tNear;
-    bool hitEnv = false;
-    for (int i = 0; i < 48; i++) {
-        float d = furOuterBound(ro + rd * t, s);
-        if (d < 0.003) { hitEnv = true; break; }
-        t += max(d * 0.85, 0.005);
-        if (t > tFar) break;
-    }
-    if (!hitEnv) return bg;
-
-    vec3 L1, C1, L2, C2, amb;
-    getLights(s.lightMode, L1, C1, L2, C2, amb);
-
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 17.0);
-    float stepBase = clamp(s.maxLen / 34.0, 0.006, 0.016);
-    t += jitter * stepBase;
-    vec3 accum = vec3(0.0);
-    float trans = 1.0;
-    int volSteps = 0;
-    bool hitSkin = false;
-    vec3 skinPos = vec3(0.0);
-
-    for (int i = 0; i < 92; i++) {
-        volSteps = i;
-        if (trans < 0.015 || t > tFar) break;
-        vec3 p = ro + rd * t;
-        float dBase = furBaseSDF(p, s);
-
-        if (dBase <= 0.0) {
-            hitSkin = true;
-            skinPos = p - rd * (dBase * 0.5);
-            break;
-        }
-        float localEnv = s.maxLen * (1.12 + smoothstep(0.25, -0.55, p.y) * 0.35);
-        if (dBase > localEnv) {
-            t += max((dBase - localEnv) * 0.72, stepBase * 1.4);
-            continue;
-        }
-
-        float hNorm = clamp(dBase / max(localEnv, 1e-4), 0.0, 1.0);
-        vec3 n = baseNormal(p, s);
-
-        vec3 T, alb;
-        float rough;
-        int compId;
-        vec4 samp = furSample(p, n, dBase, hNorm, s, T, alb, rough, compId);
-
-        if (samp.a > 0.008) {
-            // Directional lock self-shadowing (one cheap offset tap toward key light)
-            vec3 pSh = p + L1 * (s.maxLen * 0.22);
-            float dSh = furBaseSDF(pSh, s);
-            float shOcc = 0.0;
-            if (dSh > 0.0 && dSh < localEnv) {
-                vec3 dummyT, dummyAlb; float dummyR; int dummyId;
-                vec4 shSamp = furSample(pSh, n, dSh, clamp(dSh / localEnv, 0.0, 1.0), s, dummyT, dummyAlb, dummyR, dummyId);
-                shOcc = shSamp.a;
-            }
-            float selfDepth = (1.0 - hNorm) * s.density;
-            float nDotL1 = dot(n, L1);
-            float bodyVis1 = smoothstep(-0.28, 0.28, nDotL1);
-            float sh1 = exp(-1.55 * selfDepth - 1.45 * shOcc) * bodyVis1;
-            float sh2 = exp(-1.15 * selfDepth) * smoothstep(-0.32, 0.35, dot(n, L2));
-
-            // Warm backlit glow through thin outer lock tips
-            float rimScatter = smoothstep(0.25, 0.92, hNorm) * (1.0 - 0.55 * shOcc);
-
-            vec3 lit = furShadeFibre(T, n, L1, -rd, alb, rough, sh1, rimScatter, compId) * C1
-                     + furShadeFibre(T, n, L2, -rd, alb, rough, sh2, rimScatter * 0.45, compId) * C2
-                     + alb * amb * mix(0.32, 1.0, hNorm);
-
-            if (uDebugMode == 1) lit = T * 0.5 + 0.5;
-            else if (uDebugMode == 2) lit = compId == 1 ? vec3(0.85, 0.52, 0.20) : vec3(0.25, 0.45, 0.72);
-            else if (uDebugMode == 3) lit = vec3(float(volSteps) / 92.0, hNorm, 0.2);
-
-            float sigmaT = samp.a * 48.0 * (0.25 / max(s.maxLen, 0.08));
-            float alpha = 1.0 - exp(-sigmaT * stepBase);
-            accum += trans * alpha * lit;
-            trans *= (1.0 - alpha);
-        }
-
-        t += stepBase;
-    }
-
-    if (hitSkin && trans > 0.01) {
-        vec3 n = baseNormal(skinPos, s);
-        vec3 skinCol = (s.colorMode == 1) ? vec3(0.18)
-                     : vec3(0.14, 0.09, 0.05);
-        float nl1 = max(dot(n, L1), 0.0);
-        float nl2 = max(dot(n, L2), 0.0);
-        vec3 skinLit = skinCol * (C1 * nl1 * 0.28 + C2 * nl2 * 0.25 + amb * 0.38);
-        accum += trans * skinLit;
-        trans = 0.0;
-    }
-
-    return accum + trans * bg;
-}
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
-
-void main() {
-    FurSpec s = furSpecDefault();
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / max(uResolution.y, 1.0);
-
-    vec3 ro = uCamPos;
-    vec3 fwd = normalize(uCamTarget - ro);
-    vec3 right = normalize(cross(fwd, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(right, fwd);
-    float f = 1.0 / tan(radians(clamp(uCamFov, 15.0, 75.0)) * 0.5);
-    vec3 rd = normalize(fwd * f + right * uv.x + up * uv.y);
-
-    vec3 col = furRender(ro, rd, s);
-    if (uDebugMode == 0) {
-        col = acesToneMap(col);
-        col = pow(col, vec3(1.0 / 2.2));
-    }
-    fragColor = vec4(col, 1.0);
+float S(float a,float b,float x){return smoothstep(0.,1.,(x-a)/(b-a));}
+float sq(float a){return a*a;}
+float n(vec2 p){
+ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+ return mix(mix(hash12(i),hash12(i+vec2(1,0)),f.x),mix(hash12(i+vec2(0,1)),hash12(i+1.),f.x),f.y)-.5;
+}
+float hill(vec2 p,float x,float y,float w,float h){
+ vec2 d=(p-vec2(x,y))/vec2(w,h);return exp(-dot(d,d));
+}
+float ridge(float x){
+ return 195.+.00078*sq(x-340.)+36.*S(550.,880.,x)+22.*sin(x*.009);
+}
+float back(float x){return 492.+.00076*sq(x-1090.)+16.*sin(x*.015);}
+float ear(vec2 p){
+ vec2 q=p-vec2(352,263);
+ q.x+=.25*q.y+.0019*q.y*q.y;
+ return (length(q/vec2(117,110))-1.)*112.+3.*sin(q.x*.038+q.y*.02)+.035*q.y;
+}
+float border(vec2 r){return min(r.x-234.-52.*sin(r.y*.009)-.14*(430.-r.y),817.-r.x+.15*r.y+42.*sin(r.y*.011));}
+vec3 habitat(vec2 p){
+ if(uBgColor.x>=0.&&(uCamFov>0.||length(uBgColor)>0.))return uBgColor;
+ float a=n(p/250.)+.48*n(p/110.)+.14*n(p/45.);
+ return mix(vec3(.111,.151,.104),vec3(.89,.846,.71),S(-.45,.57,a+.14-p.y*.00086+.12*n(p/64.)));
+}
+float px,phase;
+vec3 coat(vec2 p,float a,vec3 col){
+ vec2 t=vec2(cos(a),sin(a)),b=vec2(-t.y,t.x);
+ float h=0.;
+ for(int i=-4;i<=4;i++){
+ vec2 q=p+float(i)*t*1.35;
+ h+=n(q*.74)+.46*n(q*.32);
+ }
+ return col*(1.+h*.084+.13*n(p*.044));
+}
+// Foreshortened orbital opening and tear marking at the edge of the crop.
+vec3 temple(vec2 p,vec3 c){
+ vec2 q=p-vec2(64.,456.);
+ float x=q.x,y=q.y+.15*x;
+ float tear=abs(x+47.+.47*y+.0016*sq(y));
+ float grain=6.*n(p*.28)+12.*n(p*.066);
+ float hood=hill(p,53.,414.,96.,18.);
+ c*=1.-.58*hood-.38*hill(p,92.,450.,85.,29.);
+ c=mix(c,vec3(.917,.79,.607)*(1.+grain*.034),.96*hill(p,69.,494.,63.,25.));
+ float line=abs(y-3.*sin(x*.041)+.003*sq(max(0.,x)))+max(-13.,x)*.25+grain;
+ c=mix(c,vec3(.11,.073,.05)*(1.+grain*.073),S(42.,22.,line)*S(102.,44.,x)*S(-90.,-38.,x));
+ c*=1.-.78*S(21.,5.,tear+grain)*S(-2.,16.,y)*S(137.,37.,y);
+ float lid=max(-y-13.+.007*sq(x-4.)+1.8*sin(.083*x),y-18.+.009*sq(x-1.)-2.2*sin(.089*x));
+ vec3 skinTone=vec3(.054,.042,.035)+.054*exp(-abs(lid-5.+grain*.32)*.44)*S(-5.,9.,y)+.028*n(p*.4);
+ float rad=length(vec2((x+14.)*1.06,y+4.));
+ vec3 iris=vec3(.68,.405,.142)*S(36.,27.,rad)*S(12.,14.,rad)*(.14+.56*S(-13.,16.,y)+.18*n(p/2.)+.045*sin(42.*atan(y+4.,x+14.001)+5.*n(p/6.)));
+ vec3 globe=vec3(.039,.029,.024)+iris;
+ globe+=vec3(.22,.251,.283)*hill(p,56.,447.,21.,5.)+.69*hill(p,43.,448.,3.,1.8)+.31*hill(p,48.,449.,1.,1.);
+ return mix(c,mix(skinTone,globe,S(2.,-1.,lid+grain*.22)),S(11.,5.,lid+grain*.6));
+}
+vec3 skin(vec2 p){
+ float y=p.y,x=p.x;
+ float e=ear(p);
+ float h=y-min(ridge(x),back(x));
+ float a=.46+.5*sin(y*.015+x*.006)+.55*n(p/95.);
+ float d=border(p)+n(p/43.)*46.;
+ float val=.72+.29*hill(p,41.,325.,154.,79.)-.43*hill(p,35.,425.,128.,54.)+.34*hill(p,70.,530.,140.,86.)-.25*hill(p,136.,684.,129.,83.)-.46*hill(p,983.,682.,118.,277.)+.19*hill(p,1140.,618.,106.,160.)+.285*exp(-abs(h)*.022)-.25*hill(p,1108.,837.,127.,159.);
+ vec3 c=mix(vec3(.85,.635,.387)*val,vec3(.29,.176,.106)*(.75+.64*n(p/120.)),S(-50.,32.,d));
+ c=coat(p,a,c)*(.55+.45*S(-3.,84.,e));
+ if(x<185.&&y>296.){
+ c=temple(p,c);
+ float fold=y-393.+.23*x-6.*sin(x*.034);
+ c*=1.-.22*exp(-sq(fold/9.)-sq((x-56.)/82.));
+ for(int i=0;i<14;i++){
+ vec3 z=hash33(vec3(i,22,79));
+ float t=(97.+48.*z.z-x)/(57.+84.*z.y);
+ float line=y-393.-25.*z.x+t*(111.*z.y+30.)-t*t*45.;
+ c=mix(c,vec3(.96,.826,.621),S(0.,.3,t)*S(1.,.52,t)*S(.54+px,0.,abs(line))*.30/max(.78,px));
+ }
+ }
+ c=mix(habitat(p),c,S(-4.,5.,h+6.*n(p*.24)));
+ float r=e+6.*n(p/16.)+4.*n(p/3.);
+ vec3 fur=mix(vec3(.082,.056,.043),vec3(.87,.652,.414),S(-26.,-4.,r+max(0.,y-269.)*.43+27.*n(p/49.)+19.*sin(x*.022+y*.012)));
+ fur+=vec3(.34,.215,.126)*hill(p,249.,305.,64.,77.);
+ fur+=vec3(.118,.082,.067)*hill(p,329.,203.,55.,51.)+.12*hill(p,409.,278.,29.,54.);
+ fur*=.64+.58*S(342.,182.,y);
+ return mix(c,coat(p,1.45+.007*(x-352.),fur),S(3.,-3.,r)*S(356.,297.,y+34.*n(p/35.)));
+}
+// Short overlapping hairs along the helix, brow and upper back.
+vec3 brush(vec2 p,vec3 c,float id){
+ vec2 grid=floor(p/9.);
+ for(int j=-4;j<=4;j++)for(int i=-4;i<=4;i++){
+ vec2 k=grid+vec2(i,j);
+ vec3 z=hash33(vec3(k,id));
+ vec2 r=(k+z.xy)*9.;
+ float e=ear(r);
+ float h=r.y-min(back(r.x),ridge(r.x));
+ bool pinna=e<0.&&r.y<342.+34.*n(r/42.);
+ if(!pinna&&(h<0.||border(r)>13.||e<10.))continue;
+ float a=pinna?-1.44+(r.x-355.)*.011:.36+.58*sin(r.y*.015+r.x*.006);
+ if(h<40.&&!pinna)a=-.32;
+ a+=.76*(z.z-.5);
+ vec2 T=vec2(cos(a),sin(a));
+ float t=dot(p-r,T)/(7.+13.*z.y);
+ if(t<0.||t>1.)continue;
+ float u=dot(p-r,vec2(-T.y,T.x))-t*t*6.*(z.x-.5);
+ if(abs(u)>7.)continue;
+ float hair=hash13(vec3(k,id));
+ float m=abs(u);
+ float aa=max(px,.6);
+ float alpha=S(7.,2.,abs(u))*S(.0,.16,t)*S(1.,.5,t)*S(.4+aa,0.,m)*.235/max(.86,aa);
+ float key=pinna?S(-29.,2.,e)+S(254.,344.,r.y)*.46:.58;
+ vec3 tone=mix(vec3(.081,.055,.043),vec3(.905,.702,.452),min(key,1.))*(.52+hair);
+ if(!pinna)alpha*=.55*S(36.,66.,length((p-vec2(63,456))*vec2(.78,1.65)));
+ c=mix(c,tone,alpha);
+ }
+ return c;
+}
+// Resolve each bundle in the tangent frame of a fixed follicle group.
+vec3 layer(vec2 p,vec3 c,float stride,float id,FurSpec s){
+ vec2 tile=floor(p/stride);
+ for(int j=-6;j<=6;j++)for(int i=-6;i<=6;i++){
+ vec2 cell=tile+vec2(i,j);
+ vec3 z=hash33(vec3(cell,id+s.seed));
+ vec2 r=(cell+z.xy)*stride;
+ vec2 v=(p-r)/stride;
+ if(dot(v,v)>35.8)continue;
+ float h=r.y-ridge(r.x);
+ float edge=border(r);
+ bool crest=id>7.;
+ if(crest){if(h>95.||r.x<136.||r.x>785.)continue; edge=44.;}
+ if(h<0.||edge< -34.||ear(r)<0.&&r.y<313.)continue;
+ vec3 f=hash33(vec3(cell.yx,id+17.+s.seed));
+ float crown=S(164.,-8.,h);
+ float side=S(484.,152.,r.x);
+ float ang=1.23-.62*S(400.,770.,r.x)-1.61*crown+.23*sin(r.y*.011+r.x*.008)+1.12*n(r/99.)+.83*(f.x-.5);
+ if(crest)ang=-.62+.75*(f.x-.5)+.005*h+.33*n(r/52.);
+ vec2 T=vec2(cos(ang),sin(ang));
+ float len=(2.45+1.38*z.z)*mix(.78,1.,S(0.,76.,edge))*mix(.88,1.,crown)*clamp(sqrt(4.*s.maxLen),.59,1.16);
+ float t=dot(T,v)/len;
+ if(t<0.||t>1.)continue;
+ float g=phase-r.x*.004-r.y*.002-1.06*t+.42*f.y;
+ float wind=(.043+.194*sin(g)+.083*sin(2.*g-.83)+.039*sin(3.*g+f.x))*t*t;
+ float y=dot(v,vec2(-T.y,T.x))-len*(t*t*(.24*T.x+.36*(f.y-.5))-wind+.042*t*sin(t*7.+f.z*6.));
+ float w=(.32+.41*f.z)*(.69+.31*t);
+ if(abs(y)>w)continue;
+ float band=y/w;
+ float freq=stride*w*sqrt(s.density)*.59;
+ float u=band*freq;
+ float tip=0.,fibre=0.;
+ float aa=min(2.4,max(.44,px)*.71*sqrt(s.density));
+ for(int k=-4;k<=4;k++){
+ float lane=floor(u)+float(k);
+ vec3 hair=hash33(vec3(lane,cell.x+id*17.,cell.y));
+ float dist=u-lane-hair.x-(hair.y-.5)*t*3.7-.35*sin(t*9.+hair.z*6.);
+ float ww=(.13+.16*hair.x)*(1.-.54*t);
+ float mass=S(aa+ww,0.,abs(dist))*ww/(aa+ww)*1.92*S(1.,.77,t+.32*hair.y);
+ tip+=mass;
+ fibre+=mass*(.41+1.28*hair.z);
+ }
+ fibre=(fibre+.09)/(tip+.09);
+ tip=min(1.,tip+.09*S(.96,.42,t));
+ float alpha=S(1.,.33,abs(band))*S(0.,.23,t)*tip*S(-34.,18.,edge)*.99;
+ if(crest)alpha*=S(-2.,14.,ear(p))*S(94.,22.,h)*S(115.,212.,r.x);
+ float key=.38+.32*crown+.105*side+.37*n(r/122.)+.14*hill(r,579.,445.,104.,112.)-.2*hill(r,375.,335.,119.,90.)-.33*S(460.,854.,r.y)+.48*(z.z-.5);
+ key+=.31*t+.09*f.x-.09*abs(band)-.49*s.melanism;
+ vec3 col=mix(vec3(.069,.046,.04),vec3(.639,.433,.256),S(.05,1.,key));
+ col+=vec3(.33,.37,.35)*S(.74,1.37,key);
+ col*=vec3(1.,1.02,1.065)*fibre*(.72+.28*S(0.,.39,t));
+ if(s.lightMode==2)col*=.56+.76*abs(T.x);
+ if(s.lightMode==3)col*=.46+.92*crown;
+ if(uDebugMode==1)col=vec3(.5+.5*T,.5);
+ if(uDebugMode==2||s.colorMode==2)col=f;
+ if(uDebugMode==3)col=vec3(id/9.,t,alpha);
+ c=mix(c,col,alpha);
+ }
+ return c;
+}
+// Isolated, often sun-bleached guard hairs with a delayed tip response.
+vec3 guards(vec2 p,vec3 c,float stride,float id,FurSpec s){
+ vec2 grid=floor(p/stride);
+ for(int j=-8;j<=8;j++)for(int i=-8;i<=8;i++){
+ vec2 k=grid+vec2(i,j);
+ vec3 z=hash33(vec3(k,id+s.seed));
+ vec2 r=(k+z.xy)*stride;
+ vec2 d=p-r;
+ float h=r.y-ridge(r.x);
+ if(h<0.||border(r)<-18.||(ear(r)<6.&&r.y<325.))continue;
+ vec3 f=hash33(vec3(k.yx,-id));
+ float a=1.24-.58*S(314.,815.,r.x)-1.57*S(172.,-37.,h)+1.06*(z.z-.5)+n(r/92.);
+ vec2 T=vec2(cos(a),sin(a));
+ float len=stride*(3.4+2.37*f.z)*clamp(sqrt(s.maxLen*4.),.62,1.);
+ float t=dot(d,T)/len;
+ if(t<=0.||t>=1.)continue;
+ float g=phase-r.x*.004-r.y*.002-1.21*t+.45*f.y;
+ float perp=dot(d,vec2(-T.y,T.x))-len*t*(t*(.26*T.x+.37*(f.x-.5)-.038-.21*sin(g)-.09*sin(2.*g-.82))+.043*sin(t*6.6+6.*f.y)+.013*sin(t*14.+z.y*5.));
+ float alpha=S(0.,.18,t)*S(1.,.65,t)*S(.35+px,0.,abs(perp))*(.133+.109*z.x)/max(.86,px);
+ vec3 tone=mix(vec3(.114,.062,.035),vec3(.84,.682,.504),S(.25,.97,f.y+.21*t-.32*S(388.,845.,r.y)));
+ c=mix(c,tone,alpha);
+ }
+ return c;
+}
+vec3 furRender(vec3 ro,vec3 rd,FurSpec s){
+ vec2 p=(ro.xy+rd.xy*ro.z/max(.05,-rd.z));
+ vec3 c=skin(p);
+ c=brush(p,c,13.);
+ for(int k=0;k<7;k++)c=brush(p,c,float(k)+29.);
+ float height=p.y-min(back(p.x),ridge(p.x));
+ float wrap=S(118.,-12.,min(height,ear(p)));
+ if(s.lightMode==3)c*=mix(.62,1.16,wrap);
+ if(s.lightMode==2)c*=mix(.75,1.1,S(1040.,240.,p.x));
+ c=layer(p,c,19.,8.,s);
+ c=layer(p,c,23.,9.,s);
+ c=layer(p,c,48.,1.,s);
+ c=layer(p,c,42.,2.,s);
+ c=layer(p,c,33.,3.,s);
+ c=layer(p,c,24.,4.,s);
+ c=layer(p,c,37.,5.,s);
+ c=layer(p,c,56.,6.,s);
+ for(int i=0;i<4;i++) c=guards(p,c,24.+float(i)*3.,float(i)+31.,s);
+ return c;
+}
+void main(){
+ FurSpec s=furSpecDefault();
+ vec2 uv=(gl_FragCoord.xy-.5*uResolution)*vec2(1,-1)/uResolution.y;
+ float zoom=uCamMode==1?.4:1.;
+ float f=uCamFov>0.?tan(radians(clamp(uCamFov,15.,75.))*.5)/.2773:1.;
+ vec3 cam=uCamPos-uCamTarget;
+ vec2 center=uCamMode==1?vec2(433,285):vec2(600,450);
+ if(length(cam)>.001){
+ center+=vec2(260,-260)*uCamTarget.xy+vec2(116,-96)*normalize(cam).xy;
+ f*=length(cam)/2.52;
+ }
+ px=900.*zoom*f/uResolution.y;
+ phase=TAU*fract(uTime/3.);
+ vec3 c=furRender(vec3(center,900.*zoom*f),vec3(uv,-1.),s);
+ if(uDebugMode==0&&uColorMode!=2){
+ c+=vec3(.015,.024,.036)*S(.48,.04,c.r);
+ c*=vec3(1.03,1.007,.958);
+ c=max(c,vec3(.021));
+ c=mix(c/(1.+max(c-.84,0.)),pow(acesToneMap(c*c*.78),vec3(.4545)),.31);
+ }
+ if(s.lightMode==1||s.colorMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+ fragColor=vec4(c,1.);
 }

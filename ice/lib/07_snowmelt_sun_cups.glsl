@@ -8,6 +8,8 @@ precision highp int;
 uniform vec2 uResolution;
 uniform int uLightMode; // 0 studio, 1 neutral, 2 grazing, 3 backlit
 uniform int uCamMode;   // 1 macro
+uniform float uTime;
+uniform float uOpen;
 out vec4 fragColor;
 
 // A smooth shoulder preserves separation between the brightest ice facets.
@@ -29,96 +31,101 @@ float noise2(vec2 p) {
     return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
                mix(hash(i+vec2(0,1)),hash(i+1.0),f.x),f.y);
 }
-vec2 sceneCoord() {
-    return (2.0*gl_FragCoord.xy-uResolution)/max(1.0,min(uResolution.x,uResolution.y));
+// One unit is the characteristic cup spacing. Neighbouring melt fronts
+// meet at narrow divides, softened by erosion along the crest.
+float bed(vec2 p){
+    return .32*sin(.62*p.x+.37*p.y)+.27*(noise2(.49*p+7.)-.5);
 }
-
-float fbm(vec2 p) {
-    mat2 twist = mat2(1.68,1.20,-1.20,1.68);
-    float sum = 0.0, amplitude = .53;
-    for(int i=0;i<4;i++) {
-        sum += amplitude*noise2(p);
-        p = twist*p+vec2(3.2,7.1);
-        amplitude *= .5;
+float relief(vec2 p){
+    vec2 q=p+vec2(-.21*p.y,0.);
+    q+=.61*(vec2(noise2(.78*p),noise2(.78*p+12.))-.5);
+    q+=.096*(vec2(noise2(p*3.2),noise2(p*3.2+3.))-.5);
+    float a=2.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 id=floor(q)+vec2(i,j);
+        vec2 d=q-id-.5-.81*(vec2(hash(id+1.3),hash(id+3.8))-.5);
+        float b=dot(d,d)*(.85+.28*hash(id+2.))+.115*hash(id+5.);
+        float f=max(0.,1.-abs(a-b)/.083);
+        a=min(a,b)-.02075*f*f;
     }
-    return sum;
+    return (.64+.31*noise2(p*.56+31.))*(sqrt(.157+a)-.43)+.024*(noise2(7.*p)-.5)+.012*(noise2(17.*p)-.5)+.005*(noise2(37.*p)-.5);
 }
-
-// Normal taps and consecutive march steps often use the same nine
-// basins. Cache their centres and curvatures per fragment.
-vec2 cachedCell;
-bool populated = false;
-mat3 centresX, centresY, curvature;
-void prepareBasins(vec2 cell) {
-    if (populated && all(equal(cachedCell, cell))) return;
-    populated = true;
-    cachedCell = cell;
-    for(int j=0;j<3;j++) for(int i=0;i<3;i++) {
-        vec2 id = cell+vec2(i-1,j-1);
-        vec2 centre = id+.5+.76*(vec2(hash(id+1.3),hash(id+3.8))-.5);
-        centresX[j][i] = centre.x;
-        centresY[j][i] = centre.y;
-        curvature[j][i] = .83+.35*hash(id+4.6);
-    }
-}
-float terrain(vec2 p) {
-    vec2 q = p*2.8;
-    q += .46*vec2(noise2(q*.64),noise2(q*.64+5.1));
-    float basin = 4.0;
-    prepareBasins(floor(q));
-    for(int j=0;j<3;j++) {
-        vec3 dy = q.y-centresY[j];
-        vec3 dx = q.x-centresX[j]+.19*dy;
-        vec3 curves = (dx*dx+dy*dy)*curvature[j];
-        for (int i=0;i<3;i++) {
-            float blend = max(.0,.11-abs(basin-curves[i]))/.11;
-            basin = min(basin,curves[i])-.0275*blend*blend;
+float heightAt(vec2 p){return bed(p)+relief(p);}
+vec3 intersectSnow(vec3 ro,vec3 rd){
+    float t=(1.45-ro.z)/rd.z, prev=t;
+    for(int i=0;i<512;i++){
+        vec3 p=ro+rd*t;
+        float gap=p.z-heightAt(p.xy);
+        if(gap<.00025){
+            if(gap<0.)for(int j=0;j<12;j++){
+                float m=.5*(prev+t);
+                vec3 s=ro+rd*m;
+                if(s.z<heightAt(s.xy))t=m;else prev=m;
+            }
+            break;
         }
+        prev=t;
+        t+=gap/(1.15*length(rd.xy)-rd.z);
     }
-    float rolling = .126*sin(1.26*p.x+.49*p.y)+.074*sin(2.3*p.y-.67*p.x);
-    return rolling+.183*(1.0-exp(-3.6*basin))+.0065*noise2(p*26.0);
+    return ro+rd*t;
 }
-float traceHeight(vec3 ro,vec3 rd,out float h) {
-    float t = (.53-ro.z)/rd.z;
-    for(int i=0;i<43;i++) {
-        vec3 p = ro+t*rd;
-        h = terrain(p.xy);
-        float gap = p.z-h;
-        if(gap<.0018) return t;
-        t += max(.001,gap/(.85-rd.z));
+float shadow(vec3 p, vec3 l){
+    float v=1.,s=.023;
+    for(int i=0;i<52;i++){
+        float gap=p.z+.003+l.z*s-heightAt(p.xy+l.xy*s);
+        v=min(v,smoothstep(-.031,.046,gap/(.21+s))+smoothstep(2.,3.,s));
+        if(v<.001||s>3.)break;
+        s+=clamp(.7*gap,.018+.038*s,.29);
     }
-    h = terrain((ro+t*rd).xy);
-    return t;
+    return v;
 }
-float trace(vec3 ro,vec3 rd) {float h; return traceHeight(ro,rd,h);}
-void main() {
-    vec2 uv = sceneCoord();
-    if (uCamMode == 1) uv = .4*uv + vec2(.04,-.31);
-    vec3 ro = vec3(.16,-1.8,1.12);
-    vec3 rd = normalize(vec3(.60*uv.x,1.1,-.80+.32*uv.y));
-    if(rd.z>-.04) {fragColor=resolveSnow(vec3(.76,.84,.88));return;}
-    float h;
-    float t = traceHeight(ro,rd,h);
-    vec3 p = ro+t*rd;
-    float e = max(.002,min(.015,.0009*t));
-    vec3 n = normalize(vec3(terrain(p.xy-vec2(e,0))-terrain(p.xy+vec2(e,0)),
-                            terrain(p.xy-vec2(0,e))-terrain(p.xy+vec2(0,e)),2.0*e));
-    vec3 sun = normalize(uLightMode == 2 ? vec3(-.92,.32,.16) :
-                         uLightMode == 3 ? vec3(.24,.84,.37) : vec3(-.68,.42,.49));
-    float visibility = 1.0;
-    for(int i=1;i<=7;i++) {
-        float stepLength = .030*float(i)*float(i)*.52;
-        float clearance = h+.008+sun.z*stepLength-terrain(p.xy+sun.xy*stepLength);
-        visibility = min(visibility,smoothstep(-.018,.023,clearance));
-        if (visibility == 0.0) break;
+float crust(vec2 p){
+    p+=.007*vec2(noise2(p*51.),noise2(p*46.+4.));
+    vec2 q=mat2(.8,.6,-.6,.8)*p;
+    return .0026*noise2(q*33.)+.0014*noise2(p*71.)+.0009*noise2(q*154.)+.0006*noise2(p*287.);
+}
+void main(){
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    vec3 ro=vec3(.32,-3.07,2.44);
+    vec3 fw=normalize(vec3(0,1,-.83));
+    if(uCamMode==1)uv=.4*uv+vec2(.166,-.046);
+    vec3 rd=normalize(fw+1.01*(vec3(uv.x,0,0)+uv.y*vec3(0,-fw.z,fw.y)));
+    vec3 p=intersectSnow(ro,rd);
+    vec2 x=p.xy;
+    float r=relief(x);
+    float e=.006;
+    vec2 d=vec2(e,0);
+    vec3 n=normalize(vec3(heightAt(x-d)-heightAt(x+d),heightAt(x-d.yx)-heightAt(x+d.yx),2.*e));
+    float px=length(ro-p)*(uCamMode==1?.4:1.)/uResolution.y;
+    vec2 k=vec2(max(.0018,px*.65),0.);
+    vec2 slope=vec2(crust(x-k)-crust(x+k),crust(x-k.yx)-crust(x+k.yx))/(2.*k.x);
+    vec3 ns=normalize(n+vec3(slope,0));
+    float phase=6.2831853*fract(uTime/3.);
+    float a=(uLightMode==3?1.44:2.40)+.64*sin(phase);
+    float elevation=(uLightMode==2?.18:uLightMode==3?.32:.49)+.115*cos(phase);
+    vec3 l=normalize(vec3(cos(a),sin(a),elevation));
+    float vis=shadow(p,l);
+    // Enclosure and bounce at two length scales
+    float rim=0.;
+    for(int i=0;i<6;i++){
+        float b=float(i)*1.04719755;
+        vec2 dir=vec2(cos(b),sin(b));
+        rim+=max(0.,max((heightAt(x+.18*dir)-p.z)/.18,(heightAt(x+.43*dir)-p.z)/.43));
     }
-    float localDepth = h-.126*sin(1.26*p.x+.49*p.y)-.074*sin(2.3*p.y-.67*p.x);
-    float snowGrain = fbm(p.xy*118.0);
-    float light = max(dot(sun,n),0.0)*visibility;
-    vec3 shade = mix(vec3(.47,.61,.73),vec3(.61,.72,.79),smoothstep(.0,.14,localDepth));
-    vec3 snow = shade+vec3(.39,.30,.19)*light+.048*light;
-    float dirt = smoothstep(.64,.83,snowGrain+.13*noise2(p.xy*23.0))*smoothstep(.22,.67,noise2(p.xy*2.2))*(1.0-smoothstep(.022,.082,localDepth));
-    snow *= 1.0-.33*dirt;
-    snow += .051*(snowGrain-.5)+.075*light*pow(noise2(p.xy*213.0),7.0);
-    fragColor = resolveSnow(snow);
+    float skyView=exp(-rim*.32);
+    float openSky=smoothstep(.06,.31,r);
+    float direct=max(0.,dot(ns,l))*vis;
+    float wrap=smoothstep(-.36,.42,dot(n,l))*(.25+.75*vis);
+    vec3 sky=mix(vec3(.16,.36,.53),vec3(.53,.67,.80),skyView)*(.87+.13*n.z);
+    sky+=vec3(.088,.084,.07)*openSky;
+    vec3 snow=sky+vec3(.61,.43,.24)*direct+vec3(.135,.107,.073)*wrap;
+    vec2 grainUV=mat2(.92,.39,-.39,.92)*x+.002*vec2(noise2(x*84.),noise2(x*107.));
+    float grain=noise2(261.*grainUV);
+    float damp=(1.-smoothstep(.028,.115,r)) * smoothstep(.32,.76,noise2(1.3*x+4.));
+    float silt=smoothstep(.71,.92,.57*grain+.26*noise2(x*65.)+.25*noise2(x*12.));
+    snow*=1.-damp*(.083+.31*silt);
+    vec3 halfV=normalize(l-rd);
+    float sparkle=pow(max(0.,dot(ns,halfV)),75.)*vis;
+    snow+=.115*(dot(ns-n,l))+.095*(grain-.5)+sparkle*(.05+1.95*smoothstep(.73,.95,grain));
+    fragColor=resolveSnow(snow);
 }

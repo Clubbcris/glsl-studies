@@ -1,13 +1,14 @@
 #version 300 es
 // Hash adapted from David Hoskins, Hash without Sine. See THIRD_PARTY_NOTICES.md.
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-plants-lib-12-birch-bark
-// Paper birch with lifting periderm and transverse lenticels. uResolution only.
+// Paper birch | raking woodland light. Filmic curve by Krzysztof Narkowicz.
 precision highp float;
+precision highp int;
 uniform vec2 uResolution;
+uniform float uTime,uOpen;
+uniform int uLightMode,uCamMode;
 out vec4 fragColor;
-
-float pixel(){ return 2.0 / min(uResolution.x, uResolution.y); }
-vec2 screen(){ return (gl_FragCoord.xy - 0.5*uResolution)*pixel(); }
+float px;
 float sat(float x){ return clamp(x,0.0,1.0); }
 float hash(vec2 p){
     vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
@@ -22,98 +23,178 @@ float noise2(vec2 p){
 float fbm(vec2 p){
     return .56*noise2(p)+.28*noise2(p*2.07+11.)+.16*noise2(p*4.13-5.);
 }
-float cover(float d){
-    float aa=max(.00001,min(fwidth(d),.2))*.65;
-    return 1.-smoothstep(-aa,aa,d);
-}
-mat2 turn(float a){ float c=cos(a),s=sin(a); return mat2(c,s,-s,c); }
-
-float pores(vec2 p){
-    float marks=0.;
-    // Sparse, irregular groups; each cork rupture has tapered torn ends.
-    for(int band=0;band<2;band++){
-        float b=float(band);
-        vec2 g=p*vec2(2.8+2.*b,14.+17.*b);
-        g.y+=.27*sin(2.1*p.x+1.8*p.y)+.10*noise2(p*4.);
-        g.x+=hash(vec2(floor(g.y),b))*12.;
-        vec2 id=floor(g);vec2 v=fract(g)-.5;
-        float k=hash(id+13.),len=.04+.39*k*k;
-        float h=(.018+.106*k)*(1.-pow(sat(abs(v.x)/len),1.5));
-        float d=max(abs(v.x)-len,abs(v.y+.18*(hash(id+7.)-.5)+.023*sin(v.x*18.))-h);
-        marks=max(marks,cover(d)*smoothstep(.24,.72,k));
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float edge(float x){return smoothstep(-px*.65,px*.65,x);}
+float n(vec2 p){return fbm(p)-.5;}
+vec3 woods(vec2 p){
+    float f=fbm(p*2.7+5.)+.14*p.y;
+    vec3 c=mix(vec3(.012,.023,.019),vec3(.21,.29,.075),smoothstep(.25,.94,f));
+    for(int i=0;i<5;i++){
+        float k=float(i);
+        float x=p.x+.12*p.y*sin(k*8.)+1.38-.66*k;
+        c=mix(c,vec3(.044,.046,.03)*(.55+.6*f),.86*bell(x/.145));
     }
-    return marks;
+    for(int i=0;i<3;i++){
+        vec2 g=p*(3.1+1.74*float(i))+13.2*float(i);
+        vec2 id=floor(g),v=fract(g)-.5;
+        float r=hash(id);
+        float d=length(v+.37*(vec2(hash(id+43.),hash(id+18.))-.5));
+        c+=vec3(.94,.99,.6)*sq(r)*smoothstep(.38,.8,f)*(.11+.28*r)*(1.-smoothstep(.11,.32,d));
+    }
+    return c;
 }
-vec3 sheet(vec3 col,vec2 uv,vec2 center,float span,float orient){
-    vec2 q=(uv-center)*vec2(orient,1.);
-    float u=sat(q.x/span+.5);
-    float taper=pow(max(.0,sin(3.14159*u)),.47);
-    float edge=.07*sin(4.*u)+.08*(u-.5)+.014*fbm(q*22.);
-    float lip=.026*taper*(.30+.97*u);
-    float panel=.11*taper*(.49+.51*noise2(vec2(5.*u,7.)));
-    float tear=.009*noise2(q*77.)+.004*noise2(q*145.);
-    float region=max(abs(q.x)-span*.5,max(q.y-edge-panel+tear,edge-lip-q.y));
-    float v=sat((q.y-edge+lip)/max(.001,lip));
-    // Cast shadow on exposed cinnamon underbark; the rolled free edge
-    // shows a bright crest and a much darker curled-under face.
-    float shade=exp(-max(q.y-edge+lip+.02,0.)*27.)*smoothstep(-.06,.0,q.y-edge+lip+.03);
-    col*=1.-.32*shade*taper*(1.-smoothstep(.9,1.,abs(q.x)*2./span));
-    float flap=.17*taper*(.4+.60*noise2(vec2(u*6.,2.)));
-    float gap=max(abs(q.x)-span*.5,abs(q.y-edge+flap*.48)-flap*.52);
-    vec3 under=mix(vec3(.54,.34,.22),vec3(.81,.60,.42),fbm(uv*vec2(12.,55.)));
-    float inner=exp(-15.*abs(q.y-edge+lip));
-    under=mix(under,vec3(.72,.61,.49),.35*pores(uv+vec2(.30,.12)));
-    under*=.88+.11*noise2(uv*vec2(9.,124.))-.22*inner;
-    col=mix(col,under,cover(gap));
-    vec3 scroll=mix(vec3(.47,.35,.26),vec3(.88,.855,.775),smoothstep(.05,.75,v));
-    scroll*=1.-.45*pores(uv+vec2(.08,.04))*smoothstep(.55,1.,v);
-    scroll+=vec3(.12,.10,.07)*exp(-14.*pow(abs(v-.67),2.));
-    scroll*=.94+.085*noise2(q*vec2(19.,130.));
-    return mix(col,scroll,cover(region));
+// Ruptures extend around the trunk. Raised margins flank a corky core.
+vec2 lenticels(vec2 p,float grain){
+    vec2 a=vec2(0);
+    for(int i=0;i<3;i++){
+        float k=float(i);
+        vec2 scale=vec2(1.45,6.6)*exp2(k);
+        vec2 g=p*scale+11.27*k;
+        g.x+=16.*hash(vec2(floor(g.y),k));
+        vec2 id=floor(g);
+        vec2 v=fract(g)-.5;
+        float r=hash(id+4.),w=.05+.365*sq(r);
+        v.y+=.38*(hash(id+1.)-.5)+.14*v.x*(hash(id+2.)-.5);
+        float t=abs(v.x)/w;
+        float h=(.024+.112*sq(r))*sat(1.-t*t);
+        float d=max((abs(v.y)-h)/scale.y,(abs(v.x)-w)/scale.x);
+        d+=grain*.024/exp2(k);
+        float strength=smoothstep(.26,.72,r)*(.35+.65*hash(id+5.));
+        a=max(a,vec2(edge(-d)*(.8+.38*grain),bell(d*scale.y*15.))*strength);
+    }
+    return a;
 }
-// A partly detached sheet crosses the trunk silhouette. Its upturned end
-// exposes the fibrous, ochre reverse while the attached face retains pores.
-vec3 looseFlap(vec3 col,vec2 p){
-    vec2 q=p-vec2(.70,.22);
-    float t=sat((q.x+.21)/.44);
-    float top=.060*sin(4.2*t)+.090*t*t+.006*noise2(q*68.);
-    float width=.125*(.53+.55*sin(3.1*t))*(1.-.41*t);
-    float end=.228+.025*sin(q.y*24.);
-    float edge=max(max(-.21-q.x,q.x-end),max(q.y-top,top-width-q.y));
-    float v=sat((top-q.y)/width);
-    float blend=smoothstep(.42,.88,t);
-    vec3 paper=mix(vec3(.89,.87,.77),vec3(.73,.52,.345),blend);
-    paper*=.79+.24*sin(3.14*(.17+.72*t))+.055*fbm(q*vec2(21.,96.));
-    paper*=1.-.29*pores(q*vec2(1.23,1.1)+1.)*(1.-.7*blend);
-    paper+=vec3(.12,.095,.061)*exp(-31.*v);
-    float curl=smoothstep(.53,.98,t);
-    float underside=smoothstep(.76-.32*curl,.84-.32*curl,v)*curl;
-    paper=mix(paper,vec3(.54,.39,.25)*(.88+.18*fbm(q*vec2(20.,88.))),underside);
-    paper+=vec3(.073,.062,.044)*exp(-32.*abs(v-.73+.32*curl))*curl;
-    paper*=1.-.18*exp(-22.*(1.-v));
-    return mix(col,paper,cover(edge)*smoothstep(-.21,-.11,q.x));
+// Detached strip in local projection. Radius dies away into attached paper.
+void peel(inout vec3 c,vec2 p,vec2 center,float span,float radius,float slope,vec3 L){
+    vec2 q=p-center;
+    float t=q.x/span;
+    float rag=n(p*vec2(37.,65.))*.018+n(p*174.)*.009;
+    float s=sat(1.-t*t+.19*n(vec2(q.x*11.,center.y*30.)));
+    float r=radius*sqrt(s)*(.87+.35*t+.34*n(vec2(q.x*7.,31.)));
+    float y=q.y-slope*q.x-.037*s+.032*n(vec2(q.x*6.,center.y*23.))+.28*rag;
+    float gap=r*(3.5+1.8*n(vec2(q.x*9.,4.)))+rag;
+    float mask=edge((1.-abs(t))*span+rag)*smoothstep(0.,.006,r);
+    float fibre=n(p*vec2(19.,145.));
+    vec3 copper=mix(vec3(.38,.135,.052),vec3(.92,.55,.29),sat(.5+1.36*fibre+.55*n(p*16.)));
+    c=mix(c,copper,mask*edge(y+gap)*edge(-y));
+    float travel=max(0.,-y-r);
+    float shadow=mask*edge(-y)*exp(-travel/max(.001,r*(.5+1.45*L.y)));
+    c*=1.-.84*shadow;
+    float v=clamp(y/max(.0001,r),-1.,1.);
+    float z=sqrt(max(0.,1.-v*v));
+    float roll=.37+.8*max(0.,dot(vec3(0.,v,z),L));
+    vec3 paper=mix(vec3(.53,.25,.10),vec3(.96,.865,.683),smoothstep(-.86,.25,v));
+    paper*=roll*(1.+.44*fibre+.14*n(p*220.));
+    c=mix(c,paper,mask*edge(r-abs(y)+.32*rag));
+    c*=1.-.58*mask*bell((y-r)/.002);
+    c+=vec3(.31,.25,.16)*mask*bell((y+gap)/.003);
+}
+// Transverse scroll projected past the trunk. The end is seen obliquely.
+vec3 scroll(vec3 c,vec2 p,vec3 L){
+    float t=sat((p.x-.445)/.608);
+    float r=.039*sqrt(t)*(.67+.37*t+.37*n(vec2(p.x*14.,19.)));
+    float y=p.y-.145-.036*sin(4.2*t)-.077*t*t-.011*n(vec2(p.x*16.,12.));
+    float fibre=n(p*vec2(27.,191.));
+    float u=(p.x-1.053+.004*fibre+.28*y)/.018;
+    float v=y/max(.0001,r);
+    float d=length(vec2(u,v));
+    // The lamina is still attached above the roll, ending in a torn tongue.
+    float fray=.012*n(p*vec2(55.,128.))+.004*n(p*215.);
+    float height=(.091+.037*n(vec2(9.*p.x,3.)))*smoothstep(.0,.31,t);
+    float cut=.983-p.x-.94*y+.038*n(p*vec2(14.,101.));
+    float skin=edge(min(cut,min(height-y+fray,y)))*smoothstep(.0,.14,t);
+    float lift=sat(y/max(.001,height));
+    float tear=bell((cut-.007)*107.);
+    float folds=sin(11.*t+lift*2.+fibre*.4);
+    vec3 leaf=mix(vec3(.73,.47,.25),vec3(.93,.86,.7),lift);
+    leaf*=(.46+.26*folds+.21*L.y+.16*L.x)*(.94+.69*fibre+.28*n(p*152.));
+    leaf*=1.-.64*lenticels(p+vec2(.32,2.3),fibre).x-.18*tear;
+    leaf+=vec3(.49,.37,.26)*bell((height-y+fray)*480.);
+    leaf+=vec3(.23,.095,.026)*smoothstep(.71,.94,p.x)*(.8+.4*fibre);
+    float bed=edge(.835-p.x)*smoothstep(.0,.25,t)*edge(y+.043*t+fray)*edge(height-y+fray);
+    c=mix(c,vec3(.27,.112,.042)*(.83+.7*fibre),bed);
+    c=mix(c,leaf,skin);
+    float alpha=edge(r-abs(y)+.003*fibre)*edge(p.x-.445)*edge(1.10-p.x);
+    float z=sqrt(max(.0,1.-sq(clamp(v,-1.,1.))));
+    vec3 normal=normalize(vec3(-.46*z,v,z));
+    float lambert=max(0.,dot(normal,L));
+    vec3 paper=mix(vec3(.44,.19,.073),vec3(.86,.71,.49),smoothstep(-.88,.41,v));
+    float line=abs(v-.43+.36*sin(5.*t)+.16*fibre);
+    paper*=(.18+.78*lambert)*(.92+.81*fibre+.38*n(p*108.));
+    paper*=1.-.65*bell(line*15.)*smoothstep(.35,.62,t);
+    paper+=vec3(.24,.17,.08)*bell((line-.095)*20.);
+    paper*=1.-.6*lenticels(vec2(p.x,y)+7.,fibre).x;
+    float end=edge((1.-d)*.044);
+    float a=atan(v,abs(u)<.00001?.00001:u);
+    float spiral=fract(d*2.35-a/6.2831853);
+    vec3 inset=vec3(.078,.031,.012)*(.6+.5*d);
+    inset+=vec3(.47,.235,.115)*smoothstep(.2,.89,d)*bell((spiral-.5)*11.);
+    inset+=vec3(.48,.33,.16)*bell((d-.96)*15.);
+    paper=mix(paper,inset,end);
+    float shadow=smoothstep(.0,.093,.84-p.x)*smoothstep(.0,.24,t)*bell((y+(1.23+L.y)*r)/max(.001,1.18*r));
+    c*=1.-.57*shadow;
+    return mix(c,paper,max(end,alpha*(1.-step(0.,u)*(1.-end)))*smoothstep(0.,.18,t));
+}
+vec3 film(vec3 x){
+    x=max(x,vec3(0.));
+    return pow(clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.),vec3(.45455));
 }
 void main(){
-    vec2 p=screen();float x=(p.x-.055*p.y+.026*sin(3.1*p.y))/.85;
-    float z=sqrt(max(.001,1.-x*x));vec2 uv=vec2(asin(clamp(x,-1.,1.)),p.y);
-    vec3 bg=mix(vec3(.15,.19,.16),vec3(.38,.39,.27),fbm(p*2.+2.));
-    float cloud=fbm(uv*vec2(3.7,5.7)),fibre=fbm(uv*vec2(17.,105.));
-    vec3 bark=mix(vec3(.71,.66,.55),vec3(.95,.94,.88),sat(.32+cloud*.70));
-    bark*=.92+.1*fibre;
-    float marks=pores(uv)*(.35+.65*smoothstep(.21,.69,fbm(uv*vec2(31.,13.))));
-    bark=mix(bark,vec3(.19,.165,.134)*(.70+.7*fibre),marks*(.73+.25*fibre));
-    // A healed branch scar interrupts the parallel lenticels.
-    vec2 scar=turn(.19)*(uv-vec2(-.52,.27))/vec2(.23,.11);
-    float ring=length(scar)+.13*fbm(uv*31.);
-    float split=abs(scar.y+.20*sin(scar.x*2.));
-    float wound=exp(-1.6*ring*ring);
-    bark=mix(bark,vec3(.33,.25,.19),wound*(.66+.25*cos(18.*ring+2.9*fbm(uv*22.))));
-    bark*=1.-.46*exp(-6.*split)*exp(-1.8*scar.x*scar.x);
-    bark=sheet(bark,uv,vec2(.24,-.47),1.45,1.);
-    bark=sheet(bark,uv,vec2(-.81,.72),.94,-1.);
-
-    bark*=.65+.36*max(0.,dot(normalize(vec2(-.48,.88)),vec2(x,z)));
-    vec2 shadow=(p-vec2(.71,.13))*vec2(4.,13.);
-    bark*=1.-.32*exp(-dot(shadow,shadow));
-    fragColor=vec4(looseFlap(mix(bg,bark,cover(abs(x)-1.)),p),1);
+    float zoom=uCamMode==1?.413:1.;
+    px=2.*zoom/uResolution.y;
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px;
+    if(uCamMode==1)p+=vec2(.634,.083);
+    float phase=6.2831853*fract(uTime/3.);
+    vec3 L=normalize(vec3(-.32+.74*cos(phase),.64+.29*sin(phase),.73));
+    if(uLightMode==2)L=normalize(vec3(-1.,.35,.12));
+    if(uLightMode==3)L=normalize(vec3(.84,.45,-.64));
+    float center=.11*p.y-.045+.022*n(vec2(2.,p.y*3.));
+    float radius=.872-.032*p.y+.012*n(vec2(17.,p.y*8.))+.006*n(p*85.);
+    float x=clamp((p.x-center)/radius,-.99999,.99999);
+    float z=sqrt(1.-x*x);
+    vec2 uv=vec2(asin(x)*.87,p.y);
+    vec2 q=uv-vec2(-.31,.239);
+    q.y+=.09*q.x;
+    float m=length(q*vec2(3.3,5.6));
+    uv.y+=.068*uv.x-.04*uv.x*uv.x+.044*n(uv*3.1)+.012*n(uv*13.)-.055*exp(-m*m)*tanh(q.y*8.);
+    float cloud=n(uv*vec2(4.,6.));
+    float grain=n(uv*vec2(63.,186.));
+    float silk=n(uv*vec2(11.,114.));
+    float chips=n(uv*vec2(109.,83.));
+    vec2 pores=lenticels(uv,grain);
+    float stain=smoothstep(.02,.39,cloud+.45*silk+.27*chips);
+    vec3 c=mix(vec3(.85,.814,.723),vec3(.48,.316,.202),stain);
+    c*=1.+.42*silk+.29*grain+.22*chips;
+    c=mix(c,vec3(.039,.02,.012),sat(pores.x*1.63));
+    float ring=m+.21*n(q*17.)+.083*n(q*62.);
+    float seam=abs(q.y+.081*abs(q.x)*3.+.043*n(q*19.)+.018*chips);
+    float split=bell(seam/.026)*bell(q.x/.32);
+    float scab=sat((1.-smoothstep(.33,.78,ring+.32*silk))+split);
+    c=mix(c,vec3(.087,.044,.025)*(.98+1.6*chips+.95*grain),scab);
+    float crust=n(q*vec2(48.,35.))+.48*n(q*144.);
+    float collar=bell((ring-.72)*5.);
+    float fault=abs(q.y+.055*abs(q.x)*4.+.015*n(q*32.)+.006*crust);
+    float crack=bell(fault/(.003+.014*bell(q.x/.18)))*bell(q.x/.37);
+    c=mix(c,vec3(.165,.078,.035)*(1.+1.85*crust),.86*scab);
+    c*=1.-.75*crack-.21*collar;
+    c*=1.+.38*collar*sin(36.*ring+3.*crust);
+    float relief=.009*cloud+.0014*silk+.00065*grain+.0009*chips+.0012*pores.y-.0023*pores.x+.029*bell((m+.067*n(q*11.)-.86)*2.7)-.007*split+.004*scab*crust-.004*crack;
+    vec2 grad=vec2(dFdx(relief)*z,dFdy(relief))/px;
+    vec3 N=normalize(vec3(x,0,z)-vec3(z,0,-x)*grad.x-vec3(0,grad.y,0));
+    peel(c,uv,vec2(.12,-.39),.728,.052,-.058,L);
+    peel(c,uv,vec2(-.77,.69),.52,.03,.10,L);
+    // The free roll replaces the attached layer on this side.
+    peel(c,uv,vec2(.53,.62),.297,.009,-.02,L);
+    peel(c,uv,vec2(-.71,-.72),.24,.014,-.06,L);
+    peel(c,uv,vec2(-.22,-.615),.33,.006,-.03,L);
+    float sunspot=smoothstep(.26,.61,fbm(p*2.3+vec2(.28*cos(phase),.26*sin(phase))+17.));
+    float key=max(0.,dot(N,L)+.065)*(.21+.98*sunspot);
+    vec3 light=vec3(.135,.161,.193)*(.66+.34*z)+vec3(1.28,1.08,.79)*key;
+    vec3 col=c*light+.084*sq(1.-z);
+    col=mix(woods(p),col,edge(radius-abs(p.x-center)));
+    col=scroll(col,p,L);
+    col=film(col*(1.-.12*dot(p,p)));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

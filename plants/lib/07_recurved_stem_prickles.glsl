@@ -2,11 +2,14 @@
 // Hash adapted from David Hoskins, Hash without Sine. See THIRD_PARTY_NOTICES.md.
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-plants-lib-07-recurved-stem-prickles
 // Rose cane | laterally flattened, recurved prickles inserted into the outer stem.
-// uResolution: viewport in pixels. No optional uniforms.
+// Filmic fit by Krzysztof Narkowicz. Smooth union after Inigo Quilez.
+// Three-second azimuth inspection, orthographic macro lens.
 precision highp float;
+precision highp int;
 uniform vec2 uResolution;
+uniform float uTime,uOpen,uLoop;
+uniform int uCamMode,uLightMode;
 out vec4 fragColor;
-
 const float PI=3.14159265;
 const float TAU=6.28318531;
 float sat(float x){return clamp(x,0.,1.);}
@@ -27,172 +30,138 @@ float fbm(vec2 p){
          +.13*noise2(p*4.57-9.)+.05*noise2(turn*p*9.12);
 }
 float gauss(float x){return exp(-x*x);}
-float cross2(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
-float pixel(){return 2./min(uResolution.x,uResolution.y);}
-vec2 viewport(){return (2.*gl_FragCoord.xy-uResolution)*(.5*pixel());}
-float cover(float d){return 1.-smoothstep(-pixel()*.65,pixel()*.65,d);}
-// All primitives are intersected along the camera's z axis. Shading uses the
-// foremost intersection, including across separate whorls and branch junctions.
-struct Hit { float z; vec3 normal; vec2 uv; float id; float seed; };
-Hit blank(){return Hit(-100.,vec3(0,0,1),vec2(0),0.,0.);}
-void tube(inout Hit h,vec2 p,vec3 a,vec3 b,float ra,float rb,float id,float seed){
-    vec3 ba=b-a;
-    float length3=max(length(ba),1e-7);
-    vec3 along=ba/length3;
-    vec3 w=vec3(p-a.xy,0.);
-    float fromA=dot(w,along);
-    float taper=(rb-ra)/length3;
-    float r=ra+taper*fromA;
-    vec3 transverse=w-along*fromA;
-    vec3 ray=vec3(0,0,1)-along*along.z;
-    float slope=taper*along.z;
-    float A=dot(ray,ray)-slope*slope;
-    float B=dot(transverse,ray)-r*slope;
-    float C=dot(transverse,transverse)-r*r;
-    float disc=B*B-A*C;
-    if(disc>=0. && A>.00001){
-        float dz=(-B+sqrt(disc))/A;
-        float s=fromA+dz*along.z;
-        if(s>=0. && s<=length3 && a.z+dz>h.z){
-            vec3 local=w+vec3(0,0,dz)-along*s;
-            vec3 n=normalize(local-along*(ra+taper*s)*taper);
-            h=Hit(a.z+dz,n,vec2(s/length3,atan(n.x,n.z)),id,seed);
-        }
-    }
-    for(int i=0;i<2;i++){
-        vec3 center=i==0?a:b; float radius=i==0?ra:rb;
-        vec2 off=p-center.xy;
-        float cap=radius*radius-dot(off,off);
-        if(cap<=0.)continue;
-        float dz=sqrt(cap);
-        vec3 normal=vec3(off,dz)/max(radius,1e-8);
-        float axial=dot(normal,along);
-        if((i==0 && axial>0.)||(i==1 && axial<0.))continue;
-        if(center.z+dz>h.z)h=Hit(center.z+dz,normal,vec2(float(i),atan(normal.x,normal.z)),id,seed);
-    }
+mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+float yaw;
+vec2 axis(float y){return vec2(.033*sin(3.7*y+.2),.022*cos(4.*y));}
+float radius(float y){return .19-.018*y+.008*sin(8.*y+.6)+.004*cos(15.*y);}
+vec4 bud(float y){
+    if(y<-.277)return vec4(-.515,.11,.81,.137);
+    if(y<.321)return vec4(.054,1.105,1.03,.19);
+    return vec4(.539,-1.83,.81,.152);
 }
-struct Vertex { vec3 pos; vec2 uv; };
-void triangle(inout Hit h,vec2 p,Vertex a,Vertex b,Vertex c,float id,float seed){
-    vec2 ab=b.pos.xy-a.pos.xy,ac=c.pos.xy-a.pos.xy;
-    float det=cross2(ab,ac);
-    if(abs(det)<1e-8)return;
-    vec2 ap=p-a.pos.xy;
-    float u=cross2(ap,ac)/det,v=cross2(ab,ap)/det,w=1.-u-v;
-    if(min(w,min(u,v))<0.)return;
-    float z=w*a.pos.z+u*b.pos.z+v*c.pos.z;
-    if(z<=h.z)return;
-    vec3 n=normalize(cross(b.pos-a.pos,c.pos-a.pos))*sign(det);
-    h=Hit(z,n,w*a.uv+u*b.uv+v*c.uv,id,seed);
+// In local coordinates x points away from the cane. Each section
+// narrows across the grain as the lower lip sweeps into the tip.
+vec3 hook(vec2 v,float y,vec4 b){
+    vec2 q=rot(b.y)*v;
+    return vec3((q.y-radius(y))/b.z,(y-b.x)/b.z,q.x/b.z);
 }
-vec3 backdrop(vec2 p,vec3 dark,vec3 light,float seed){
-    // Defocused canopy gaps and out-of-focus branches at two depth planes.
-    vec2 q=mat2(.8,.6,-.6,.8)*p+seed;
-    float shade=.48*noise2(q*1.25)+.34*noise2(p*2.7-seed)+.18*noise2(q*5.3+6.);
-    vec3 c=mix(dark,light,smoothstep(.25,.77,shade));
-    for(int i=0;i<8;i++){
-        float k=float(i),r=hash(vec2(k,seed));
-        float x=-1.9+.48*k+.37*r+(.18-r*.59)*p.y+.026*sin(4.*p.y+k);
-        c=mix(c,dark,.22*gauss((p.x-x)/(.027+.073*r)));
+vec3 field(vec3 p){
+    vec2 v=p.xz-axis(p.y);
+    float d=length(v)-radius(p.y);
+    vec3 result=vec3(d,0.,0.);
+    for(int i=0;i<3;i++){
+        vec4 b=bud(.5*float(i-1));
+        vec3 q=hook(v,p.y,b);
+        float t=clamp(q.x/.376,-.16,1.);
+        float s=1.-t;
+        float mid=.028*sin(3.14*t)-b.w*t*t*t;
+        vec2 w=vec2(q.y-mid,(q.z-.016*t*t)*(1.78-.27*t));
+        float h=.166*s*(.82+.31*s*s-.13*s+.18*t*t);
+        float a=max((length(w)-h)*.50,max(q.x-.376,-q.x-.065))*b.z;
+        float k=.053*b.z;
+        float f=sat(.5+.5*(d-a)/k);
+        float dist=mix(d,a,f)-k*f*(1.-f);
+        if(dist<result.x)result=vec3(dist,f,max(0.,t));
     }
-    vec2 grid=q*3.1,cell=floor(grid);
-    vec2 d=fract(grid)-.24-.50*vec2(hash(cell),hash(cell+13.));
-    float bokeh=1.-smoothstep(.085,.215,length(d));
-    c+=vec3(.078,.075,.049)*bokeh*smoothstep(.52,.90,hash(cell+9.))*(.35+.65*shade);
+    return result;
+}
+vec3 normal(vec3 p){
+    vec2 e=vec2(.00023,-.00023);
+    return normalize(e.xyy*field(p+e.xyy).x+e.yyx*field(p+e.yyx).x+
+                     e.yxy*field(p+e.yxy).x+e.xxx*field(p+e.xxx).x);
+}
+float shadow(vec3 p,vec3 L){
+    float r=1.,s=.006;
+    for(int i=0;i<34;i++){
+        float d=field(p+s*L).x;
+        r=min(r,11.*d/s);
+        if(r<.01||s>.82)break;
+        s+=clamp(d,.003,.09);
+    }
+    return sat(r);
+}
+vec3 garden(vec2 p){
+    vec2 q=p+vec2(.19*yaw,0);
+    float light=mix(fbm(q*1.09+14.),noise2(q*2.1+8.),.44);
+    vec3 c=mix(vec3(.005,.018,.019),vec3(.145,.164,.061),smoothstep(.33,.8,light));
+    c*=.36+.86*smoothstep(-.85,.78,q.y-.24*q.x);
+    for(int i=0;i<42;i++){
+        float j=float(i);
+        vec2 a=vec2(hash(vec2(j,78)),hash(vec2(j,71)))*vec2(3.2,2.5)-vec2(1.6,1.1);
+        float r=hash(vec2(j,9));
+        float d=length(q-a+vec2(.08*r*yaw+.38,.07));
+        c+=vec3(.86,.87,.51)*(.012+.166*r*r)*smoothstep(.27,.75,light)*(1.-smoothstep(.035+.086*r,.126+.129*r,d));
+    }
     return c;
 }
-vec3 lit(vec3 albedo,vec3 n,float gloss,float power){
-    vec3 key=normalize(vec3(-.57,.68,.62));
-    float diffuse=max(dot(n,key),0.);
-    float sky=.45+.16*n.y;
-    float spec=pow(max(dot(n,normalize(key+vec3(0,0,1))),0.),power);
-    return albedo*(sky+vec3(.66,.59,.49)*diffuse+.10*max(-n.x,0.))
-          +vec3(1.,.91,.73)*gloss*spec;
+vec3 shade(vec3 p,vec3 V){
+    vec3 N=normal(p),F=field(p);
+    vec2 v=p.xz-axis(p.y);
+    vec4 b=bud(p.y);
+    vec3 q=hook(v,p.y,b);
+    float f=F.y,t=F.z;
+    vec2 uv=vec2(atan(v.x,v.y)*.19,p.y);
+    float m=fbm(uv*vec2(17,6));
+    uv.x+=.009*m;
+    float vein=fbm(uv*vec2(175,26));
+    float grain=noise2(uv*415.);
+    vec2 grid=uv*vec2(23,15);
+    vec2 id=floor(grid);
+    vec2 cell=fract(grid)-.217-.566*vec2(hash(id),hash(id+1.));
+    cell.y+=.16*cell.x*(hash(id+7.)-.5);
+    float spot=length(cell*vec2(1,1.7+1.66*hash(id+8.)))/(.48+1.2*hash(id+11.));
+    float pore=(1.-smoothstep(.045,.125,spot))*smoothstep(.31,.71,hash(id+5.));
+    vec3 skin=mix(vec3(.042,.088,.015),vec3(.19,.257,.048),sat(m*1.65-.32));
+    skin=mix(skin,vec3(.169,.051,.024),smoothstep(.53,.84,m+.112*v.x/.19+.08*vein));
+    skin*=.54+.70*vein+.21*grain;
+    skin=mix(skin,vec3(.58,.39,.16),pore*.57);
+    float w=(q.y-.028*sin(3.14*t)+b.w*t*t*t)/(.166*(1.-t)*(.82+.31*(1.-t)*(1.-t)-.13*(1.-t)+.18*t*t)+.012);
+    vec2 flow=vec2(t*6.,w*16.+b.x*72.);
+    float streak=fbm(flow+noise2(flow*.41));
+    vec3 wax=mix(vec3(.119,.008,.008),vec3(.46,.056,.018),streak);
+    wax=mix(wax,vec3(.57,.247,.056),smoothstep(.55,1.07,t+streak*.21));
+    vec2 tissue=vec2(q.x,q.y+.37*q.z);
+    float pits=noise2(tissue*520.)-.5;
+    float strata=fbm(flow*2.73+streak*2.)-.5;
+    wax*=1.+.3*pits+.41*strata-.67*smoothstep(.85,1.,t);
+    wax+=vec3(.23,.128,.067)*smoothstep(.72,.90,streak+.23*pits)*(.95-t);
+    skin*=1.-.21*gauss((spot-.122)*29.)*smoothstep(.31,.71,hash(id+5.));
+    vec3 color=mix(skin,wax,smoothstep(.18,.87,f+.17*(vein-.5)));
+    N=normalize(N+mix(vec3(.178*(vein-.5)+.095*(grain-.5),.135*(grain-.5),.055*(vein-.5)),vec3(.051,.226,.118)*(streak-.5+strata+.65*pits),f));
+    vec3 L=normalize(vec3(-.15,.82,.57));
+    if(uLightMode==2)L=normalize(vec3(.95,.28,.02));
+    if(uLightMode==3)L=normalize(vec3(.36,.51,-.86));
+    float vis=shadow(p+.002*N,L);
+    float ao=.54+.46*sat(field(p+N*.074).x/.074);
+    float spec=pow(sat(dot(N,normalize(V+L))),59.);
+    vec3 c=color*(vec3(.23,.29,.34)*ao*(.82+.45*N.y)+vec3(1.6,1.38,1.06)*vis*sat(dot(N,L)));
+    c+=vec3(1,.91,.72)*spec*.28*vis;
+    c+=vec3(1.,.32,.086)*f*(.035+.28*t)*sat(dot(-N,L))*(.35+.65*t);
+    c+=vec3(.108,.151,.119)*pow(1.-sat(dot(N,V)),3.)*(.52+.45*N.y);
+    vec3 edge=normalize(vec3(.79,.54,-.34));
+    float fill=pow(sat(dot(N,normalize(V+edge))),27.);
+    c+=(vec3(.21,.174,.109)*fill+color*.59*sat(dot(N,edge)))*ao;
+    return c;
 }
-
-vec3 axis(float y){return vec3(-.09+.22*y+.054*sin(2.8*y),y,.032*cos(y*3.));}
-float radius(float y){return .161-.019*y+.013*gauss((y-.54)/.09);}
-Vertex horn(vec3 base,float az,float t,float a,float size){
-    vec3 radial=vec3(sin(az),0.,cos(az)),lateral=vec3(cos(az),0.,-sin(az));
-    float reach=.43*t-.123*t*t*t;
-    float y=.069*sin(PI*t)*sin(PI*t)-.176*t*t;
-    float down=.069*PI*sin(2.*PI*t)-.352*t;
-    float outSlope=.43-.369*t*t;
-    vec3 across=normalize(vec3(0,outSlope,0)-down*radial);
-    float taper=pow(1.-t,1.26);
-    // Broad insertion hugs the cylindrical epidermis at both tangential edges.
-    float breadth=.105*taper*(1.-.44*t);
-    vec3 point=base+size*(radial*(reach-.036*pow(sin(a),2.)*taper)+vec3(0,y,0)
-                          +across*(.146*taper*cos(a))+lateral*(breadth*sin(a)));
-    return Vertex(point,vec2(t,a));
-}
-Hit rose(vec2 p){
-    Hit h=blank();
-    for(int i=0;i<16;i++){
-        float y=-1.8+.23*float(i),v=y+.23;
-        tube(h,p,axis(y),axis(v),radius(y),radius(v),1.,0.);
+vec3 render(vec2 uv){
+    vec2 xy=rot(.51)*uv*(uCamMode==1?.355:.808)+(uCamMode==1?vec2(.318,.005):vec2(.036,.035));
+    vec3 V=vec3(sin(yaw),0,cos(yaw));
+    vec3 p=vec3(xy.x*V.z,xy.y,-xy.x*V.x)+V*.69;
+    for(int i=0;i<110;i++){
+        float d=field(p).x;
+        if(d<.00013)return shade(p,V);
+        p-=V*d*.76;
+        if(dot(p,V)<-.68)break;
     }
-    vec3 node=axis(.56);
-    tube(h,p,node,vec3(.36,.72,-.11),.060,.030,1.,.6);
-    tube(h,p,vec3(.36,.72,-.11),vec3(.60,.81,-.14),.030,.012,1.,.7);
-    for(int i=0;i<8;i++){
-        float j=float(i),y=-1.04+.294*j+.075*sin(4.7*j);
-        float a=1.38+2.40*j;
-        float size=.72+.53*hash(vec2(j,17.));
-        vec3 base=axis(y)+vec3(sin(a),0,cos(a))*(radius(y)-.044);
-        if(abs(p.y-y)>.25*size||abs(p.x-base.x)>.42*size)continue;
-        for(int k=0;k<12;k++){
-            float t=float(k)/12.,v=float(k+1)/12.;
-            for(int m=0;m<10;m++){
-                float l=float(m)*TAU/10.,r=float(m+1)*TAU/10.;
-                Vertex q=horn(base,a,t,l,size),b=horn(base,a,v,l,size);
-                Vertex c=horn(base,a,v,r,size),d=horn(base,a,t,r,size);
-                triangle(h,p,q,b,c,2.,j);triangle(h,p,q,c,d,2.,j);
-            }
-        }
-    }
-    return h;
-}
-vec3 leaflet(vec3 bg,vec2 p,vec2 base,float az,float size){
-    vec2 q=mat2(cos(az),-sin(az),sin(az),cos(az))*(p-base)/size;
-    float t=sat(q.y);
-    float teeth=.023*(fract(t*13.)-.5);
-    float w=.235*pow(max(.0001,sin(PI*t)),.81)*(1.21-.54*t)+teeth;
-    float d=max(abs(q.x)-w,max(-q.y,q.y-1.));
-    float veins=gauss(q.x/.009)+.32*gauss((fract((q.y-.66*abs(q.x))*8.+.5)-.5)/.063);
-    vec3 green=mix(vec3(.132,.246,.139),vec3(.37,.45,.224),.45+.22*sign(q.x)+.26*fbm(q*11.));
-    return mix(bg,green+.065*veins,cover(d*size));
-}
-vec3 roseColor(vec2 p){
-    vec3 bg=backdrop(p,vec3(.142,.166,.119),vec3(.65,.618,.441),28.);
-    bg=leaflet(bg,p,vec2(.40,.74),-.03,.36);
-    bg=leaflet(bg,p,vec2(.43,.75),1.99,.34);
-    bg=leaflet(bg,p,vec2(.55,.80),1.22,.44);
-    Hit h=rose(p);
-    if(h.id==0.)return bg;
-    if(h.id==1.){
-        float fiber=fbm(vec2(h.uv.y*21.,p.y*9.));
-        float blush=fbm(p*6.)+.19*h.normal.x;
-        vec3 green=mix(vec3(.30,.379,.159),vec3(.58,.585,.274),fiber);
-        green=mix(green,vec3(.55,.263,.179),smoothstep(.49,.78,blush)*.72);
-        return lit(green,h.normal,.14,33.);
-    }
-    float t=h.uv.x,a=h.uv.y;
-    float fiber=fbm(vec2(a*9.+.44*sin(t*9.),t*11.)+h.seed*21.);
-    vec3 base=mix(vec3(.39,.178,.126),vec3(.63,.337,.218),fiber);
-    base=mix(base,vec3(.37,.238,.153),smoothstep(.70,.99,t));
-    base=mix(vec3(.39,.349,.163),base,smoothstep(.0,.19,t)*.78+.22);
-    float j=h.seed, y=-1.04+.294*j+.075*sin(4.7*j), az=1.38+2.40*j;
-    float size=.72+.53*hash(vec2(j,17.));
-    vec3 origin=axis(y)+vec3(sin(az),0,cos(az))*(radius(y)-.044);
-    vec3 da=horn(origin,az,t,a+.003,size).pos-horn(origin,az,t,a-.003,size).pos;
-    vec3 dt=horn(origin,az,min(.9999,t+.003),a,size).pos-horn(origin,az,max(.0,t-.003),a,size).pos;
-    vec3 n=normalize(cross(da,dt));n*=sign(n.z);
-    vec3 barkNormal=normalize(vec3(p.x-axis(p.y).x,0.,max(.001,h.z-axis(p.y).z)));
-    n=normalize(mix(barkNormal,n,smoothstep(.06,.25,t)));
-    n=normalize(n+vec3(.023*(fiber-.5),0.,0.));
-    return lit(base,n,.13,38.);
+    return garden(uv*(uCamMode==1?.46:1.));
 }
 void main(){
-    vec2 p=viewport()*.89;
-    fragColor=vec4(.5*(roseColor(p+pixel()*vec2(-.22,.19))+roseColor(p-pixel()*vec2(-.22,.19))),1.);
+    yaw=.365*sin(TAU*fract(uTime/3.)+.48);
+    vec2 uv=(2.*gl_FragCoord.xy-uResolution)/uResolution.y;
+    vec2 a=vec2(.25,.75)/uResolution.y;
+    vec3 c=.25*(render(uv+a)+render(uv-a)+render(uv+vec2(a.y,-a.x))+render(uv-vec2(a.y,-a.x)));
+    c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+    c=pow(c,vec3(.454545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

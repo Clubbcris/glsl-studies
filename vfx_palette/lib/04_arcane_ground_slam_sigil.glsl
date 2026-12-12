@@ -1,4 +1,7 @@
 #version 300 es
+// Arcane ground slam sigil | vfx_palette/04. Original palette and rune alphabet retained.
+// David Hoskins hash, Inigo Quilez distance primitives, Krzysztof Narkowicz ACES fit.
+// See credit.md#shader-vfx_palette-lib-04-arcane-ground-slam-sigil and THIRD_PARTY_NOTICES.md.
 precision highp float;
 precision highp int;
 
@@ -180,754 +183,261 @@ float sdArcaneRune(vec2 p, int id) {
     }
     return d;
 }
+float t,phase,burst,lift,op,px,base;
+vec3 key;
+float sat(float x){return clamp(x,0.,1.);}
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+vec2 dir(float a){return vec2(cos(a),sin(a));}
 
-// ============================================================================
-// RADIAL GROUND-SLAM CRACK FIELD (WORLD XZ)
-// ============================================================================
-// Returns vec2(crackDepth 0..1, crackGlow 0..1)
-vec2 evalFloorCracks(vec2 xz, float openAmt) {
-    float r = length(xz);
-    float ang = atan(xz.y, xz.x);
-
-    // 6 main irregular radial fracture angles matching reference
-    float angles[6];
-    angles[0] = -2.85;
-    angles[1] = -1.92;
-    angles[2] = -0.78;
-    angles[3] =  0.12;
-    angles[4] =  1.28;
-    angles[5] =  2.35;
-
-    float minDist = 1e5;
-    float crackMask = 0.0;
-    float maxReach = mix(1.55, 2.25, openAmt);
-
-    for (int i = 0; i < 6; i++) {
-        float a0 = angles[i];
-        // Jagged domain-warped deviation along radius
-        float jig = (vnoise2(vec2(r * 4.5 + float(i) * 7.1, float(i) * 3.7)) - 0.5) * 0.28
-                  + (vnoise2(vec2(r * 11.0 + float(i) * 2.3, 1.9)) - 0.5) * 0.10;
-        float da = mod(ang - a0 + jig * smoothstep(0.15, 0.9, r) + PI, TAU) - PI;
-        float arcD = abs(da) * max(r, 0.12);
-
-        // Taper crack width from center outward
-        float reach = maxReach * (0.78 + 0.28 * fract(sin(float(i) * 19.3) * 43758.5));
-        float taper = smoothstep(reach, 0.18, r);
-        float w = (0.042 * taper + 0.006) * mix(0.85, 1.15, openAmt);
-
-        float c = smoothstep(w, w * 0.15, arcD) * smoothstep(reach, reach - 0.25, r);
-        crackMask = max(crackMask, c);
-        minDist = min(minDist, arcD / max(w, 0.004));
+// Convex hexagonal bipyramids with a prismatic waist. Clip the viewing ray
+// against all eighteen faces, retaining entry and exit planes for transmission.
+struct Gem {vec3 c; mat3 axes; float w; float h; float tip;};
+Gem gem(int i){
+    float f=float(i);
+    vec3 c,axis;
+    float w,h,tip,yaw=.37*f;
+    if(i==0){
+        w=.217; h=.292; tip=.327;
+        axis=vec3(0,1,0); c=vec3(0,base+h+tip,0);
+        yaw=.34+.35*sin(phase-.9);
+    }else if(i<=6){
+        vec2 d=dir(f*PI/3.+.14);
+        float a=.42+.39*hash12(vec2(f,4));
+        axis=vec3(d.x*sin(a),cos(a),d.y*sin(a));
+        w=.084+.055*hash12(vec2(f,6)); tip=w*1.88; h=.48;
+        float reach=(.44+.53*hash12(vec2(f,9))+.09*op)*lift;
+        c=vec3(.365*d.x,0,.365*d.y)+axis*(reach-h-tip);
+    }else{
+        float k=f-7.;
+        float side=mod(k,2.)*2.-1.;
+        float e=smoothstep(.55,1.08,t)*(1.-smoothstep(1.65,2.94,t));
+        // Deliberately separate the three flight lanes in both depth and radius.
+        vec3 lane=k<2.?vec3(.49,1.21,-.86):k<4.?vec3(1.10,1.12,-.23):vec3(1.43,.82,.29);
+        w=k<2.?.044:k<4.?.077:.035;
+        h=1.85*w; tip=w*1.68;
+        float y=.36+.048*sin(phase+f)+e*(lane.y-.36+.093*side*cos(f)+.09*op);
+        c=vec3(side*(lane.x+.07*e+.055*op),y,lane.z);
+        axis=normalize(vec3(side*(.42+.42*sin(phase+f)),1,.18*cos(f+phase)));
+        yaw+=phase;
     }
-
-    // Central shattered crater pit
-    float crater = smoothstep(0.54, 0.24, r + (vnoise2(xz * 6.5) - 0.5) * 0.14);
-    crackMask = max(crackMask, crater);
-
-    // Arcane cyan energy seeping along crack edges
-    float edgeGlow = smoothstep(2.4, 0.35, minDist) * smoothstep(maxReach, 0.15, r);
-    edgeGlow = max(edgeGlow, smoothstep(0.68, 0.18, r));
-
-    return vec2(clamp(crackMask, 0.0, 1.0), clamp(edgeGlow, 0.0, 1.0));
+    vec3 x=normalize(cross(axis,vec3(0,0,1)));
+    vec3 z=cross(x,axis);
+    return Gem(c,mat3(x*cos(yaw)+z*sin(yaw),axis,z*cos(yaw)-x*sin(yaw)),w,h,tip);
 }
-
-// ============================================================================
-// CRISP FWIDTH-ANTIALIASED GOLDEN FLOOR SIGIL
-// ============================================================================
-// Returns vec2(crispLine 0..1, softBloom 0..1)
-vec2 evalFloorSigil(vec2 xz, float tLoop, float openAmt) {
-    float r = length(xz);
-    float ang = atan(xz.y, xz.x);
-
-    // Filter width for crisp AA at grazing perspective angles
-    float fw = max(length(fwidth(xz)) * 1.15, 0.0025);
-
-    // Concentric rings
-    float dRingOuter1 = abs(r - 1.50) - 0.022;
-    float dRingOuter2 = abs(r - 1.43) - 0.007;
-    float dRingInner1 = abs(r - 1.11) - 0.016;
-    float dRingInner2 = abs(r - 1.05) - 0.006;
-    float dRingCore   = abs(r - 0.62) - 0.011;
-
-    // 12-sector rune ring between r = 1.11 and r = 1.43
-    float dRunes = 1e5;
-    float dDividers = 1e5;
-    if (r > 1.04 && r < 1.54) {
-        float secAng = TAU / 12.0;
-        float aRot = ang + 0.15;
-        float idF = floor((aRot + PI) / secAng);
-        int id = int(mod(idF, 12.0));
-        float localA = mod(aRot + PI, secAng) - 0.5 * secAng;
-
-        // Radial divider bars between sectors
-        float divA = abs(abs(localA) - 0.5 * secAng) * r;
-        float divR = max(1.12 - r, r - 1.42);
-        dDividers = max(divA - 0.008, divR);
-
-        // Local rune coordinates mapped cleanly onto the annulus
-        vec2 runeUV = vec2(localA * 1.27 / 0.44, (r - 1.27) / 0.24);
-        if (abs(runeUV.x) < 0.62 && abs(runeUV.y) < 0.62) {
-            dRunes = (sdArcaneRune(runeUV, id) - 0.036) * 0.24;
-        }
-    }
-
-    // Hexagram (Star of David: two opposing equilateral triangles) inside r = 1.05
-    vec2 pStar = rot2(0.22) * xz;
-    float tri1 = abs(sdEqTri2(pStar, 0.90)) - 0.013;
-    float tri2 = abs(sdEqTri2(-pStar, 0.90)) - 0.013;
-    float tri1In = abs(sdEqTri2(pStar, 0.78)) - 0.006;
-    float tri2In = abs(sdEqTri2(-pStar, 0.78)) - 0.006;
-    float dHex = min(min(tri1, tri2), min(tri1In, tri2In));
-
-    // Combine all geometric line distances
-    float dSigil = min(dRingOuter1, dRingOuter2);
-    dSigil = min(dSigil, min(dRingInner1, dRingInner2));
-    dSigil = min(dSigil, dRingCore);
-    dSigil = min(dSigil, min(dDividers, dRunes));
-    dSigil = min(dSigil, dHex);
-
-    // Crisp fwidth-antialiased core
-    float crisp = 1.0 - smoothstep(-fw * 0.5, fw * 1.25, dSigil);
-
-    // Subtle traveling energy pulse around the ring & radial breathing (3s loop)
-    float pulse = 0.86 + 0.14 * sin(tLoop + r * 3.5);
-    float ringShimmer = 0.92 + 0.08 * sin(ang * 6.0 - tLoop * 2.0);
-
-    // Soft bloom halo around lines
-    float bloom = exp(-max(dSigil, 0.0) * 14.0) * 0.65
-                + exp(-max(dSigil, 0.0) * 4.5) * 0.22;
-    bloom *= smoothstep(2.2, 1.35, r);
-
-    // Slightly modulate sigil where deep cracks break it
-    float intensity = mix(0.85, 1.22, openAmt) * pulse * ringShimmer;
-    return vec2(crisp * intensity, bloom * intensity);
+void clipFace(vec3 o,vec3 d,vec3 n,float b,inout vec2 span,inout vec3 en,inout vec3 ex){
+    float v=dot(d,n);
+    float s=(b-dot(o,n))/((v<0.?-1.:1.)*max(abs(v),1e-7));
+    if(v<0.){if(s>span.x){span.x=s;en=n;}}
+    else if(s<span.y){span.y=s;ex=n;}
 }
-
-// ============================================================================
-// 3D HEXAGONAL DOUBLE-TERMINATED CRYSTAL PRIMITIVE
-// ============================================================================
-// Sharp hexagonal quartz prism with pointed pyramidal top & bottom tips
-float sdHexCrystal(vec3 p, float rad, float halfBody, float tipLen) {
-    // Hexagonal radial distance in XZ
-    vec2 q = abs(p.xz);
-    float hexR = max(q.x * 0.8660254 + q.y * 0.5, q.y);
-
-    // Taper radius linearly to 0 along the tips above/below halfBody
-    float ay = abs(p.y);
-    float t = clamp((ay - halfBody) / max(tipLen, 0.001), 0.0, 1.0);
-    float localRad = rad * (1.0 - t);
-
-    // Compensate distance for pyramid slope
-    float slope = rad / max(tipLen, 0.001);
-    float dSide = (hexR - localRad) / sqrt(1.0 + slope * slope * step(halfBody, ay));
-    float dCap  = ay - (halfBody + tipLen);
-
-    // Subtle crisp bevel (0.004) for specular edge highlights
-    return max(dSide, dCap) - 0.003;
+vec2 cut(Gem g,vec3 o,vec3 d,out vec3 en,out vec3 ex){
+    vec2 span=vec2(-100,100);
+    en=ex=vec3(0);
+    float b=g.w/g.tip;
+    for(int j=0;j<6;j++){
+        vec2 a=dir(float(j)*PI/3.);
+        vec3 n=vec3(a.x,0,a.y);
+        clipFace(o,d,n,g.w,span,en,ex);
+        n.y=b; clipFace(o,d,n,g.w+b*g.h,span,en,ex);
+        n.y=-b;clipFace(o,d,n,g.w+b*g.h,span,en,ex);
+    }
+    return span;
 }
-
-// Transform point into crystal local space
-vec3 xformCrystal(vec3 p, vec3 pos, float yaw, float pitch, float roll) {
-    p -= pos;
-    p.xz = rot2(-yaw) * p.xz;
-    p.yz = rot2(-pitch) * p.yz;
-    p.xy = rot2(-roll) * p.xy;
-    return p;
+vec3 crystal(Gem g,vec3 p,vec3 d,vec3 n){
+    n=normalize(n);
+    vec3 N=g.axes*n;
+    vec3 rd=g.axes*d;
+    vec3 tr=refract(d,n,1./1.54),dummy,exitN;
+    float path=max(0.,cut(g,p,tr,dummy,exitN).y);
+    vec3 q=p+tr*path;
+    exitN=normalize(exitN);
+    vec3 bounce=reflect(tr,exitN);
+    vec3 back;
+    float path2=max(0.,cut(g,q,bounce,dummy,back).y);
+    vec3 inner=q+bounce*path2;
+    float edge=1e3;
+    for(int j=0;j<6;j++){
+        vec2 a=dir(float(j)*PI/3.);
+        vec3 m=vec3(a.x,0,a.y);
+        if(dot(n,m)<.999) edge=min(edge,g.w-dot(m,p));
+        m.y=sign(p.y)*g.w/g.tip;
+        if(dot(n,normalize(m))<.999) edge=min(edge,g.w+m.y*sign(p.y)*g.h-dot(m,p));
+    }
+    float bevel=bell(edge/(.0025+.36*px));
+    float fres=.045+.955*pow(sat(1.+dot(n,d)),5.);
+    float lit=max(0.,dot(N,key));
+    if(uLightMode==1)return vec3(.05+.41*lit+.09*N.z+.22*bevel+.14*fres+.06);
+    vec3 R=reflect(rd,N);
+    vec3 B=g.axes*normalize(back);
+    float facet=sq(.5+.5*dot(B,key));
+    float bands=fbm2(vec2(inner.x*16.+inner.z*8.,inner.y*29.));
+    float fire=bell((inner.y+.14+.10*sin(phase)+.09*bands)*11.);
+    float vein=bell((bands-.56)*27.);
+    vec3 trans=exp(-vec3(15.,7.8,1.9)*(path+.48*path2));
+    vec3 col=trans*(.032+facet*1.48)*vec3(.55,1.4,1.85);
+    col+=vec3(.003,.025,.16)*(.15+lit);
+    col+=vec3(.012,.6,1.25)*(.07+.93*facet)*(.11+fire+.27*vein)*(.55+burst);
+    col+=vec3(.23,.85,1.)*(.37*bevel+fres*.55+1.2*bell((R.x+.62)*12.)*sat(R.y+.3));
+    float stripe=dot(g.axes*bounce,normalize(vec3(.58,.73,-.36)));
+    col+=vec3(.44,.84,1.)*bell((stripe-.42+.065*(bands-.5))*24.)*.8;
+    col+=vec3(.07,.39,1.)*bell((q.y+g.h-.017)*62.)*.47;
+    col+=COL_WHITE_GOLD*pow(sat(dot(R,key)),48.)*2.;
+    vec3 world=g.c+g.axes*p;
+    float ring=length(world.xz-R.xz*world.y/min(-.04,R.y));
+    col+=vec3(1.,.45,.075)*smoothstep(.02,.3,-R.y)*(.55*bell((ring-1.44)*18.)+.19*bell((ring-1.1)*20.));
+    return col;
 }
-
-// ============================================================================
-// SCENE SDF: CRYSTALS (ID = 2.0) AND FLOOR (ID = 1.0)
-// ============================================================================
-// Returns vec2(dist, matId) where matId: 1.0 = floor, 2.0..12.0 = crystal index
-vec2 mapCrystals(vec3 p, float tLoop, float openAmt) {
-    float erupt = mix(0.72, 1.18, openAmt);
-    float bob   = sin(tLoop) * 0.065;
-    float bob2  = sin(tLoop + 2.1) * 0.055;
-    float bob3  = cos(tLoop + 0.8) * 0.050;
-
-    vec2 res = vec2(1e5, 0.0);
-    float d;
-
-    // 1. HERO FLOATING CENTRAL TOP CRYSTAL (iconic vertical double-terminated spire)
-    {
-        vec3 cp = vec3(0.02, 1.24 * erupt + 0.20 + bob, -0.02);
-        vec3 q = xformCrystal(p, cp, 0.35 + 0.08 * sin(tLoop), 0.03, -0.02);
-        d = sdHexCrystal(q, 0.148, 0.28 * erupt, 0.20);
-        if (d < res.x) res = vec2(d, 2.0);
-    }
-
-    // 2. MAIN ERUPTING RIGHT-CENTER SPIRE (tall, leaning slightly right/forward)
-    {
-        vec3 cp = vec3(0.20, 0.56 * erupt, 0.05);
-        vec3 q = xformCrystal(p, cp, -0.45, -0.14, -0.22);
-        d = sdHexCrystal(q, 0.135, 0.44 * erupt, 0.20);
-        if (d < res.x) res = vec2(d, 3.0);
-    }
-
-    // 3. SECONDARY ERUPTING LEFT-CENTER SPIRE (leaning left)
-    {
-        vec3 cp = vec3(-0.22, 0.40 * erupt, 0.10);
-        vec3 q = xformCrystal(p, cp, 0.65, 0.08, 0.30);
-        d = sdHexCrystal(q, 0.105, 0.30 * erupt, 0.16);
-        if (d < res.x) res = vec2(d, 4.0);
-    }
-
-    // 4. BACK-CENTER SUPPORT SPIRE
-    {
-        vec3 cp = vec3(-0.04, 0.34 * erupt, -0.22);
-        vec3 q = xformCrystal(p, cp, 1.10, -0.24, 0.08);
-        d = sdHexCrystal(q, 0.095, 0.24 * erupt, 0.14);
-        if (d < res.x) res = vec2(d, 5.0);
-    }
-
-    // 5. FRONT-RIGHT LOW SPIRE
-    {
-        vec3 cp = vec3(0.32, 0.26 * erupt, 0.22);
-        vec3 q = xformCrystal(p, cp, -0.90, 0.22, -0.46);
-        d = sdHexCrystal(q, 0.078, 0.20 * erupt, 0.12);
-        if (d < res.x) res = vec2(d, 6.0);
-    }
-
-    // 6. FRONT-LEFT LOW SHARD
-    {
-        vec3 cp = vec3(-0.36, 0.24 * erupt, 0.24);
-        vec3 q = xformCrystal(p, cp, 0.25, 0.26, 0.56);
-        d = sdHexCrystal(q, 0.068, 0.17 * erupt, 0.11);
-        if (d < res.x) res = vec2(d, 7.0);
-    }
-
-    // 7. LEVITATING LARGE LEFT OUTER SHARD (dramatic diagonal float)
-    {
-        vec3 cp = vec3(-0.98 - 0.10 * openAmt, 0.96 + 0.18 * openAmt + bob2, 0.28);
-        vec3 q = xformCrystal(p, cp, 0.40, 0.18, 0.62 + 0.05 * sin(tLoop));
-        d = sdHexCrystal(q, 0.085, 0.22, 0.15);
-        if (d < res.x) res = vec2(d, 8.0);
-    }
-
-    // 8. LEVITATING UPPER-RIGHT SHARD
-    {
-        vec3 cp = vec3(0.56 + 0.08 * openAmt, 1.24 + 0.22 * openAmt + bob3, -0.22);
-        vec3 q = xformCrystal(p, cp, -0.60, -0.10, -0.24);
-        d = sdHexCrystal(q, 0.062, 0.15, 0.11);
-        if (d < res.x) res = vec2(d, 9.0);
-    }
-
-    // 9. LEVITATING MID-RIGHT DIAGONAL SHARD
-    {
-        vec3 cp = vec3(0.68 + 0.08 * openAmt, 0.48 + 0.12 * openAmt - bob2 * 0.7, 0.18);
-        vec3 q = xformCrystal(p, cp, -0.35, 0.12, -0.68);
-        d = sdHexCrystal(q, 0.055, 0.14, 0.10);
-        if (d < res.x) res = vec2(d, 10.0);
-    }
-
-    // 10. SMALL FLOATING INNER-LEFT SHARD
-    {
-        vec3 cp = vec3(-0.56, 0.58 + 0.14 * openAmt + bob3 * 0.8, 0.34);
-        vec3 q = xformCrystal(p, cp, 0.85, 0.15, 0.48);
-        d = sdHexCrystal(q, 0.042, 0.09, 0.07);
-        if (d < res.x) res = vec2(d, 11.0);
-    }
-
-    // 11. TINY FLOATING UPPER-LEFT SHARD
-    {
-        vec3 cp = vec3(-0.22, 0.94 + 0.16 * openAmt - bob * 0.8, 0.08);
-        vec3 q = xformCrystal(p, cp, 0.20, -0.10, 0.18);
-        d = sdHexCrystal(q, 0.036, 0.08, 0.06);
-        if (d < res.x) res = vec2(d, 12.0);
-    }
-
-    return res;
+float seal(vec2 p){
+    float r=length(p),a=atan(p.y,p.x+1e-8);
+    float stepA=PI/6.;
+    float id=floor(a/stepA+.5);
+    float x=mod(a+stepA*.5,stepA)-stepA*.5;
+    float y=stepA*.5-abs(x);
+    float rune=sdArcaneRune(vec2(x*3.72,(r-1.292)*3.17),int(mod(id,12.)))*.315-.012;
+    float border=min(abs(r-1.514)-.009,abs(r-1.46)-.004);
+    border=min(border,min(abs(r-1.12)-.008,abs(r-1.073)-.004));
+    float diamond=abs(abs(r-1.292)*.40+y*1.29-.061)-.006;
+    diamond=min(diamond,length(vec2(y*1.29,r-1.292))-.018);
+    float ticks=max(abs(mod(a+PI/144.,TAU/144.)-PI/144.)*r-.004,abs(r-1.486)-.013);
+    float star=min(abs(sdEqTri2(p,.855)),abs(sdEqTri2(-p,.855)))-.009;
+    float inner=min(abs(sdEqTri2(p,.762)),abs(sdEqTri2(-p,.762)))-.004;
+    float knot=abs(length(vec2(r*cos(x)-.986,r*sin(x)))-.051)-.006;
+    knot=max(knot,.25-abs(sin(a*3.)));
+    return min(min(rune,diamond),min(min(ticks,border),min(min(star,inner),min(knot,abs(r-.452)-.009))));
 }
-
-// Floor height displacement (tiled seams + radial cracks)
-float floorDisplacement(vec2 xz, float openAmt) {
-    vec2 tp = rot2(0.46) * xz * 0.82;
-    vec2 f = abs(fract(tp) - 0.5);
-    float grout = smoothstep(0.475, 0.495, max(f.x, f.y));
-    vec2 cracks = evalFloorCracks(xz, openAmt);
-    float micro = (vnoise2(xz * 12.0) - 0.5) * 0.004;
-    return -grout * 0.018 - cracks.x * 0.055 + micro;
-}
-
-vec2 mapScene(vec3 p, float tLoop, float openAmt) {
-    float dFloor = p.y - floorDisplacement(p.xz, openAmt);
-    vec2 res = vec2(dFloor, 1.0);
-
-    // Bounding sphere cull for crystal cluster
-    if (length(p - vec3(0.0, 0.95, 0.0)) < 2.4) {
-        vec2 dc = mapCrystals(p, tLoop, openAmt);
-        if (dc.x < res.x) res = dc;
+vec3 floorColor(vec2 p,vec3 rd,float shadow,vec3 mirror){
+    float r=length(p),a=atan(p.y,p.x+1e-8);
+    vec2 u=rot2(.38)*p;
+    float grain=fbm2(u*56.);
+    float cloud=fbm2(u*3.+grain*.26);
+    vec2 cell=abs(fract(u*.81+.5)-.5);
+    float seam=.5-max(cell.x,cell.y)+.008*(grain-.5);
+    float joint=smoothstep(.002,.012,seam);
+    float wet=smoothstep(.24,.66,cloud+.28*(grain-.5));
+    float spec=bell((dot(normalize(key-rd),vec3(1,0,0))+.37*(grain-.5))*5.);
+    float fade=exp(-.17*r*r);
+    vec3 stone=COL_OBSIDIAN*(.028+.42*cloud*cloud+.09*grain+.30*wet*spec)*(.25+.75*joint);
+    stone+=COL_COBALT*.048*bell((seam-.011)*240.)*grain;
+    stone*=shadow*fade;
+    stone+=mirror*joint*(.005+.095*wet*wet)*fade;
+    float fissure=5.;
+    float warp=(fbm2(p*9.)-.47)*.094+(grain-.48)*.015;
+    for(int i=0;i<6;i++){
+        float f=float(i);
+        vec2 b=rot2(f*PI/3.+.14)*p;
+        float h=hash12(vec2(f,26));
+        float reach=1.54+.39*h+.13*op;
+        float v=b.y+warp+.13*(vnoise2(vec2(b.x*4.,f))-.5);
+        float mainD=max(abs(v)-.018*sat(1.-b.x/reach),max(.1-b.x,b.x-reach));
+        float branch=abs(v-(b.x-.79)*(.55-h*1.05))-.004;
+        fissure=min(fissure,min(mainD,max(branch,max(.79-b.x,b.x-reach*.89))));
     }
-    return res;
+    float width=px*1.1;
+    float cutout=1.-smoothstep(-width,width,fissure);
+    float d=seal(rot2(.21)*p);
+    float line=1.-smoothstep(-width,width,d);
+    float energy=.54+.37*sq(.5+.5*cos(3.*a-2.*phase))+.72*burst+.22*op;
+    float wave=(t-.53)*2.54;
+    float shock=bell((r-wave+warp)*10.)*smoothstep(.53,.68,t)*(1.-smoothstep(1.12,1.57,t));
+    float charge=.06+.93*smoothstep(r-.29,r+.12,wave)*(1.-smoothstep(1.35,2.58,t));
+    if(uLightMode==1)return vec3(.046+.18*joint*shadow*cloud+.19*line)*(1.-.78*cutout);
+    vec3 gold=vec3(1.,.395,.053);
+    stone+=energy*(1.-cutout)*((gold+COL_WHITE_GOLD*.23)*line*1.62+gold*(.34*exp(-max(d,0.)*61.)+.077*exp(-max(d,0.)*12.)))*(.6+.85*grain);
+    stone+=charge*(vec3(.16,1.,1.6)*cutout+COL_COBALT*.46*exp(-max(fissure,0.)*31.));
+    stone+=shock*COL_CYAN*(.03+.39*smoothstep(.46,.76,cloud+warp));
+    stone+=COL_CYAN*(.26+burst)*exp(-r*5.);
+    return stone;
 }
-
-// Unit-weight tetrahedron normals (strictly matching QA contract)
-vec3 calcNormal(vec3 p, float tLoop, float openAmt) {
-    const float h = 0.0018;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapScene(p + k.xyy * h, tLoop, openAmt).x +
-        k.yyx * mapScene(p + k.yyx * h, tLoop, openAmt).x +
-        k.yxy * mapScene(p + k.yxy * h, tLoop, openAmt).x +
-        k.xxx * mapScene(p + k.xxx * h, tLoop, openAmt).x
-    );
-}
-
-vec3 calcCrystalNormal(vec3 p, float tLoop, float openAmt) {
-    const float h = 0.0015;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapCrystals(p + k.xyy * h, tLoop, openAmt).x +
-        k.yyx * mapCrystals(p + k.yyx * h, tLoop, openAmt).x +
-        k.yxy * mapCrystals(p + k.yxy * h, tLoop, openAmt).x +
-        k.xxx * mapCrystals(p + k.xxx * h, tLoop, openAmt).x
-    );
-}
-
-// ============================================================================
-// SOFT SHADOWS & AO
-// ============================================================================
-float calcShadow(vec3 ro, vec3 rd, float tmin, float tmax, float tLoop, float openAmt) {
-    float res = 1.0;
-    float t = tmin;
-    for (int i = 0; i < 24; i++) {
-        float h = mapScene(ro + rd * t, tLoop, openAmt).x;
-        res = min(res, 8.0 * h / max(t, 0.001));
-        t += clamp(h, 0.03, 0.25);
-        if (res < 0.01 || t > tmax) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 pos, vec3 nor, float tLoop, float openAmt) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 4; i++) {
-        float h = 0.03 + 0.09 * float(i);
-        float d = mapScene(pos + h * nor, tLoop, openAmt).x;
-        occ += (h - d) * sca;
-        sca *= 0.65;
-    }
-    return clamp(1.0 - 2.2 * occ, 0.15, 1.0);
-}
-
-// ============================================================================
-// ENVIRONMENT STUDIO SKYLIGHT (FOR WET FLOOR & CRYSTAL REFLECTIONS)
-// ============================================================================
-vec3 sampleEnv(vec3 rd, int lightMode) {
-    float up = clamp(rd.y, 0.0, 1.0);
-    if (lightMode == 1) {
-        // Pure neutral studio sky dome
-        return mix(vec3(0.18), vec3(0.58), pow(up, 0.65));
-    }
-    vec3 sky = mix(COL_OBSIDIAN * 0.28, vec3(0.05, 0.09, 0.18), pow(up, 0.60));
-    // Crisp overhead studio softbox reflections (gives wet floor realistic high-contrast sheen)
-    float box1 = smoothstep(0.68, 0.95, dot(rd, normalize(vec3(-0.35, 0.78, -0.52))));
-    float box2 = smoothstep(0.72, 0.96, dot(rd, normalize(vec3(0.55, 0.65, -0.45))));
-    sky += vec3(0.24, 0.36, 0.56) * box1 * 0.65;
-    sky += vec3(0.18, 0.28, 0.48) * box2 * 0.45;
-    if (lightMode == 2) {
-        float graze = smoothstep(0.78, 0.98, dot(rd, normalize(vec3(0.85, 0.18, -0.45))));
-        sky += COL_WHITE_GOLD * graze * 0.95;
-    } else if (lightMode == 3) {
-        float rim = smoothstep(0.70, 0.97, dot(rd, normalize(vec3(0.0, 0.32, -0.94))));
-        sky += mix(COL_CYAN, COL_WHITE_GOLD, 0.45) * rim * 1.1;
-    }
-    return sky;
-}
-
-// ============================================================================
-// VOLUMETRIC ARCANE LIGHTNING ARC + FLOATING GOLDEN RUNE MOTES
-// ============================================================================
-// Distance from ray (ro, rd) to 3D point p
-float rayPointDist(vec3 ro, vec3 rd, vec3 p, out float tRay) {
-    vec3 v = p - ro;
-    tRay = max(dot(v, rd), 0.0);
-    return length(ro + rd * tRay - p);
-}
-
-// Evaluate crackling cyan lightning arc from epicenter to floating hero crystal
-vec3 evalLightningArc(vec3 ro, vec3 rd, float maxT, float tLoop, float openAmt) {
-    float erupt = mix(0.72, 1.18, openAmt);
-    float yTop = 1.24 * erupt + 0.20 + sin(tLoop) * 0.065 - 0.28 * erupt - 0.14;
-    float minD = 1e5;
-
-    // 10 jagged segments from (0, 0.12, 0) up to floating crystal tip
-    vec3 prevP = vec3(0.0, 0.10, 0.0);
-    float flicker = floor(tLoop * 6.0 / TAU * 4.0);
-    for (int i = 1; i <= 10; i++) {
-        float fi = float(i) / 10.0;
-        float env = sin(fi * PI);
-        float jx = (sin(fi * 17.0 + tLoop * 3.0 + flicker * 1.7) * 0.075
-                  + cos(fi * 31.0 - tLoop * 2.0) * 0.035) * env;
-        float jz = (cos(fi * 19.0 - tLoop * 3.0 + flicker * 2.3) * 0.065) * env;
-        vec3 curP = vec3(0.02 * fi + jx, mix(0.10, yTop, fi), -0.02 * fi + jz);
-
-        // Closest approach between ray and segment [prevP, curP]
-        vec3 u = rd;
-        vec3 v = curP - prevP;
-        vec3 w = ro - prevP;
-        float a = dot(u, u);
-        float b = dot(u, v);
-        float c = dot(v, v);
-        float d = dot(u, w);
-        float e = dot(v, w);
-        float denom = max(a * c - b * b, 1e-6);
-        float sc = clamp((b * e - c * d) / denom, 0.0, maxT);
-        float tc = clamp((a * e - b * d) / denom, 0.0, 1.0);
-        // Re-project sc onto ray for exact distance
-        vec3 segPt = prevP + v * tc;
-        float rayT = clamp(dot(segPt - ro, rd), 0.0, maxT);
-        float dist = length(ro + rd * rayT - segPt);
-        minD = min(minD, dist);
-        prevP = curP;
-    }
-
-    float core = exp(-minD * 95.0);
-    float glow = exp(-minD * 22.0) * 0.45;
-    float pulse = 0.78 + 0.22 * sin(tLoop * 4.0);
-    return (COL_WHITE_GOLD * core * 1.6 + COL_CYAN * glow * 1.3) * pulse * mix(0.7, 1.25, openAmt);
-}
-
-// Evaluate swirling golden motes & tiny levitating rune sparkles
-vec3 evalGoldenMotes(vec3 ro, vec3 rd, float maxT, float tLoop, float openAmt) {
-    vec3 acc = vec3(0.0);
-
-    // 22 swirling golden motes along an ascending spiral arc
-    for (int i = 0; i < 22; i++) {
-        float fi = float(i) / 22.0;
-        float phase = fract(fi + tLoop / TAU * 0.25);
-        float ang = phase * TAU * 1.15 + 1.65 + sin(float(i) * 3.1) * 0.35;
-        float rad = mix(1.48, 0.78, phase) + sin(float(i) * 5.7 + tLoop) * 0.18;
-        float y   = mix(0.12, 2.25, phase) + cos(float(i) * 4.3 + tLoop) * 0.08;
-        vec3 mp   = vec3(cos(ang) * rad, y, sin(ang) * rad);
-
-        float tRay;
-        float dist = rayPointDist(ro, rd, mp, tRay);
-        if (tRay > 0.2 && tRay < maxT) {
-            float fade = sin(phase * PI);
-            float twinkle = 0.65 + 0.35 * sin(tLoop * 2.0 + float(i) * 2.7);
-            float sz = (i % 4 == 0) ? 0.022 : 0.011;
-            float g = exp(-dist / sz);
-
-            // Every 4th mote gets a crisp 4-point star / mini-rune silhouette
-            if (i % 4 == 0 && dist < 0.14) {
-                vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), rd));
-                vec3 up    = cross(rd, right);
-                vec3 rel   = (ro + rd * tRay) - mp;
-                vec2 uv    = vec2(dot(rel, right), dot(rel, up)) / 0.065;
-                // 4-point star diamond
-                vec2 auv = abs(uv);
-                float starD = abs(pow(auv.x + 0.01, 0.6) + pow(auv.y + 0.01, 0.6) - 0.85);
-                float runeLine = smoothstep(0.16, 0.03, starD) * smoothstep(1.2, 0.5, length(uv));
-                acc += COL_GOLD * runeLine * fade * twinkle * 1.35;
+vec3 render(vec2 uv){
+    vec3 rd=normalize(vec3(0,-.62,-.785));
+    vec3 up=vec3(0,-rd.z,rd.y);
+    vec3 ro=vec3(0,.54,0)+vec3(uv.x,0,0)+up*uv.y-rd*5.;
+    float farT=-ro.y/rd.y;
+    vec3 ground=ro+farT*rd;
+    float hit=farT,shadow=1.,refT=20.;
+    vec3 reflected=reflect(rd,vec3(0,1,0));
+    vec3 mirror=vec3(0),col=vec3(0);
+    vec2 ripple=vec2(fbm2(ground.xz*42.),fbm2(ground.xz*33.+4.))-.47;
+    reflected=normalize(reflected+vec3(ripple.x,0,ripple.y)*.146);
+    for(int i=0;i<13;i++){
+        Gem g=gem(i);
+        vec3 o=(ro-g.c)*g.axes, d=rd*g.axes;
+        float bound=g.h+g.tip;
+        vec3 v=o-d*dot(o,d);
+        vec3 n,m;
+        if(dot(v,v)<bound*bound){
+            vec2 span=cut(g,o,d,n,m);
+            if(span.x<span.y && span.x<hit){
+                hit=span.x;
+                col=crystal(g,o+hit*d,d,n);
             }
-
-            acc += mix(COL_GOLD, COL_WHITE_GOLD, g * 0.6) * g * fade * twinkle * 0.95;
+        }
+        vec3 l=ground-g.c;
+        vec3 axis=g.axes[1];
+        vec2 proj=axis.xz-key.xz*axis.y/key.y;
+        vec2 c=l.xz-key.xz*l.y/key.y;
+        float low=clamp(-g.c.y/axis.y,-g.h,g.h+g.tip);
+        float visible=smoothstep(0.,g.tip,g.c.y/axis.y+g.h+g.tip);
+        float s=sdSeg2(c,proj*low,proj*(g.h+.55*g.tip));
+        shadow*=1.-.63*visible*(1.-smoothstep(.4*g.w,1.8*g.w+.25*max(0.,g.c.y),s));
+        vec3 refl=reflected*g.axes;
+        vec3 org=l*g.axes;
+        v=org-refl*dot(org,refl);
+        if(dot(v,v)<bound*bound){
+            vec2 span=cut(g,org,refl,n,m);
+            if(span.x>0. && span.x<span.y && span.x<refT){
+                refT=span.x;
+                mirror=COL_CYAN*(.28+.64*abs(dot(normalize(n),refl)));
+            }
         }
     }
-
-    // Incandescent epicenter volumetric bloom (where crystals erupt from floor)
-    vec3 corePos = vec3(0.0, 0.14, 0.0);
-    float tCore;
-    float dCore = rayPointDist(ro, rd, corePos, tCore);
-    if (tCore > 0.1 && tCore < maxT + 0.35) {
-        float bloomCore = exp(-dCore * 5.8) * 0.82 + exp(-dCore * 2.4) * 0.14;
-        float pulse = 0.92 + 0.08 * sin(tLoop * 2.0);
-        acc += mix(COL_CYAN, COL_WHITE_GOLD, exp(-dCore * 6.5)) * bloomCore * pulse * mix(0.72, 1.20, openAmt);
+    if(hit==farT)col=floorColor(ground.xz,rd,shadow,mirror);
+    if(uLightMode==1)return col;
+    // Converging filaments from the fracture to the lower terminal.
+    vec3 last=vec3(0);
+    float arc=3.;
+    for(int j=1;j<=22;j++){
+        float f=float(j)/22.;
+        vec2 b=dir(phase*3.+f*12.+.51*sin(f*42.+phase*4.))*.082*sin(PI*f);
+        vec3 point=vec3(b.x,base*f,b.y);
+        vec3 a=last-ro, e=point-last;
+        vec3 k=e-rd*dot(rd,e);
+        vec3 w=a+e*sat(-dot(a,k)/max(dot(k,k),1e-9));
+        arc=min(arc,length(w-rd*clamp(dot(w,rd),0.,hit)));
+        last=point;
     }
-
-    return acc;
-}
-
-// ============================================================================
-// SHADING: WET TILED OBSIDIAN FLOOR + SIGIL + REFLECTIONS
-// ============================================================================
-vec3 shadeFloor(vec3 pos, vec3 nor, vec3 rd, float tLoop, float openAmt, int lightMode) {
-    // Tiled obsidian coordinates
-    vec2 tp = rot2(0.46) * pos.xz * 0.82;
-    vec2 tileId = floor(tp);
-    vec2 f = abs(fract(tp) - 0.5);
-    float grout = smoothstep(0.472, 0.494, max(f.x, f.y));
-
-    // Per-tile subtle tonal variation + multi-scale wet puddle mask
-    float tileVar = 0.88 + 0.24 * hash12(tileId);
-    float puddleNoise = fbm2(pos.xz * 1.35 + vec2(2.4, -1.7));
-    float microNoise  = vnoise2(pos.xz * 18.0);
-    float wetness = smoothstep(0.36, 0.64, puddleNoise) * (1.0 - grout);
-    float rough = mix(0.34, 0.06, wetness) + microNoise * 0.04;
-
-    // Perturb normal slightly for matte stone grain; keep puddles mirror-smooth
-    vec3 nMicro = normalize(nor + vec3(
-        vnoise2(pos.xz * 26.0) - 0.5,
-        0.0,
-        vnoise2(pos.xz * 26.0 + 19.3) - 0.5
-    ) * mix(0.07, 0.008, wetness));
-
-    // Radial cracks & golden floor sigil
-    vec2 cracks = evalFloorCracks(pos.xz, openAmt);
-    vec2 sigil  = evalFloorSigil(pos.xz, tLoop, openAmt);
-
-    // Shadows & AO
-    vec3 keyDir = (lightMode == 2) ? normalize(vec3(0.86, 0.16, -0.48))
-                : (lightMode == 3) ? normalize(vec3(0.05, 0.34, -0.94))
-                : normalize(vec3(-0.45, 0.72, -0.52));
-    float sh = calcShadow(pos + nMicro * 0.012, keyDir, 0.04, 4.5, tLoop, openAmt);
-    float ao = calcAO(pos, nMicro, tLoop, openAmt);
-
-    // Base albedo
-    vec3 albedo = (lightMode == 1)
-        ? vec3(0.28) * tileVar * (1.0 - 0.45 * grout) * (1.0 - 0.55 * cracks.x)
-        : COL_OBSIDIAN * tileVar * (1.0 - 0.55 * grout) * (1.0 - 0.65 * cracks.x);
-
-    // Direct studio key + fill
-    vec3 V = -rd;
-    vec3 H = normalize(keyDir + V);
-    float NdotL = max(dot(nMicro, keyDir), 0.0);
-    float NdotV = max(dot(nMicro, V), 0.001);
-    float fres = 0.04 + 0.96 * pow(1.0 - NdotV, 5.0);
-    float specPow = mix(24.0, 220.0, 1.0 - rough);
-    float spec = pow(max(dot(nMicro, H), 0.0), specPow) * (specPow + 8.0) * 0.025;
-
-    vec3 keyCol = (lightMode == 1) ? vec3(1.15)
-                : (lightMode == 2) ? vec3(1.10, 1.00, 0.92)
-                : (lightMode == 3) ? vec3(0.60, 0.80, 1.10)
-                : vec3(0.32, 0.44, 0.68);
-
-    vec3 col = albedo * ((lightMode == 1 ? 0.26 : 0.10) * ao + NdotL * sh * keyCol);
-    col += keyCol * spec * sh * mix(0.18, 0.95, wetness);
-
-    // Environment reflection in wet puddles
-    vec3 reflDir = reflect(rd, nMicro);
-    vec3 envRefl = sampleEnv(reflDir, lightMode);
-    col += envRefl * fres * mix(0.12, 0.78, wetness) * ao;
-
-    if (lightMode == 1) {
-        // Pure neutral grayscale mode with emission muted:
-        // Show subtle engraved relief of the sigil without any color emission
-        col += vec3(0.12) * sigil.x;
-        float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        return vec3(lum);
+    col+=(COL_CYAN*.53*exp(-arc*14.)+COL_WHITE_GOLD*1.64*bell(arc/.008))*(.32+.68*lift);
+    for(int j=0;j<88;j++){
+        float f=float(j),h=hash12(vec2(f,1)),k=hash12(vec2(f,2));
+        float age=(t-.55-.26*k)/(1.61*sqrt(.19+.98*h));
+        if(age<0.||age>1.)continue;
+        vec2 a=dir(f*2.4+.27*k);
+        vec2 b=a*(.27+age*(.78+.87*k));
+        vec3 w=vec3(b.x,4.*age*(1.-age)*(.19+.98*h),b.y)-ro;
+        float z=dot(w,rd);
+        vec2 q=vec2(w.x,dot(w,up));
+        vec2 speed=vec2(a.x*(.78+.87*k),up.y*4.*(1.-2.*age)*(.19+.98*h)+up.z*a.y*(.78+.87*k));
+        float dist=sdSeg2(q,vec2(0),speed*.016);
+        col+=vec3(1.,.52,.085)*smoothstep(0.,.04,hit-z)*sin(PI*age)*(2.2*bell(dist/(.003+.005*k+.28*px))+.17*exp(-dist*37.));
     }
-
-    // Wet reflection of the glowing crystal cluster on the obsidian floor
-    float rFloor = length(pos.xz);
-    float crystalReflMask = smoothstep(2.6, 0.25, rFloor) * mix(0.14, 0.85, wetness);
-    // Point-light bounce from incandescent epicenter
-    vec3 toCore = vec3(0.0, 0.28, 0.0) - pos;
-    float dCore = length(toCore);
-    vec3 lCore = toCore / max(dCore, 0.001);
-    float attCore = 1.0 / (1.0 + dCore * dCore * 2.1);
-    float coreDiff = max(dot(nMicro, lCore), 0.0);
-    vec3 hCore = normalize(lCore + V);
-    float coreSpec = pow(max(dot(nMicro, hCore), 0.0), mix(24.0, 160.0, wetness));
-    vec3 coreCol = mix(COL_CYAN, COL_WHITE_GOLD, exp(-dCore * 2.2));
-    col += (albedo * coreDiff * 1.4 + coreCol * coreSpec * 0.48) * coreCol * attCore * mix(0.75, 1.25, openAmt);
-    col += COL_COBALT * crystalReflMask * 0.16 * fres;
-
-    // Arcane cyan energy glowing inside radial cracks
-    float crackEmiss = cracks.y * (0.45 + 0.55 * cracks.x) * mix(0.75, 1.30, openAmt);
-    col += mix(COL_COBALT, COL_CYAN, cracks.x) * crackEmiss * 1.25;
-    col += COL_WHITE_GOLD * exp(-rFloor * 5.2) * 0.88 * mix(0.7, 1.2, openAmt);
-
-    // Rich warm amber-gold sigil ring emission + warm bounce on wet obsidian
-    vec3 amberHalo = vec3(1.00, 0.52, 0.06);
-    vec3 sigilCol = mix(COL_GOLD, COL_WHITE_GOLD, clamp(sigil.x * 0.28, 0.0, 1.0));
-    col += sigilCol * sigil.x * 1.85;
-    col += mix(amberHalo, COL_GOLD, 0.45) * sigil.y * (0.46 + 0.42 * wetness);
-
-    // Subtle distance fog blending seamlessly into deep dark obsidian arena
-    float fog = 1.0 - exp(-rFloor * rFloor * 0.036);
-    vec3 fogCol = COL_OBSIDIAN * 0.22;
-    col = mix(col, fogCol, clamp(fog, 0.0, 0.88));
-
+    vec3 w=vec3(0,.11,0)-ro;
+    col+=COL_CYAN*(.085+burst)*exp(-length(w-rd*min(hit,dot(w,rd)))*4.8);
     return col;
 }
-
-// ============================================================================
-// SHADING: 3D REFRACTIVE COBALT-CYAN ARCANE CRYSTALS
-// ============================================================================
-vec3 shadeCrystal(vec3 pos, vec3 nor, vec3 rd, float matId, float tLoop, float openAmt, int lightMode) {
-    vec3 V = -rd;
-    float NdotV = max(dot(nor, V), 0.001);
-    float fres = 0.06 + 0.94 * pow(1.0 - NdotV, 4.0);
-
-    vec3 keyDir = (lightMode == 2) ? normalize(vec3(0.86, 0.16, -0.48))
-                : (lightMode == 3) ? normalize(vec3(0.05, 0.34, -0.94))
-                : normalize(vec3(-0.45, 0.78, -0.45));
-    vec3 rimDir = normalize(vec3(0.65, 0.35, -0.68));
-
-    if (lightMode == 1) {
-        // Pure neutral grayscale mode: crisp faceted quartz sculpture
-        float diff = max(dot(nor, keyDir), 0.0);
-        float fill = max(dot(nor, normalize(vec3(0.6, 0.3, 0.7))), 0.0);
-        vec3 H = normalize(keyDir + V);
-        float spec = pow(max(dot(nor, H), 0.0), 96.0);
-        float lum = 0.18 + 0.52 * diff + 0.16 * fill + 0.25 * fres + 0.45 * spec;
-        return vec3(lum);
-    }
-
-    // Internal refraction ray through the crystal (IOR ~ 1.54 quartz)
-    vec3 refrDir = refract(rd, nor, 1.0 / 1.54);
-    if (dot(refrDir, refrDir) < 0.01) refrDir = reflect(rd, nor);
-
-    // Estimate internal thickness via short step inside the crystal
-    float innerSample = -mapCrystals(pos + refrDir * 0.14, tLoop, openAmt).x;
-    float thickness = clamp(innerSample * 4.5 + 0.22, 0.15, 1.0);
-
-    // Internal volumetric galaxy / caustic / arcane filament inclusions
-    vec3 pInt = pos * 5.5 + refrDir * 1.2 + vec3(0.0, -tLoop * 0.08, 0.0);
-    float neb1 = vnoise3(pInt);
-    float neb2 = vnoise3(pInt * 2.3 + vec3(4.1, 1.7, 8.2));
-    float sparkle = pow(vnoise3(pos * 24.0 + refrDir * 2.0), 9.0) * 3.5;
-
-    // Height-based internal gradient: blazing white-cyan near epicenter, deep cobalt-sapphire higher up
-    float hBase = clamp(1.0 - pos.y / (1.35 * mix(0.72, 1.18, openAmt)), 0.0, 1.0);
-    float isHeroTop = (abs(matId - 2.0) < 0.2) ? 1.0 : 0.0;
-
-    // Beer-Lambert colored crystal interior (deep rich cobalt-indigo body with crisp cyan filaments)
-    vec3 deepIndigo = vec3(0.02, 0.05, 0.24);
-    vec3 deepCol = mix(deepIndigo, COL_COBALT * 0.92, neb1);
-    vec3 midCol  = mix(deepCol, COL_CYAN * 0.88, clamp(neb2 * 0.52 + hBase * 0.48, 0.0, 1.0));
-    vec3 interior = midCol * exp(-thickness * vec3(2.35, 1.05, 0.22));
-
-    // Incandescent base core glow propagating up into the crystal cluster
-    float coreGlow = exp(-length(pos - vec3(0.0, 0.16, 0.0)) * 2.15) * mix(0.70, 1.22, openAmt);
-    interior += mix(COL_CYAN, COL_WHITE_GOLD, clamp(coreGlow * 0.75, 0.0, 1.0)) * coreGlow * 0.95;
-
-    // Hero floating crystal gets a vivid internal cyan arcane energy core in its lower half
-    if (isHeroTop > 0.5) {
-        float heroCore = exp(-abs(pos.y - (1.16 * mix(0.72, 1.18, openAmt))) * 3.8);
-        interior += COL_CYAN * heroCore * (0.45 + 0.55 * neb2) * 0.85;
-    }
-
-    // Internal micro-star glints
-    interior += COL_WHITE_GOLD * sparkle * (0.45 + 0.55 * hBase);
-
-    // Crisp planar facet reflections + razor sky/rim specular
-    vec3 reflDir = reflect(rd, nor);
-    vec3 envRefl = sampleEnv(reflDir, lightMode);
-
-    vec3 Hkey = normalize(keyDir + V);
-    vec3 Hrim = normalize(rimDir + V);
-    float specKey = pow(max(dot(nor, Hkey), 0.0), 180.0);
-    float specRim = pow(max(dot(nor, Hrim), 0.0), 64.0);
-
-    // Warm golden sigil bounce on downward-facing crystal facets
-    float downFacing = clamp(-nor.y * 0.65 + 0.35, 0.0, 1.0);
-    float sigilNear  = exp(-pos.y * 1.25) * smoothstep(2.1, 0.3, length(pos.xz));
-    vec3 goldBounce  = COL_GOLD * downFacing * sigilNear * 0.42;
-
-    // Combine deep translucent interior + crisp Fresnel facet reflections
-    vec3 col = mix(interior, envRefl * 0.95 + COL_COBALT * 0.18, clamp(fres * 0.70, 0.04, 0.76));
-    col += goldBounce;
-    col += mix(COL_WHITE_GOLD, COL_CYAN, 0.25) * specKey * 1.75;
-    col += COL_CYAN * specRim * 0.65;
-
-    // Crisp bright Fresnel edge-rim
-    col += mix(COL_CYAN, COL_WHITE_GOLD, 0.35) * pow(1.0 - NdotV, 3.6) * 0.52;
-
-    if (lightMode == 3) {
-        // Backlit mode boosts translucent rim transmission
-        float back = pow(max(dot(rd, keyDir), 0.0), 3.0);
-        col += mix(COL_CYAN, COL_WHITE_GOLD, 0.4) * back * 0.72;
-    }
-
-    return col;
-}
-
-// ============================================================================
-// ACES FILMIC TONE MAPPING
-// ============================================================================
-vec3 acesToneMap(vec3 x) {
-    x = max(x, vec3(0.0));
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-// ============================================================================
-// MAIN RENDERER
-// ============================================================================
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / max(uResolution.y, 1.0);
-
-    // 3-second seamless loop phase
-    float tLoop = mod(uTime, 3.0) * (TAU / 3.0);
-    float openAmt = clamp(uOpen, 0.0, 1.0);
-
-    // Camera setup: uCamMode 0 = hero 3/4 view (headroom for uOpen=1 top crystal), 1 = ~2.5x macro
-    vec3 ro, ta;
-    float fov;
-    if (uCamMode == 1) {
-        ro  = vec3(0.16, 1.18, 1.88);
-        ta  = vec3(0.02, 0.38, 0.04);
-        fov = 2.05;
-    } else {
-        ro  = vec3(0.08, 2.55, 3.85);
-        ta  = vec3(0.00, 0.72, 0.00);
-        fov = 1.58;
-    }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + fov * cw);
-
-    // Raymarch scene
-    float t = 0.0;
-    float matId = 0.0;
-    const float tMax = 16.0;
-    for (int i = 0; i < 96; i++) {
-        vec3 p = ro + rd * t;
-        vec2 h = mapScene(p, tLoop, openAmt);
-        if (h.x < 0.0012) {
-            matId = h.y;
-            break;
-        }
-        t += h.x * 0.88;
-        if (t > tMax) break;
-    }
-
-    vec3 col;
-    float hitT = tMax;
-    if (matId > 0.5) {
-        hitT = t;
-        vec3 pos = ro + rd * t;
-        if (matId < 1.5) {
-            vec3 nor = calcNormal(pos, tLoop, openAmt);
-            col = shadeFloor(pos, nor, rd, tLoop, openAmt, uLightMode);
-        } else {
-            vec3 nor = calcCrystalNormal(pos, tLoop, openAmt);
-            col = shadeCrystal(pos, nor, rd, matId, tLoop, openAmt, uLightMode);
-        }
-    } else {
-        col = sampleEnv(rd, uLightMode) * 0.45;
-    }
-
-    // Additive volumetric VFX (disabled in neutral grayscale clay mode uLightMode == 1)
-    if (uLightMode != 1) {
-        col += evalLightningArc(ro, rd, hitT, tLoop, openAmt);
-        col += evalGoldenMotes(ro, rd, hitT, tLoop, openAmt);
-    }
-
-    // Subtle filmic vignette & minimal obsidian floor-lift (deep obsidian lumMin ~10-18, 0% pure black)
-    float vig = 1.0 - 0.18 * dot(uv, uv);
-    col *= clamp(vig, 0.68, 1.0);
-    if (uLightMode == 1) {
-        col = max(col, vec3(0.02));
-    } else {
-        col = max(col, COL_OBSIDIAN * 0.08);
-    }
-
-    // Exposure & ACES filmic tone mapping (prevent >1% clipped highlights)
-    col = acesToneMap(col * 0.85);
-
-    // Gamma correction (linear -> sRGB)
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
-
-    fragColor = vec4(col, 1.0);
+void main(){
+    t=fract(uTime/3.)*3.; phase=t*TAU/3.; op=sat(uOpen);
+    burst=bell((t-.56)*6.2);
+    lift=smoothstep(.54,.96,t)*(1.-smoothstep(1.85,2.84,t));
+    base=(.64+.115*cos(phase)+.10*op)*(1.-smoothstep(.14,.55,t))+
+         (.78+.10*op+.08*sin(phase))*smoothstep(.55,1.05,t)*(1.-smoothstep(2.1,3.,t))+
+         (.64+.115*cos(phase)+.10*op)*smoothstep(2.1,3.,t);
+    key=normalize(uLightMode==2?vec3(.86,.21,-.44):uLightMode==3?vec3(.04,.42,-1):vec3(-.45,.8,-.66));
+    px=uCamMode==1?1.32/uResolution.y:max(3.02/uResolution.y,3.77/uResolution.x);
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution.xy)*px;
+    if(uCamMode==1)uv+=vec2(.07,.1);
+    vec3 c=.5*(render(uv+px*vec2(.23,.28))+render(uv-px*vec2(.23,.28)))+vec3(.003,.005,.014);
+    if(uLightMode==1)c=vec3(c.r);
+    c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.);
+    fragColor=vec4(pow(c,vec3(1./2.2)),1);
 }

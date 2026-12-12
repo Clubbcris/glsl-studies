@@ -7,7 +7,7 @@ uniform vec2 uResolution;
 out vec4 fragColor;
 const float PI=3.14159265359, TAU=6.28318530718;
 float sat(float x){return clamp(x,0.,1.);}
-float sq(float x){return x*x;}
+
 float gauss(float x){return exp(-x*x);}
 mat2 spin(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
 float rand(vec2 cell){
@@ -19,122 +19,89 @@ float noise2(vec2 p){
     return mix(mix(rand(i),rand(i+vec2(1,0)),f.x),mix(rand(i+vec2(0,1)),rand(i+1.),f.x),f.y);
 }
 float grain(vec2 p){return .52*noise2(p)+.30*noise2(3.7*p)+.18*noise2(12.6*p);}
-vec2 screen(){return (2.*gl_FragCoord.xy-uResolution)/min(uResolution.y,.95*uResolution.x);}
-float pixel(){return 2./min(uResolution.y,.95*uResolution.x);}
-vec3 softLight(vec3 paint,vec3 n,vec3 view,vec3 key,float spec,float polish,float shadow){
-    float lit=max(0.,dot(n,key));
-    vec3 halfVector=normalize(key+view);
-    vec3 ambient=mix(vec3(.22,.22,.24),vec3(.56,.59,.60),.5+.5*n.z);
-    vec3 light=ambient+vec3(.79,.72,.61)*lit*shadow;
-    float glint=pow(max(0.,dot(n,halfVector)),polish)*spec*shadow;
-    return paint*light+glint*vec3(1.,.93,.80);
+uniform float uTime;
+uniform int uCamMode,uLightMode;
+// Filmic fit by Krzysztof Narkowicz.
+vec3 film(vec3 x){return sqrt(clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.));}
+// Each row contributes the first tip reaching this sample. The earlier
+// plate covers its neighbour. At the keel it also covers the next root.
+float front(float y){return .5-.70*pow(2.*abs(y),1.85);}
+vec2 candidate(vec2 p,float row){
+    float off=mod(row,1.);
+    return vec2(ceil(p.x-off-front(p.y-row))+off,row);
 }
+vec3 skin(vec2 uv,vec3 T,vec3 B,vec3 N,vec3 L){
+    vec2 p=uv+.23*vec2(noise2(uv*.54),noise2(uv*.72+35.))-.115;
+    float r=floor(2.*p.y)*.5;
+    vec2 a=candidate(p,r),b=candidate(p,r+.5);
+    vec2 id=a.x<b.x?a:b;
+    vec2 q=p-id;
+    float seed=rand(id*2.);
+    float y=q.y,ay=abs(y);
+    float lip=front(y)-q.x;
+    float root=min(1.-lip,q.x+.5-front(.5-ay));
+    float t=sat(root/max(.001,root+lip));
+    float mid=y+.027*sin(4.*q.x+seed*5.)*(1.-t);
+    float keel=gauss(mid/(.042+.031*seed))*(.48+.52*sin(PI*t));
+    float stria=noise2(vec2(q.x*8.,y*123.)+id*11.)-.5;
+    float grit=noise2(uv*112.)-.5;
+    float edge=exp(-lip*47.);
+    vec2 slope=vec2(-.054+.16*q.x,.51*y+.32*keel*mid/.052)+edge*vec2(.26,1.45*y);
+    slope+=vec2(grit*.022,stria*.075);
+    vec3 n=normalize(N+slope.x*T+slope.y*B);
+    float m=.56*grain(uv*3.)+.44*grain(q*22.+id*8.);
+    float spot=noise2(id*vec2(.72,1.4)+3.)+.25*(m-.5);
+    float band=abs(id.y-1.5+.48*(m-.5)+.17*(seed-.5)+.125*sin(.94*uv.x));
+    float freckles=smoothstep(.56,.74,grain(q*vec2(17.,31.)+id*12.)+.32*(m-.5));
+    vec3 ink=vec3(.021,.026,.023);
+    vec3 color=mix(ink,vec3(.135,.151,.057),smoothstep(.41,.7,spot));
+    color=mix(color,vec3(.49,.315,.117),1.-smoothstep(.35,.70,band));
+    color*= (.64+.58*seed)*(.53+.92*m+.13*stria+.14*grit);
+    color=mix(color,ink,freckles*(.15+.59*seed));
+    color+=vec3(.076,.052,.024)*(.32*keel+edge+.27*gauss((lip-.06)/.035));
+    color*=.72+.35*smoothstep(.0,.24,root);
+    // Project the shadow of the covering lip onto the exposed scale.
+    float shadowReach=max(0.,-dot(T,L)+sign(y)*dot(B,L)*2.2*(.5-ay));
+    float ao=.18+.82*smoothstep(0.,.060+.065*shadowReach,root);
+    vec3 H=normalize(L+vec3(0,0,1));
+    float shine=pow(max(0.,dot(H,n)),115.+68.*(seed-.5));
+    vec3 c=color*(vec3(.09,.125,.16)+vec3(1.,.92,.77)*max(0.,dot(n,L)));
+    c+=vec3(.96,.99,1.)*(.38*shine*(.65+.75*m+.36*stria)+.051*pow(1.-sat(n.z),3.)*smoothstep(-.4,.4,dot(N,L)));
+    vec3 sky=normalize(vec3(.05,-.64,.77));
+    c+=vec3(.066,.108,.134)*pow(max(0.,dot(n,sky)),33.)*(.55+.5*m);
+    return c*ao+.002;
+}
+vec3 render(vec2 screenPos,vec3 light){
+    vec2 p=spin(-.46)*screenPos*(uCamMode==1?.425:1.08)+vec2(0.,.18);
+    vec2 d=p+vec2(0,4.7);
 
-const vec3 KEY=vec3(-.50,-.58,.83);
-vec3 bodyFrame(vec3 p){
-    float width=.47+.063*sin(.84*p.x+.6);
-    float center=.20*sin(1.8*p.x+.31);
-    return vec3((p.y-center)/width,(p.z+.03)/(.77*width),width);
-}
-vec4 oneScale(vec2 uv,vec2 id){
-    vec2 q=uv-id-vec2(.5*mod(id.y,2.),0);
-    float seed=rand(id);
-    float t=(q.x+.67)/1.34;
-    float mid=q.y-.047*sin(PI*t+.8*seed);
-    float halfWidth=.60*pow(max(0.,sin(PI*sat(t))),.83)*(1.12-.26*t);
-    float edge=max(abs(mid)-halfWidth,max(-t,t-1.));
-    float arch=sqrt(max(0.,1.-sq(mid/max(.002,halfWidth))));
-    float keel=gauss(mid/.067)*sin(PI*sat(t))*(.81+.19*seed);
-    float rise=(.001+.0055*arch+.005*t+.0055*keel)*smoothstep(-.012,.05,-edge);
-    return vec4(rise,edge,keel,t);
-}
-vec4 scaleAtlas(vec2 uv){
-    vec4 result=vec4(.0,.0,.0,.0);
-    float row=floor(uv.y+.5);
-    for(int j=-1;j<=1;j++){
-        float line=row+float(j);
-        float col=floor(uv.x-.5*mod(line,2.)+.5);
-        for(int i=-1;i<=1;i++){
-            vec4 sc=oneScale(uv,vec2(col+float(i),line));
-            if(sc.x>result.x){result=sc;result.y=col+float(i);result.w=line;}
-        }
+    float y=length(d)-4.7;
+    if(abs(y)>1.){
+        // Floor touches the belly at z=-.84. Test the light ray against
+        // the local elliptical cross section in unit-circle space.
+        vec2 org=vec2(y,-1.);
+        vec2 ray=vec2(dot(normalize(d+vec2(0.,1.e-6)),light.xy),light.z/.84);
+        float dist=max(0.,-dot(org,ray)/max(.001,dot(ray,ray)));
+        float sun=smoothstep(.73,1.27,length(org+ray*dist))*max(0.,light.z);
+        float bed=grain(p*4.)*(.42+sun);
+        return vec3(.088,.069,.043)*(.12+bed)*smoothstep(.85,1.63,abs(y))+.002;
     }
-    return result;
+    float arc=atan(d.x,d.y)*4.7;
+    vec2 radial=normalize(d);
+    vec3 T=vec3(radial.y,-radial.x,0),U=vec3(radial,0.);
+    float z=sqrt(max(0.,1.-y*y));
+    vec3 N=normalize(U*y*.84+vec3(0,0,z)),B=cross(N,T);
+    return skin(vec2(arc*4.25,asin(y)*5.75),T,B,N,light);
 }
-vec2 atlasPoint(vec3 p,vec3 f){return vec2(p.x*5.1,atan(f.x,f.y)*6.2);}
-float floorZ(vec2 p){return -.44+.044*noise2(p*3.2)+.010*noise2(p*14.);}
-vec2 field(vec3 p){
-    vec3 f=bodyFrame(p);float tube=(length(f.xy)-1.)*f.z*.74;
-    float shell=tube;
-    if(abs(tube)<.12)shell-=scaleAtlas(atlasPoint(p,f)).x;
-    float floorD=(p.z-floorZ(p.xy))*.73;
-    return shell<floorD?vec2(shell*.72,1.):vec2(floorD,0.);
-}
-vec3 backdrop(vec2 uv){return vec3(.30,.274,.189);}
-vec3 colorHit(vec3 p,vec3 n,vec3 v,vec3 l,float sh,float id){
-    if(id<.5){
-        vec2 q=spin(.51)*p.xy;float grainDir=grain(vec2(q.x*8.,q.y*23.));
-        return softLight(mix(vec3(.252,.221,.15),vec3(.48,.423,.291),grainDir),n,v,l,.03,25.,sh);
-    }
-    vec3 f=bodyFrame(p);vec2 uv=atlasPoint(p,f);vec4 sc=scaleAtlas(uv);
-    float angle=abs(atan(f.x,f.y));
-    float lateral=angle+.06*sin(1.9*p.x)+.05*sin(p.x*5.);
-    float buff=gauss((lateral-.81)/.179);
-    float lower=gauss((lateral-1.65)/.095);
-    float bars=.5+.5*cos(7.*p.x+1.65*sin(1.5*p.x)+2.9*angle);
-    float mott=grain(vec2(uv.x*.58,uv.y*.55));
-    vec3 olive=mix(vec3(.155,.172,.11),vec3(.52,.46,.28),.31+.32*mott+.23*bars);
-    vec2 row=sc.yw;
-    float plateNoise=mix(noise2(uv*vec2(.58,.55)),noise2(row*vec2(.58,.55)),smoothstep(.0008,.0038,sc.x));
-    float melanism=smoothstep(.36,.65,.48*plateNoise+.50*noise2(uv*1.54)+.14*cos(uv.x*1.12-angle));
-    vec3 dark=mix(vec3(.064,.073,.085),vec3(.163,.177,.143),mott);
-    vec3 tone=mix(mix(olive,dark,.89*melanism),vec3(.80,.69,.47),.90*buff+.33*lower);
-    tone*=1.-.39*smoothstep(.52,.89,bars)*smoothstep(1.,1.31,angle)*(1.-smoothstep(1.85,2.1,angle));
-    tone=mix(tone,vec3(.79,.708,.535),smoothstep(1.81,2.60,angle));
-    tone*=.82+.17*grain(vec2(uv.x*18.,uv.y*36.))+.045*sc.z;
-    tone*=.87+.13*smoothstep(.001,.006,sc.x);
-    return softLight(tone,n,v,l,.22,67.,sh);
-}
-// visibility uses the clearance / travel penumbra estimate described by Inigo Quilez in his softshadow() article (archived at https://vodacek.zvb.cz/archiv/102.html).
-// Orthographic macro camera with a depth-tested surface and a finite contact shadow.
-vec3 surfaceNormal(vec3 p,float e){
-    vec3 a=vec3(e,0,0);
-    vec3 gradient=vec3(field(p+a).x-field(p-a).x,field(p+a.yxy).x-field(p-a.yxy).x,field(p+a.yyx).x-field(p-a.yyx).x);
-    return dot(gradient,gradient)>1e-15?normalize(gradient):vec3(0.,0.,1.);
-}
-float visibility(vec3 p,vec3 light,float bias){
-    float travel=bias,illumination=1.;
-    for(int j=0;j<28;j++){
-        float clearance=field(p+light*travel).x;
-        illumination=min(illumination,13.*max(0.,clearance)/travel);
-        travel+=clamp(clearance*.83,.008,.20);
-        if(travel>1.65||illumination<.02)break;
-    }
-    return mix(.38,1.,sat(illumination));
-}
-vec3 traceScene(vec2 uv,vec3 eye,vec3 target,float zoom){
-    vec3 view=normalize(eye-target);
-    vec3 right=normalize(cross(vec3(0,0,1),view)),up=cross(view,right);
-    vec3 origin=target+view*3.7+zoom*(uv.x*right+uv.y*up);
-    float travel=0.; vec2 hit=vec2(1.,0.);
-    for(int i=0;i<210;i++){
-        hit=field(origin-view*travel);
-        if(hit.x<.0008||travel>13.)break;
-        travel+=clamp(hit.x*.74,.0006,.40);
-    }
-    vec3 p=origin-view*travel;
-    if(travel>13.)return backdrop(uv);
-    vec3 normal=surfaceNormal(p,.0018);
-    vec3 key=normalize(KEY);
-    float shadow=visibility(p+normal*.004,key,.013);
-    return colorHit(p,normal,view,key,shadow,hit.y);
-}
-
-vec3 sampleFrame(vec2 uvScreen){return traceScene(spin(-.29)*uvScreen,vec3(.76,-2.4,1.68),vec3(.02,.02,.02),.60);}
 void main(){
-    vec2 uv=screen();
+    float phase=TAU*fract(uTime/3.);
+    vec3 L=normalize(vec3(-.1+.52*cos(phase),.55+.83*sin(phase),.89));
+    if(uLightMode==2)L=normalize(vec3(-1.,.4,.20));
+    if(uLightMode==3)L=normalize(vec3(.2,1.,-.12));
+    vec3 sum=vec3(0);
     const vec2 taps[4]=vec2[4](vec2(-.36,-.13),vec2(.13,-.36),vec2(.36,.13),vec2(-.13,.36));
-    vec3 sum=vec3(0.);
-    for(int i=0;i<4;i++)sum+=sampleFrame(uv+pixel()*taps[i]);
-    fragColor=vec4(.25*sum,1.);
+    for(int i=0;i<4;i++)sum+=render((2.*(gl_FragCoord.xy+taps[i])-uResolution)/uResolution.y,L);
+    vec3 rgb=film(sum*.25);
+    if(uLightMode==1)rgb=vec3(dot(rgb,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(rgb,1);
 }

@@ -1,7 +1,7 @@
 #version 300 es
 // Hash adapted from David Hoskins, Hash without Sine. See THIRD_PARTY_NOTICES.md.
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-animal-lib-02-compound-eye-facets
-// Lateral fly-head study with individually curved facet lenses. uResolution only.
+// Lateral fly head. Filmic curve adapted from Krzysztof Narkowicz.
 precision highp float;
 uniform vec2 uResolution;
 out vec4 fragColor;
@@ -22,101 +22,173 @@ float noise2(vec2 p){
 float fbm(vec2 p){
     return .56*noise2(p)+.28*noise2(p*2.07+11.)+.16*noise2(p*4.13-5.);
 }
-float cover(float d){
-    float aa=max(.00001,min(fwidth(d),.2))*.65;
-    return 1.-smoothstep(-aa,aa,d);
-}
 mat2 turn(float a){ float c=cos(a),s=sin(a); return mat2(c,s,-s,c); }
-float segment(vec2 p,vec2 a,vec2 b){
-    vec2 v=b-a; return length(p-a-v*clamp(dot(p-a,v)/dot(v,v),0.,1.));
+uniform float uTime;
+uniform int uCamMode,uLightMode;
+float px;
+vec3 light;
+float sq(float x){return x*x;}
+float gauss(float x){return exp(-x*x);}
+const vec2 origin=vec2(-.365,.04),sizeEye=vec2(.982,1.155);
+vec2 orbit(float a){return turn(-.23)*(sizeEye*vec2(cos(a),sin(a)));}
+vec3 eyeSurface(vec2 e,vec2 p){
+    float z=sqrt(max(.00001,1.-dot(e,e)));
+    vec2 chart=turn(.31)*e*(34./(1.+z));
+    chart+=.45*vec2(noise2(chart*.21),noise2(chart*.22+14.));
+    vec2 cell=vec2(1.,1.7320508);
+    vec2 a=mod(chart+.5*cell,cell)-.5*cell,b=mod(chart,cell)-.5*cell;
+    vec2 q=dot(a,a)<dot(b,b)?a:b;
+    vec2 id=round((chart-q)*vec2(2.,1.15470054));
+    float random=hash(id+7.);
+    float foot=max(length(dFdx(chart)),length(dFdy(chart)));
+    float res=1.-smoothstep(.17,.6,foot);
+    vec2 s=abs(q);
+    float edge=.5-max(s.x,dot(s,vec2(.5,.8660254)));
+    float groove=1.-smoothstep(.0,.055+.38*min(foot,.25),edge);
+    vec3 n=normalize(vec3(turn(-.23)*(e/sizeEye),z*1.24));
+    vec2 tilt=turn(-.54)*q;
+    vec3 slope=vec3(tilt,0.)-dot(tilt,n.xy)*vec3(n.xy/(1.+n.z),1.);
+    vec3 lens=normalize(n+res*(.42+.12*random+.08*groove)*slope);
+    vec3 H=normalize(light+vec3(0,0,1));
+    float glare=max(dot(lens,H),0.);
+    float key=max(dot(light,n),0.);
+    float pigment=fbm(e*4.7)+.21*(random-.5)*res;
+    // Absorption is strongest where the observer looks down the receptor axes.
+    float pupil=exp(-19.*dot(n.xy,n.xy));
+    float grain=fbm(chart*13.);
+    float mottling=fbm(chart*2.8+id);
+    vec3 base=mix(vec3(.078,.004,.011),vec3(.54,.054,.009),sat(pigment+.31*e.y-.14));
+    base*= (.16+.74*key+.18*dot(lens,light))*(1.-.8*pupil)*(.61+.44*mottling+.34*grain);
+    vec2 inside=q+.21*turn(.54)*n.xy;
+    float path=length(inside);
+    base*=1.-.41*gauss(path*3.6)*res;
+    base+=vec3(.104,.014,.002)*gauss((length(q+.16*turn(.54)*light.xy)-.36)*10.)*res*(.08+key)*(.4+mottling);
+    // Long diffuser and a narrow secondary strip reflected in each cornea.
+    vec3 R=reflect(vec3(0,0,-1),lens);
+    vec3 U=normalize(cross(light,vec3(.24,1.,.1)));
+    vec2 uv=vec2(dot(R,U),dot(R,cross(light,U)));
+    float blur=.071+.95*min(foot,.3);
+    float box=1.-smoothstep(.016,.046+blur,length(uv*vec2(.56,1.)));
+    box*=.75+.25*gauss((uv.x+.035)*17.);
+    float strip=gauss((uv.y-.152)/(.021+.5*blur))*gauss(uv.x*5.);
+    vec3 col=base+vec3(.055,.082,.135)*pow(glare,31.);
+    col+=vec3(1.,.91,.75)*(1.53*box+.36*strip)*(1.-.95*groove)*smoothstep(.72,.95,dot(R,light))*(.4+.55*random)*res;
+    col+=vec3(.035,.096,.15)*pow(max(dot(lens,normalize(vec3(.9,.45,.6))),0.),38.);
+    col*=1.-.66*mix(.12,groove,res);
+    // An interfacetal sensillum is shared by the three adjoining lenses.
+    vec2 h=chart-vec2(0.,.57735027);
+    a=mod(h+.5*cell,cell)-.5*cell;
+    b=mod(h,cell)-.5*cell;
+    vec2 v=dot(a,a)<dot(b,b)?a:b;
+    vec2 vid=round((h-v)*vec2(2.,1.15470054));
+    float seed=hash(vid+25.);
+    vec2 dir=turn(.54)*(.17*n.xy+vec2(.09,-.231))+.11*(vec2(hash(vid),hash(vid+5.))-.5);
+    float t=sat(dot(v,dir)/max(.0001,dot(dir,dir)));
+    float l=length(v-dir*t);
+    float hair=(1.-smoothstep(.006,.038+.48*foot,l))*(1.-.72*t*t)*res*step(.68,seed);
+    col*=1.-.64*gauss(length(v)*16.)*step(.68,seed)*res;
+    col=mix(col,vec3(.007,.003,.002)+vec3(.18,.104,.042)*gauss((l-.013)*160.)*key,hair);
+    return col*(.44+.56*smoothstep(0.,.27,z));
 }
-
-const float root3=1.73205081;
-vec3 bristle(vec3 col,vec2 p,vec2 base,vec2 tip,float width){
-    vec2 ray=tip-base;float t=sat(dot(p-base,ray)/dot(ray,ray));
-    vec2 bend=base+t*ray+.012*sin(3.1416*t)*normalize(vec2(-ray.y,ray.x));
-    return mix(col,vec3(.115,.084,.060),cover(length(p-bend)-width*(1.-.90*t)));
+void hair(inout vec3 c, vec2 p,vec2 root,vec2 axis,float w,float bend){
+    float l=length(axis);
+    vec2 d=axis/l;
+    vec2 v=p-root;
+    float t=sat(dot(v,d)/l);
+    float x=dot(v,vec2(-d.y,d.x))-bend*t*(1.-t);
+    float dist=length(vec2(x,dot(v,d)-l*t));
+    float width=w*(1.-.94*t);
+    float alpha=sat(.5+(width-dist)/px)*sat(2.*width/px);
+    float socket=length(v)/(w*2.4);
+    c*=1.-.76*gauss(socket);
+    c+=vec3(.12,.081,.042)*gauss((socket-1.)*3.)*sat(.5+v.y/w);
+    c*=1.-.45*gauss((x+.016*t)/(.005+.012*t))*(1.-t)*smoothstep(0.,.03,dot(v,d));
+    vec3 shaft=vec3(.012,.007,.004)+vec3(.33,.26,.16)*gauss((x+.6*width)/(.25*width+.23*px))*(.22+.78*t);
+    c=mix(c,shaft,alpha);
 }
 void main(){
-    vec2 p=screen();
-    vec3 bg=mix(vec3(.20,.227,.187),vec3(.47,.46,.345),.38+.46*fbm(p*2.2));
-    // The eye sits in a narrow orbital rim embedded in the fly head capsule.
-    vec2 cheek=p-vec2(.19,-.08);
-    cheek.x+=.11*cheek.y*cheek.y;
-    vec2 head=turn(-.20)*cheek/vec2(.855,.91);
-    float hr=dot(head,head),hz=sqrt(max(.0001,1.-hr));
-    vec3 hn=normalize(vec3(head,hz));
-    float fuzz=fbm(p*vec2(113.,51.));
-    vec3 chitin=mix(vec3(.18,.185,.126),vec3(.48,.47,.32),fuzz);
-    chitin*=.49+.58*max(dot(hn,normalize(vec3(-.43,.65,.62))),0.);
-    float scute=abs(head.x-.79+.21*head.y+.10*sin(4.*head.y));
-    chitin*=1.-.32*exp(-43.*scute);
-    vec3 col=mix(bg,chitin,cover(hr-1.));
-    // The first flagellomere and its arista define the frontal side of the head.
-    vec2 antenna=turn(-.46)*(p-vec2(.762,.38))/vec2(.097,.161);
-    float ar=dot(antenna,antenna);
-    vec3 an=normalize(vec3(antenna,sqrt(max(.001,1.-ar))));
-    vec3 auburn=vec3(.49,.32,.176)*(.48+.52*max(dot(an,normalize(vec3(-.52,.62,.58))),0.));
-    auburn*=.88+.20*fbm(p*120.);
-    col=mix(col,auburn,cover(ar-1.));
-    vec2 root=vec2(.790,.443),apex=vec2(.95,.74);
-    col=bristle(col,p,root,apex,.006);
-    for(int j=1;j<8;j++){
-        float v=float(j)/8.;vec2 base=mix(root,apex,v);
-        float len=.085*(1.-v)+.017;
-        col=bristle(col,p,base,base+vec2(len,.69*len),.0024);
-        col=bristle(col,p,base,base+vec2(-.32*len,len),.0021);
+    float phase=6.2831853*fract(uTime/3.);
+    light=normalize(vec3(-.32+.84*sin(phase),.55+.34*cos(phase),.68));
+    if(uLightMode==2) light=normalize(vec3(-1.,.26,.12));
+    if(uLightMode==3) light=normalize(vec3(.84,.72,-.52));
+    float zoom=uCamMode==1?.32:1.;
+    px=pixel()*zoom;
+    vec2 p=screen()*zoom+(uCamMode==1?vec2(-.27,.21):vec2(0));
+    vec2 e=turn(.23)*(p-origin)/sizeEye;
+    float r=length(e);
+    vec3 shell=eyeSurface(e,p);
+    vec3 col=mix(vec3(.006,.021,.029),vec3(.17,.29,.19),sq(fbm(p*2.+7.)));
+    float f=fbm(p*78.);
+    float boundary=p.x-1.05+.46*sq(p.y+.18)+.066*sin(6.*p.y);
+    boundary+=.007*(f-.5);
+    float ridge=r-1.+.006*(f-.5);
+    float fold=boundary+.21+.054*sin(7.*p.y);
+    vec3 normal=normalize(vec3(.46+exp(8.*min(boundary,0.))-.62*gauss((ridge-.05)*11.),p.y,.62));
+    float power=.18+.78*max(dot(light,normal),0.);
+    float dust=fbm(vec2(r*24.,p.y*16.))+.18*(f-.5);
+    vec3 face=mix(vec3(.016,.018,.021),vec3(.28,.185,.082),smoothstep(.05,.96,dust+.16*sin(14.*ridge)));
+    float shade=power*(1.-.86*gauss(fold*25.))*(.12+.88*smoothstep(.0,.13,ridge));
+    face*=shade;
+    face+=vec3(.35,.15,.045)*power*gauss((ridge-.031)*92.)*(.25+f);
+    // Short reclining pile follows the orbital contour.
+    vec2 pile=vec2(r*48.,atan(e.y,e.x+.0001)*90.);
+    pile.y+=.84*noise2(p*21.)+.63*pile.x;
+    for(int i=0;i<3;i++){
+        vec2 tile=pile+float(i)*vec2(.321,2.72);
+        vec2 id=floor(tile);
+        float h=hash(id);
+        vec2 d=fract(tile)-vec2(.5,.16+.67*hash(id+19.));
+        float line=gauss((d.y+.55*d.x*(h-.5))*6.)*(1.-smoothstep(.18,.5,abs(d.x)));
+        face+=shade*vec3(.29,.25,.17)*line*h*smoothstep(.04,.08,ridge);
     }
-    vec2 eye=turn(.20)*(p-vec2(-.085,.07))/vec2(.70,.825);
-    float r=length(eye),z=sqrt(max(.00001,1.-r*r));
-    float band=abs(r-1.016);
-    vec3 rim=mix(vec3(.115,.092,.069),vec3(.49,.417,.252),sat(.42+.45*eye.y+.23*fuzz));
-    col=mix(col,rim,cover(band-.033));
-    // Project a locally hexagonal sheet onto the dome. The inverse projection
-    // yields each optical axis and a tangent basis for that lens's convex cap.
-    float density=24.;
-    vec2 chart=eye/(1.+z)*density;
-    vec2 cell=vec2(1.,root3),a=mod(chart+.5*cell,cell)-.5*cell;
-    vec2 b=mod(chart,cell)-.5*cell;
-    vec2 local=dot(a,a)<dot(b,b)?a:b;
-    vec2 center=(chart-local)/density;
-    vec2 id=round((chart-local)*vec2(2.,2./root3));
-    float k=dot(center,center);
-    vec3 axis=vec3(2.*center,1.-k)/(1.+k);
-    vec3 tx=normalize(vec3(1.-2.*center.x*center.x/(1.+k),-2.*center.x*center.y/(1.+k),-axis.x));
-    vec3 ty=cross(axis,tx);
-    vec3 cap=.69*(local.x*tx+local.y*ty);
-    vec2 s=abs(local);
-    float edge=.5-max(s.x,dot(s,vec2(.5,.5*root3)));
-    float footprint=max(length(dFdx(chart)),length(dFdy(chart)));
-    float resolve=1.-smoothstep(.20,.78,footprint);
-    vec3 globe=normalize(vec3(eye,z));
-    vec3 lens=normalize(mix(globe,axis+cap,resolve));
-    float seam=smoothstep(.007,.075+.3*min(.3,footprint),edge);
-    float variation=mix(.5,hash(id+7.),resolve),pigment=fbm(center*8.+11.);
-    vec3 L=normalize(vec3(-.47,.56,.69)),H=normalize(L+vec3(0,0,1));
-    vec3 shell=mix(vec3(.285,.061,.047),vec3(.73,.225,.120),.40*variation+.6*pigment);
-    float absorption=exp(-18.*dot(axis.xy-vec2(.13,-.12),axis.xy-vec2(.13,-.12)));
-    shell*=1.-.51*absorption;
-    shell*=.52+.60*max(dot(lens,L),0.);
-    // A broad softbox establishes globe curvature; its narrow reflection
-    // breaks up across the individual hard corneal lens surfaces.
-    shell+=vec3(.32,.29,.217)*pow(max(dot(lens,H),0.),12.);
-    shell+=vec3(.73,.71,.56)*pow(max(dot(lens,H),0.),125.);
-    shell*=mix(.60,1.,mix(.81,seam,resolve));
-    float socket=length(local-vec2(.0,.47));
-    shell*=1.-.41*exp(-80.*socket*socket)*smoothstep(.60,.75,variation)*resolve;
-    vec2 hair=local-vec2(.015,.43);
-    float tactile=segment(hair,vec2(0.),vec2(.12,-.22));
-    shell=mix(shell,vec3(.22,.106,.055),.64*resolve*(1.-smoothstep(.012,.04+min(.08,footprint*.27),tactile))*smoothstep(.51,.70,variation));
-    col=mix(col,shell,cover(r-1.));
-    // Mechanosensory setae rise from cuticle at the orbital rim.
-    for(int j=0;j<26;j++){
-        float i=float(j),ang=-2.42+3.65*i/25.,h=hash(vec2(i,5.));
-        vec2 normal=vec2(cos(ang),sin(ang));
-        vec2 base=turn(-.20)*(normal*vec2(.736,.864))+vec2(-.085,.07);
-        vec2 tip=base+turn(.40+.35*h)*normal*(.061+.070*h);
-        col=bristle(col,p,base,tip,.003+.002*h);
+    col=mix(col,face,1.-smoothstep(-px,px,min(boundary, ridge-.04)));
+    col=mix(col,shell,1.-smoothstep(-px,px,ridge));
+    if(abs(boundary)<.11){
+        float row=floor(p.y*85.);
+        for(int i=-2;i<=5;i++){
+            float id=row+float(i);
+            float h=hash(vec2(id,37.));
+            float y=(id+h)/85.;
+            float x=1.05-.46*sq(y+.18)-.066*sin(6.*y);
+            hair(col,p,vec2(x-.011,y),vec2(.017+.029*h,-.019-.037*h),.0018,.014);
+        }
     }
-    fragColor=vec4(col,1);
+    if(r>.97){
+        for(int i=0;i<48;i++){
+            float j=float(i),h=hash(vec2(j,12.));
+            float a=-1.6+(j+.55*h)*.074;
+            vec2 rad=orbit(a);
+            vec2 root=origin+rad*(1.055+.026*h);
+            hair(col,p,root,turn(.22+.55*h)*rad*(.063+.14*h),.002+.005*h,.064*h);
+        }
+    }
+    vec2 ped=(p-vec2(.792,.474))/vec2(.119,.095);
+    float pr=length(ped);
+    col*=1.-.8*gauss(pr*.81);
+    col=mix(col,vec3(.17,.072,.021)*(.24+power)*(.38+f)*(.38+.62*gauss((pr-.6)*5.)),1.-smoothstep(.98,1.02,pr));
+    vec2 an=turn(-.46)*(p-vec2(.89,.35))/vec2(.112,.176);
+    float ar=length(an);
+    vec3 anorm=normalize(vec3(an,sqrt(max(.001,1.-ar*ar))));
+    vec3 amber=vec3(.23,.074,.018)*(.11+max(dot(anorm,light),0.))*(.23+1.2*f)*(.45+.65*noise2(vec2(an.x*84.,an.y*18.)));
+    col*=1.-.78*gauss(length(an+vec2(.48,.46))*.72);
+    col=mix(col,amber,1.-smoothstep(.98,1.02,ar));
+    if(ar<1.85)for(int i=0;i<54;i++){
+        float j=float(i);
+        vec2 a=turn(j*2.4+.18*hash(vec2(j,7.)))*vec2(sqrt(j/54.),0.);
+        vec2 base=vec2(.89,.35)+turn(.46)*(a*vec2(.112,.176));
+        hair(col,p,base,turn(.46)*(a*.029+vec2(.007,-.039)),.00165,.009);
+    }
+    vec2 root=vec2(.93,.415),axis=vec2(.235,.41);
+    hair(col,p,root,axis,.009,.083);
+    for(int j=1;j<11;j++){
+        float t=(float(j)+.35*hash(vec2(j,21.)))/11.;
+        vec2 pt=root+t*axis+.083*t*(1.-t)*normalize(vec2(-axis.y,axis.x));
+        hair(col,p,pt,vec2(.15,.08)*(1.1-t),.003,.023);
+        hair(col,p,pt,vec2(-.039,.16)*(1.1-t),.0025,.015);
+    }
+    col=max(col,vec3(.003));
+    col=clamp((col*(2.51*col+.03))/(col*(2.43*col+.59)+.14),0.,1.);
+    col=pow(col,vec3(.454545));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

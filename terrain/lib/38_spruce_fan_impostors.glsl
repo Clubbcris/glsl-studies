@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-38-spruce-fan-impostors
 // Credits:
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT):
 //   https://www.shadertoy.com/view/4djSRW
@@ -37,7 +38,7 @@ const float TAU = 6.28318530718;
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
-float band(float a, float b, float x) { return smoothstep(a, b, x); }
+float band(float a, float b, float x) { return a<b?smoothstep(a,b,x):1.0-smoothstep(b,a,x); }
 
 // David Hoskins, Hash without Sine (MIT)
 float hash12(vec2 p) {
@@ -94,18 +95,18 @@ float ridgeFbm(vec2 p) {
 const float UNIT = 5.5;
 const float FAR = 960.0;
 const float SLOPE = 3.2;
-const float HAZE = 680.0;
-const float TREE_CELL = 6.2;
+const float HAZE = 895.0;
+const float TREE_CELL = 5.35;
 const float EXPLICIT_NEAR = 46.0;
 const float EXPLICIT_REF = 132.0;
 
-const vec3 EYE_HERO = vec3(-16.0, 7.6, -42.0);
-const vec3 LOOK_HERO = vec3(3.0, 14.5, 62.0);
+const vec3 EYE_HERO = vec3(-12.8, 6.6, -43.5);
+const vec3 LOOK_HERO = vec3(-6.0, 10.0, 62.0);
 const vec3 EYE_CLOSE = vec3(-22.8, 4.3, -29.5);
 const vec3 LOOK_CLOSE = vec3(4.5, 7.2, 22.0);
 const vec3 EYE_REV = vec3(-3.5, 14.5, 72.0);
 const vec3 LOOK_REV = vec3(-12.0, 3.5, -36.0);
-const vec3 SUN_HERO = vec3(-0.74, 0.36, 0.57);
+const vec3 SUN_HERO = vec3(-0.85, 0.31, 0.32);
 
 // Glacial alluvial fan apex sits at the valley gorge mouth at (-10, 165)
 const vec2 FAN_APEX = vec2(-10.0, 165.0);
@@ -115,7 +116,7 @@ float braidedChannel(vec2 p, out float mainStream) {
   vec2 dApex = p - FAN_APEX;
   float r = length(dApex);
   // Primary braided outwash channel curving from gorge mouth through foreground-left
-  float w1 = 5.0 * sin(p.y * 0.032 + 0.6) + 2.6 * sin(p.y * 0.078 - 1.1) +
+  float w1 = 6.4 * sin(p.y * 0.032 + 0.6) + 2.6 * sin(p.y * 0.078 - 1.1) +
              3.2 * (fbm3(p * 0.025) - 0.5);
   float axis1 = -10.0 + 0.045 * (165.0 - p.y) + w1;
   float dist1 = abs(p.x - axis1);
@@ -131,12 +132,13 @@ float braidedChannel(vec2 p, out float mainStream) {
   float width3 = 3.8 + 1.4 * band(90.0, -20.0, p.y);
 
   // Active glacial silt stream occupies organically warped braided threads around cobble bars
-  float barWarp = 0.28 * (fbm3(p * 0.14 + vec2(4.2, -1.9)) - 0.5) + 0.12 * (vnoise(p * 0.42) - 0.5);
+  float barWarp = 0.56 * (fbm3(p * 0.14 + vec2(4.2, -1.9)) - 0.5) + 0.12 * (vnoise(p * 0.42) - 0.5);
   float braid1 = 1.8 * sin(p.y * 0.11 + 2.2 * vnoise(p * 0.045));
   float braid2 = -2.1 * cos(p.y * 0.085 - 1.4 + 1.8 * vnoise(p * 0.05 + 7.0));
   float s1 = abs(p.x - (axis1 + braid1)) / (2.15 + 0.65 * vnoise(p * 0.09)) + barWarp;
   float s2 = abs(p.x - (axis1 + braid2)) / (1.18 + 0.40 * vnoise(p * 0.12 + 3.0)) + barWarp * 0.85;
-  mainStream = max(0.0, min(s1, s2 + 0.25 * band(-25.0, 55.0, p.y)));
+  float bar=abs(p.x-axis1+(6.6+3.4*exp(-sq((p.y+26.)/6.)))*sin(p.y*.074+.5)+5.4*barWarp)/(1.04+.91*vnoise(p*.18));
+  mainStream=max(0.,min(bar+barWarp,min(s1*.81,s2+.08))+.84*barWarp+.19*(vnoise(p*1.43)-.5)+.33*(fbm3(p*.53)-.5));
 
   // Smooth channel union prevents sharp artificial V-creases where distributary bars merge
   float c = smin(dist1 / width1, smin(dist2 / width2 + 0.55, dist3 / width3 + 0.32, 0.32), 0.35);
@@ -152,28 +154,55 @@ float erraticBoulders(vec2 p) {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 id = cell + vec2(float(i), float(j));
-      vec3 rnd = hash32(id + vec2(51.3, 87.9));
-      if (rnd.z < 0.72) continue;
-      vec2 ctr = (id + 0.22 + 0.56 * rnd.xy) * 5.4;
+      vec3 rnd = hash32(id + vec2(54.3, 88.9));
+      // Imbricated deposits survive in patches along former flow paths.
+      if(any(greaterThan(abs(p-(id+.5)*5.4),vec2(5.1))))continue;
+      float train=vnoise(id*vec2(.71,.31)+6.2);
+      if (rnd.z < .94-.63*train) continue;
+      vec2 ctr = (id + 0.06 + 0.88 * rnd.yx) * 5.4;
       vec2 d = p - ctr;
-      float r = 0.48 + 0.78 * fract(rnd.z * 7.3);
-      float ang = rnd.x * TAU;
+      float r = 0.23 + 1.39 * sq(fract(rnd.z * 5.71)) * (.51+.68*train);
+      float ang = rnd.y * 2.2 + train * 3.5;
       vec2 dr = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * d;
-      float dist2 = dot(dr / vec2(r * 1.25, r * 0.85), dr / vec2(r * 1.25, r * 0.85));
+      vec2 face=abs(dr/r)/vec2(.86+.46*rnd.x,.49+.44*rnd.y);
+      float dist2=max(sq(max(face.x,face.y)),sq(dot(face,vec2(.69,.72))));
       if (dist2 < 1.0) {
-        float dome = sqrt(max(0.0, 1.0 - dist2));
-        float facet = 0.80 + 0.20 * vnoise(p * 3.8 + rnd.xy * 11.0);
-        h = max(h, r * 0.58 * dome * facet);
+        // Abraded faces and a tilted cap on partly buried blocks.
+        float dome = min(min(sqrt(max(0.0,1.0-dist2)),2.1*(1.-dist2)),
+          .72+dot(dr/r,rnd.xy-.5)*.81);
+        dome=min(dome,1.04-abs(dr.x/r+.36*dr.y/r)*.62);
+        float facet = .87+.10*vnoise(p*3.8+rnd.xy*11.)+.047*vnoise(p*13.);
+        h = max(h, r * (.32+.51*rnd.x) * dome * facet);
       }
     }
   }
   return h;
 }
 
+// Two overlapping downstream translations, each at zero weight on reset.
+float current(vec2 p,float phase){
+  float a=phase,b=fract(phase+.5);
+  return mix(vnoise(p+vec2(0.,a*7.)),vnoise(p+vec2(0.,b*7.)),sq(cos(PI*a)));
+}
+float gravel(vec2 p){
+  vec2 id=floor(p);
+  vec3 r=hash32(id+4.7);
+  vec2 d=fract(p)-.5-(r.xy-.5)*.33;
+  d.y+=d.x*(r.z-.5)*.7;
+  return max(0.,1.-dot(d*vec2(2.88,3.42),d*vec2(2.88,3.42)))*(.32+.68*r.z);
+}
+float grade(float z){
+  return 29.*exp((z-165.)/175.)+.032*max(z+10.,0.)-.68;
+}
+// Lingonberry and dwarf willow hummocks on stabilized bars.
+float scrub(vec2 p){
+  float colony=band(.38,.69,fbm3(p*.39+8.2)+.16*(vnoise(p*2.)-.5));
+  return colony*(.06+.29*fbm3(p*2.6)+.085*vnoise(p*10.));
+}
 float height(vec2 p) {
   vec2 dApex = p - FAN_APEX;
   float r = length(dApex);
-  float ang = atan(dApex.x, -dApex.y); // 0 directly down-fan (-Z)
+  float ang = atan(dApex.x, max(.001,-dApex.y)); // 0 directly down-fan (-Z)
 
   // Conical concave-up alluvial fan apron radiating from the gorge mouth
   float fanSlope = 29.0 * exp(-r / 175.0) + 0.032 * max(0.0, 175.0 - r);
@@ -188,39 +217,70 @@ float height(vec2 p) {
   float alpineMask = sat(backWall + 0.78 * sideWalls);
 
   // Sculpted glaciated alpine massifs: broad asymmetric shoulders, cirque bowls, and faceted cliff faces (zero pinched tips!)
+  float peaks=0.;
+  if(alpineMask>=.001){
   float massifBase = fbm3(p * vec2(0.0034, 0.0030) + vec2(1.4, -0.8));
   float arete = ridgeFbm(p * vec2(0.0044, 0.0040) + vec2(2.1, -1.4));
   float cliffRibs = ridgeFbm(p * vec2(0.011, 0.009) - vec2(1.7, 3.2));
-  float peaks = alpineMask * (48.0 * massifBase + 74.0 * arete * (0.65 + 0.45 * massifBase) + 22.0 * cliffRibs);
+  float buttress = 93.0*exp(-sq((p.x+138.0+0.31*(p.y-315.0))/83.0)-sq((p.y-315.0)/96.0));
+  peaks = buttress*(0.49+ridgeFbm(p*0.015)) + alpineMask * (48.0 * massifBase + 74.0 * arete * (0.65 + 0.45 * massifBase) + 22.0 * cliffRibs);
   // Far horizon massif (+Z headwall) + distant down-valley glacial rim hills (-Z for reverse view!)
-  float farPeaks = band(250.0, 560.0, p.y) * (102.0 * ridgeFbm(p * 0.0031 + 5.1) + 46.0 * fbm3(p * 0.0068));
-  float southRim = band(-140.0, -460.0, p.y) * (54.0 * ridgeFbm(p * 0.0036 + vec2(8.3, 2.1)) +
+  }
+  float farPeaks=0.;
+  if(p.y>247.){
+  farPeaks = band(250.0, 560.0, p.y) * (175.0 * ridgeFbm(p * 0.0031 + 5.1) + 46.0 * fbm3(p * 0.0068));
+  // Oblique rock fin above the east bowl, truncated by two crossing joints.
+  vec2 fin=p-vec2(107.,435.);
+  fin.x+=.46*fin.y+13.*(fbm3(p*.045)-.5);
+  float spur=max(abs(fin.x)*.93,abs(fin.y)*.63);
+  float roof=104.-max(spur*(fin.x>0.?1.38:.82), abs(.59*fin.x-.51*fin.y)+19.)-27.*exp(-sq((fin.x+36.)/12.));
+  farPeaks+=max(0.,roof+16.*(ridgeFbm(p*.043)-.5))*band(118.,74.,spur);
+  }
+  float southRim = p.y>=-140.?0.:band(-140.0, -460.0, p.y) * (54.0 * ridgeFbm(p * 0.0036 + vec2(8.3, 2.1)) +
                                                  26.0 * fbm3(p * 0.009));
 
   // Micro-relief on fan terraces (boulder hummocks, old channel bars)
+  // Fractured spurs cut across the cirque. Finer erosion restricted to steep shoulders.
+  if(alpineMask>.01){
+    vec2 joint=vec2(p.x+.34*p.y,p.y*.65)+9.*fbm3(p*.046);
+    peaks+=alpineMask*(15.*(ridgeFbm(joint*vec2(.032,.011))-.52)
+       +3.5*(ridgeFbm(ROT*p*.091)-.52)+0.55*(vnoise(p*.35)-.5));
+  }
   float micro = (1.65 * fbm4(p * 0.032) + 0.38 * fbm3(p * 0.12)) * (1.0 - 0.65 * alpineMask);
 
+  if(abs(p.y)>=182.)return fanH+peaks+farPeaks+southRim+micro;
   // Organic domain-warped braided wash incision with gently shelving cobble bars (zero hard ditch cut)
   float streamD;
   float ch = braidedChannel(p, streamD);
   float bankWarp = 0.26 * (fbm3(p * 0.14 + vec2(3.1, -2.4)) - 0.5);
   float chOrg = ch + bankWarp;
-  float channelCut = (1.0 - band(0.28, 1.55, chOrg)) * 1.05 + (1.0 - band(0.75, 1.95, chOrg)) * 0.34;
-  float streamCut = (1.0 - band(0.18, 1.38, streamD)) * 0.42;
+
+
   // True 3D glacial erratic boulders scattered on fan terraces and gravel margins (suppressed in active stream)
-  float boulderMask = band(0.85, 1.55, streamD) * (1.0 - alpineMask) * band(180.0, 110.0, abs(p.y));
+  float boulderMask = mix(.75,1.,band(0.3, 1.55, streamD)) * (1.0 - alpineMask) * band(180.0, 110.0, abs(p.y));
   float boulders = boulderMask > 0.01 ? erraticBoulders(p) * boulderMask : 0.0;
 
-  return fanH + peaks + farPeaks + southRim + micro + boulders - channelCut - streamCut;
+  float dry=fanH+peaks+farPeaks+southRim+micro;
+  float edge=grade(clamp(p.y,-200.,185.))+.125*min(2.6,max(0.,streamD-1.))+.2*(micro-.8)*band(1.,1.6,streamD);
+  float terrace=mix(edge,dry,band(.54,2.18,chOrg+.43*(fbm3(p*.16)-.5))*band(1.,2.6,streamD));
+  if(abs(p.y)<125. && streamD>.88){
+    float bar=band(.88,1.26,streamD)*band(1.7,.82,chOrg);
+    float turf=band(1.05,1.72,chOrg);
+    boulders+=turf*(.08*fbm3(ROT*p*1.6)+.016*vnoise(p*12.)+scrub(p));
+    float pile=band(.29,.72,fbm3(p*.31));
+    boulders+=bar*((.01+.136*pile*pile)*gravel(ROT*p*1.46+.74*vec2(vnoise(p*1.56),vnoise(p*1.31+21.)))
+            +.052*gravel(p*3.7+.61*vnoise(p*3.4))+.058*vnoise(p*4.)+.028*vnoise(p*8.3));
+  }
+  return mix(dry,terrace,band(170.,128.,p.y)*band(-182.,-126.,p.y))+boulders;
 }
 
 // Water depth proxy: gently feathers across shallow submerged cobble bars into deeper braided thalweg
-float streamSurface(vec2 p, float groundY, out float streamMask, out float chMask) {
+void streamSurface(vec2 p, out float streamMask, out float chMask) {
   float streamD;
   float ch = braidedChannel(p, streamD);
   chMask = 1.0 - band(0.65, 1.38, ch);
-  streamMask = (1.0 - band(0.18, 1.18, streamD)) * band(158.0, 125.0, p.y) * band(-185.0, -125.0, p.y);
-  return groundY + 0.26 * streamMask;
+  streamMask = (1.-band(.86,1.04,streamD))*band(155.,126.,p.y)*band(-183.,-127.,p.y);
+
 }
 
 // High-contrast 8-sector categorical palette so adjacent azimuth sectors clearly differentiate
@@ -240,22 +300,25 @@ vec3 sectorPalette(float idx) {
 vec3 skyColor(vec3 v, vec3 sun, float tauP) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = vec3(0.065, 0.185, 0.44);
+  vec3 zenith = vec3(0.013, 0.111, 0.255);
   vec3 horizon = mix(vec3(0.62, 0.72, 0.82), vec3(0.95, 0.76, 0.56), pow(s, 2.6));
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.48));
+  vec3 c = mix(horizon, zenith, pow(sat(y), 0.31));
   c += vec3(0.55, 0.34, 0.16) * pow(s, 5.5) * (1.0 - 0.55 * sat(y));
 
   vec2 q = v.xz / (y + 0.075);
-  q = ROT * q * vec2(0.62, 1.35) + vec2(24.0, 7.0);
+  q = ROT * q * vec2(1.55, 2.1) + vec2(24.0, 7.0);
   // Subtle periodic cloud shimmer (strictly integer harmonic of tauP for seamless 3s loop)
-  vec2 drift = vec2(0.025 * sin(tauP), 0.015 * cos(tauP));
+  vec2 drift = vec2(0.006 * sin(tauP), 0.002 * cos(tauP));
+  q=vec2(1.17*q.x,1.13*q.y-.18*q.x)+vec2(1.4,8.7);
+  q+=drift*1.5;
+  q+=1.04*fbm3(q*1.22)+.21*fbm3(q*5.7)+.049*vnoise(q*35.);
   float cl = 0.62 * fbm4(q * 0.65 + drift) + 0.26 * fbm3(q * 2.2 + 4.1) + 0.12 * vnoise(q * 7.5);
   float clLit = 0.62 * fbm4((q + sun.xz * 0.10) * 0.65 + drift) + 0.26 * fbm3((q + sun.xz * 0.10) * 2.2 + 4.1);
-  float vapor = band(0.50, 0.72, cl) * band(0.015, 0.18, y);
+  float vapor = band(0.49, 0.69, cl) * band(0.015, 0.18, y);
   float lit = sat(0.46 + 1.8 * (cl - clLit) + 0.40 * pow(s, 2.0));
-  vec3 cDark = vec3(0.38, 0.46, 0.58);
+  vec3 cDark = vec3(0.19, 0.25, 0.36);
   vec3 cBright = vec3(1.25, 1.06, 0.88);
-  c = mix(c, mix(cDark, cBright, lit), vapor * 0.82);
+  c = mix(c, mix(cDark, cBright, lit), vapor * 0.68);
   c += vec3(0.58, 0.36, 0.18) * pow(s, 28.0) + vec3(2.0, 1.55, 1.05) * band(0.9995, 0.99992, s);
   return c;
 }
@@ -282,7 +345,7 @@ SpruceInst getSpruce(vec2 id) {
   sp.valid = false;
   vec3 rnd = hash32(id + vec2(17.3, 41.7));
   float seed = hash12(id + vec2(93.1, 11.4));
-  vec2 root = (id + 0.14 + 0.72 * rnd.xy) * TREE_CELL;
+  vec2 root = (id + 0.096 + 0.808 * rnd.xy) * TREE_CELL;
 
   // Keep trees cleanly rooted on vegetated fan terraces (matching height()'s warped bank edge)
   float streamD;
@@ -297,6 +360,13 @@ SpruceInst getSpruce(vec2 id) {
                    band(5.5, 11.5, length(root - EYE_REV.xz));
   if (camClear <= 0.02) return sp;
 
+  if(abs(root.x)>235.||root.y>213.) return sp;
+  // Young cohorts occupy gaps between mature stands.
+  float group=fbm3(root*vec2(.052,.033)+vec2(31.,4.));
+  float windthrow=band(.54,.76,group)*band(-12.,24.,root.y+root.x);
+  float standNoise = fbm3(root * 0.024 + 5.3);
+  float preselect=terrace*camClear*(.13+.86*band(.26,.56,standNoise))*(1.-.71*windthrow);
+  if(rnd.z>=preselect || erraticBoulders(root)>.05)return sp;
   float base = height(root);
   // Timberline fades naturally along upper alpine ridges
   float timberline = 1.0 - band(38.0, 66.0, base + 9.0 * (fbm3(root * 0.018) - 0.5));
@@ -308,8 +378,7 @@ SpruceInst getSpruce(vec2 id) {
   float steep = length(vec2(gx, gz)) / 1.5;
   float slopeOk = 1.0 - band(0.52, 0.92, steep);
 
-  float standNoise = fbm3(root * 0.024 + 5.3);
-  float density = terrace * timberline * slopeOk * camClear * (0.58 + 0.42 * band(0.22, 0.68, standNoise));
+  float density = preselect*timberline*slopeOk;
   if (rnd.z >= density) return sp;
 
   sp.valid = true;
@@ -318,18 +387,20 @@ SpruceInst getSpruce(vec2 id) {
   sp.seed = seed;
   // Stature reduces gently near timberline and channel margins
   float vigor = mix(0.62, 1.12, timberline * terrace);
+  seed*=1.-.73*windthrow;
   sp.age = sat(0.20 + 0.80 * seed);
-  sp.h = (5.8 + 11.8 * (0.35 * seed + 0.65 * sq(seed))) * vigor;
-  sp.radius = (1.55 + 1.55 * sp.age) * (0.78 + 0.32 * hash12(id + 63.2)) * mix(0.82, 1.08, vigor);
-  sp.lean = (hash22(id + 129.0) - 0.5) * 0.055;
+  float exposed=band(.47,.74,fbm3(root*.042-8.))*band(.3,.85,steep+.24);
+  sp.h = (1.-.26*windthrow)*mix(.66,1.12,band(.24,.67,standNoise))*(1.-.37*exposed)*(4.2 + 13.1 * (0.35 * seed + 0.65 * sq(seed))) * vigor;
+  sp.radius = (.93+.23*group-.27*windthrow)*(1.17 + 1.84 * sp.age) * (0.76 + 0.40 * hash12(id + 63.2)) * mix(0.82, 1.08, vigor);
+  sp.lean = vec2(.049*windthrow,.0)+(hash22(id + 129.0) - 0.5) * 0.055;
   // Phenotype variation: silvery blue-spruce to deep boreal emerald-spruce
   float blueTrait = sat(0.5 * standNoise + 0.5 * hash12(id + 207.0));
   vec3 deepEmerald = vec3(0.024, 0.072, 0.036);
   vec3 blueSpruce = vec3(0.030, 0.088, 0.078);
   vec3 warmSpruce = vec3(0.044, 0.095, 0.034);
-  sp.leafCol = mix(mix(deepEmerald, warmSpruce, hash12(id + 311.0) * 0.65), blueSpruce, blueTrait * 0.62);
+  sp.leafCol = vec3(1.41,1.07,.89)*mix(mix(deepEmerald, warmSpruce, hash12(id + 311.0) * 0.65), blueSpruce, blueTrait * 0.62);
   sp.barkCol = mix(vec3(0.095, 0.068, 0.050), vec3(0.135, 0.092, 0.068), rnd.x);
-  sp.skirtFrac = 0.09 + 0.08 * rnd.y;
+  sp.skirtFrac = 0.038 + 0.22 * rnd.y*rnd.y+.13*exposed;
   return sp;
 }
 
@@ -371,70 +442,6 @@ void intersectLimb(vec3 o, vec3 v, vec3 foot, vec3 tip, float r0, float r1, vec3
   diagCol = vec3(0.42, 0.92, 0.36); // bright lime-green explicit bark
 }
 
-void intersectBoughSpray(vec3 o, vec3 v, vec3 center, vec3 radii, vec2 lean, vec3 leafBase,
-                         float seed, float crownU, inout float t, inout vec3 norm, inout vec3 albedo,
-                         inout int matId, inout float occl, inout vec3 diagCol) {
-  vec3 p = o - center;
-  vec3 dir = v;
-  p.xz -= lean * p.y;
-  dir.xz -= lean * dir.y;
-  vec3 a = dir / radii;
-  vec3 b = p / radii;
-  float aa = dot(a, a);
-  float bb = dot(a, b);
-  float d = bb * bb - aa * (dot(b, b) - 1.0);
-  if (d <= 0.0) return;
-  float mid = -bb / aa;
-  float halfSpan = sqrt(d) / aa;
-  float nearT = max(0.015, mid - halfSpan);
-  float farT = min(t, mid + halfSpan);
-  if (farT <= nearT) return;
-
-  float at = nearT;
-  vec3 radial = b + at * a;
-  vec3 pos = o + at * v;
-  float leaves = 0.0;
-  bool found = false;
-  float stride = max(0.024, (mid + halfSpan - nearT) / 10.0);
-  for (int j = 0; j < 11; j++) {
-    if (at >= farT) break;
-    radial = b + at * a;
-    pos = o + v * at;
-    vec2 field = pos.xz * 1.45 + pos.y * vec2(0.48, -0.72);
-    float clump = 0.58 * vnoise(field * 1.9 + seed * 13.0) +
-                  0.42 * vnoise((pos.xy + pos.z * 0.42) * 5.2 + seed);
-    float micro = (1.0 - band(28.0, 95.0, at)) * (vnoise(field * 13.5) - 0.5);
-    float rH = length(radial.xz);
-    float az = atan(radial.z, radial.x);
-    float fan = 0.5 + 0.5 * cos(az * 7.0 + seed * 7.0 + 1.9 * radial.y);
-    float droop = radial.y + 0.30 * rH * rH - 0.08;
-    float fill = 1.0 - rH * rH - 1.85 * droop * droop - 0.42 * (1.0 - fan) * rH;
-    if (fill > 0.30 + (clump - 0.45) * 1.42 + micro * 0.50) {
-      found = true;
-      leaves = clump + 0.48 * micro;
-      break;
-    }
-    at += stride;
-  }
-  if (!found) return;
-
-  vec3 g = radial / radii;
-  g.y -= dot(lean, g.xz);
-  vec3 gN = normalize(g);
-  vec2 f = pos.xz + pos.y * vec2(0.47, -0.73);
-  norm = normalize(gN + 1.85 * vec3(vnoise(f * 5.4 + 8.0) - 0.5,
-                                    vnoise(pos.xy * 5.6) - 0.44,
-                                    vnoise(f * 4.9 + 19.0) - 0.5));
-  float outer = sat(0.55 * length(radial) + 0.45 * (radial.y * 0.5 + 0.5));
-  // Subtle fresh-tip highlight on outer sunlit spruce shoots
-  vec3 tipTint = mix(leafBase, leafBase * vec3(1.45, 1.55, 1.05), band(0.55, 0.95, outer) * 0.42);
-  albedo = tipTint * (0.48 + 0.86 * sat(leaves) + 0.22 * vnoise(pos.xy * 12.0 + pos.z * 2.2));
-  occl = sat(0.24 + 0.76 * outer) * (0.62 + 0.38 * crownU);
-  matId = 2; // conifer foliage
-  t = at;
-  diagCol = vec3(0.14, 0.76, 0.32) * (0.72 + 0.28 * outer); // explicit emerald conifer
-}
-
 void intersectExplicitSpruce(vec3 o, vec3 v, SpruceInst sp, float startDist, float tauP, bool shadowPass,
                              inout float t, inout vec3 norm, inout vec3 albedo, inout int matId,
                              inout float occl, inout int repType, inout vec3 diag1, inout vec3 diag2) {
@@ -442,45 +449,58 @@ void intersectExplicitSpruce(vec3 o, vec3 v, SpruceInst sp, float startDist, flo
   // Seamless 3-second wind sway (integer harmonic of tauP)
   float windPhase = tauP - dot(sp.root, vec2(0.06, 0.04)) + sp.seed * TAU;
   vec2 sway = vec2(sin(windPhase) + 0.35 * sin(2.0 * windPhase + 1.1),
-                   0.55 * cos(windPhase + 0.7)) * (0.016 * sp.h);
+                   0.55 * cos(windPhase + 0.7)) * (0.0075 * sp.h);
   vec3 tip = origin + vec3(sp.lean.x * sp.h + sway.x, sp.h, sp.lean.y * sp.h + sway.y);
 
   float prevT = t;
   vec3 d1 = vec3(0.0);
   // Grounded tapered trunk with subtle root buttress flare into the fan terrace
-  float baseR = 0.11 + 0.17 * sp.age;
+  float baseR = 0.065 + 0.13 * sp.age;
   intersectLimb(o, v, origin - vec3(0.0, 0.45, 0.0), origin + vec3(0.0, 0.65, 0.0), baseR * 1.38, baseR * 0.96, sp.barkCol * 0.78,
                 t, norm, albedo, matId, occl, d1);
   intersectLimb(o, v, origin + vec3(0.0, 0.40, 0.0), tip, baseR * 0.98, 0.02, sp.barkCol,
                 t, norm, albedo, matId, occl, d1);
 
-  int count = shadowPass ? 10 : (startDist < 38.0 ? 22 : 16);
-  for (int j = 0; j < 22; j++) {
-    if (j >= count) break;
-    float u = (float(j) + 0.32) / float(count);
-    float ang = float(j) * 2.39996 + sp.seed * TAU;
-    vec2 side = vec2(cos(ang), sin(ang));
-    vec2 perp = vec2(-side.y, side.x);
-    // Conical spruce profile with fuller lower whorls and narrow spire leader
-    float profile = pow(max(1.0 - 0.90 * u, 0.04), 0.85);
-    float bLen = sp.radius * profile * (0.76 + 0.34 * hash12(sp.root + float(j) * 3.1));
-    float by = sp.skirtFrac + (0.97 - sp.skirtFrac) * u;
-    vec3 joint = mix(origin, tip, by);
-    vec3 endP = joint + vec3(side.x * bLen, -bLen * (0.28 - 0.14 * u + 0.14 * sp.seed), side.y * bLen);
-    if (!shadowPass && startDist < 42.0 && j < 18) {
-      intersectLimb(o, v, joint, endP, 0.042 + 0.034 * (1.0 - u), 0.011, sp.barkCol,
-                    t, norm, albedo, matId, occl, d1);
-    }
-    int sprays = shadowPass ? 1 : (startDist < 45.0 ? 3 : 2);
-    for (int k = 0; k < 3; k++) {
-      if (k >= sprays) break;
-      float f = sprays == 1 ? 0.56 : (0.34 + 0.31 * float(k));
-      vec3 spray = mix(joint, endP, f);
-      spray.xz += perp * 0.18 * bLen * sin(float(k) * 4.1 + ang);
-      vec3 rad = vec3(0.46 * bLen + 0.14, 0.21 * bLen + 0.11, 0.42 * bLen + 0.13);
-      intersectBoughSpray(o, v, spray, rad, side * 0.20, sp.leafCol, sp.seed + u + float(k) * 0.31, u,
-                          t, norm, albedo, matId, occl, d1);
-    }
+  // Individual radial limbs. Resolve pendulous secondary shoots in the
+  // vertical plane through each limb with finite thickness for end views.
+  int count = shadowPass ? 54 : int(91.+98.*sp.age);
+  for(int j=0;j<190;j++){
+    if(j>=count)break;
+    vec3 r=hash32(vec2(float(j),sp.seed*82.));
+    float u=(float(j)+r.x)/float(count);
+    float by=mix(sp.skirtFrac,.999,u);
+    float ang=2.39996*float(j)+sp.seed*TAU+r.y*.62;
+    vec2 side=vec2(cos(ang),sin(ang));
+    float len=sp.radius*pow(1.-.98*u,.76)*(.48+.69*r.z)*(1.-.42*band(.62,.87,vnoise(vec2(u*4.+sp.seed*17.,side.x*1.5))));
+    vec3 joint=mix(origin,tip,by);
+    vec3 arm=vec3(side.x,-.51+.54*u+.45*(r.x-.5)+.023*sin(windPhase+ang),side.y)*len;
+    vec3 foot=joint-o;
+    vec3 a=arm-dot(v,arm)*v;
+    float f=sat(-dot(foot,a)/max(dot(a,a),.00001));
+    vec3 rel=foot+arm*f;
+    float at=dot(rel,v)-.045-.105*len;
+    if(at<=.01||at>=t)continue;
+    vec3 q=v*dot(rel,v)-rel;
+    float w=(.058+.137*len)*(.68+.46*sin(PI*f));
+    if(dot(q,q)>w*w*2.25)continue;
+    float across=dot(q.xz,vec2(-side.y,side.x));
+    float tooth=f*len*8.5+q.y*3.1-abs(across)*3.8+r.y;
+    float stem=floor(tooth);
+    float size=hash12(vec2(stem,r.x*114.));
+    float plume=1.-abs(fract(tooth)-.5)*2.;
+    float need=vnoise(vec2(f*len*23.+q.y*10.,q.y*32.+r.z*53.));
+    float spray=vnoise(vec2(f*len*11.-abs(across)*7.+q.y*4.,across*21.+q.y*13.+r.y*62.));
+    float twig=vnoise(vec2(f*len*29.+q.y*19.,across*42.-q.y*31.+r.x*131.));
+    float filament=vnoise(vec2(f*len*61.+q.y*24.+r.z*76.,across*56.-q.y*35.));
+    float rad=w*(.022+.76*plume*size+.32*need+.29*spray+.19*twig+.21*(filament-.12));
+    float d=length(q*vec3(1.,q.y>0.?1.7:.79,1.));
+    if(d>rad*(.09+.91*band(1.,.71,f)))continue;
+    t=at;
+    norm=normalize(q/w+vec3(side.x,.24+need-.5,side.y)*.48-.24*v);
+    occl=(.42+.58*f)*(.61+.39*u);
+    albedo=sp.leafCol*(.05+.43*need+.38*size+.53*spray+.37*twig+.22*plume+.56*(filament-.24));
+    matId=2;
+    d1=vec3(.14,.76,.32);
   }
   if (t < prevT) {
     repType = 1; // explicit branching 3D conifer
@@ -519,7 +539,7 @@ ImpostorSample evalImpostorSlice(vec2 uv, float viewIdx, SpruceInst sp, float wi
   vec2 azDir = vec2(cos(az), sin(az));
   float u = uv.y;
   // Wind sway shifts upper spire horizontally in slice space
-  float x = uv.x - windSway * max(u, 0.0) * max(u, 0.0);
+  float x = uv.x - dot(sp.lean,vec2(-azDir.y,azDir.x))*u*sp.h/sp.radius - windSway * max(u, 0.0) * max(u, 0.0);
   float ax = abs(x);
 
   // Conical envelope matching explicit spruce profile (crisp tapering spire)
@@ -527,9 +547,10 @@ ImpostorSample evalImpostorSlice(vec2 uv, float viewIdx, SpruceInst sp, float wi
   float coneR = pow(max(1.0 - 0.95 * crownT, 0.0), 0.88) * band(sp.skirtFrac - 0.03, sp.skirtFrac + 0.07, u);
 
   // View-dependent whorl projection: smooth periodic azimuth-warped tiers break up pagoda regularity
-  float tierFreq = 10.5 + 5.0 * sp.age;
-  float tierWarp = 0.58 * (vnoise(vec2(crownT * 3.8 + sp.seed * 17.0, 1.35 * azDir.x + 1.15 * azDir.y + x * 1.2)) - 0.5);
-  float tierCoord = crownT * tierFreq + tierWarp;
+  float tierFreq = 10.5 + 14.0 * sp.age+4.*sp.seed;
+  float tierWarp = 1.6 * (vnoise(vec2(crownT * 3.8 + sp.seed * 17.0, 1.35 * azDir.x + 1.15 * azDir.y + x * 1.2)) - 0.5);
+  float tierCoord = crownT * tierFreq + tierWarp + ax*(1.3+2.6*sp.seed)
+          +.93*vnoise(vec2(8.*x+azDir.x,9.*u+sp.seed*27.));
   float tierIdx = floor(tierCoord);
   float tierFrac = tierCoord - tierIdx;
 
@@ -555,12 +576,13 @@ ImpostorSample evalImpostorSlice(vec2 uv, float viewIdx, SpruceInst sp, float wi
                 0.16 * vnoise(sliceCoord * 12.4 + azOff.yx * 2.4 + vec2(1.3, 5.9));
   float fineNeedles = vnoise(sliceCoord * 14.5 + azOff * 3.1 + vec2(1.3, 8.2));
 
-  float edgeR = coneR * (0.62 + 0.46 * boughTip + sideBias) + (clump - 0.48) * 0.36 * coneR;
+  float loss=band(.54,.83,vnoise(vec2(u*6.+sp.seed*49.,sign(x)*1.2+sp.seed*17.)));
+  float edgeR = (1.-.64*loss)*coneR * (0.56 + 0.29 * boughTip + sideBias*.55) + (clump - 0.48) * 1.19 * coneR + .15*(fineNeedles-.5);
   float signedEdge = edgeR - ax;
 
   // Crisp inter-whorl sky gaps near outer tips & narrow spire top (matches explicit branching!)
   float outerFrac = sat(ax / max(edgeR, 0.04));
-  float gapCut = (0.18 * outerFrac + 0.22 * band(0.55, 0.96, crownT)) * (1.0 - boughTip) +
+  float gapCut = (0.074 * outerFrac + 0.045 * band(0.55, 0.96, crownT)) * (1.0 - boughTip) +
                  max(0.0, 0.48 - clump) * 0.28 * outerFrac;
   float crownAlpha = band(-0.025, 0.065, signedEdge - gapCut) *
                      band(sp.skirtFrac - 0.02, sp.skirtFrac + 0.05, u) *
@@ -569,7 +591,7 @@ ImpostorSample evalImpostorSlice(vec2 uv, float viewIdx, SpruceInst sp, float wi
   // Exposed lower trunk extending firmly below sp.base (u down to -0.16) with root-collar flare so trunks never float on slopes
   float uClamped = sat(u);
   float rootFlare = 1.0 + 0.52 * (1.0 - band(-0.04, 0.09, u));
-  float trunkHalfW = mix(0.082, 0.016, uClamped) * (0.72 + 0.32 * sp.age) * rootFlare;
+  float trunkHalfW = mix(0.061, 0.012, uClamped) * (0.72 + 0.32 * sp.age) * rootFlare;
   float trunkMask = 1.0 - band(trunkHalfW * 0.72, trunkHalfW * 1.22, ax);
   float trunkVis = trunkMask * band(-0.18, -0.14, u) * (1.0 - band(sp.skirtFrac + 0.02, sp.skirtFrac + 0.14, u));
   // Thin spire leader visible through upper gaps
@@ -602,9 +624,9 @@ ImpostorSample evalImpostorSlice(vec2 uv, float viewIdx, SpruceInst sp, float wi
   s.depthOff = (0.76 * cylZ + boughProtrude) * coneR;
 
   // Normal combines conical envelope, drooping bough pad upward tilt, dark undersides, and needle grain
-  float padTop = band(0.35, 0.85, tierFrac);
+  float padTop = band(.28,.74,.28*tierFrac+.52*clump+.2*fineNeedles);
   float ny = 0.55 * padTop - 0.42 * (1.0 - padTop) + 0.20 * crownT + 0.42 * (clump - 0.5);
-  vec3 nLoc = normalize(vec3(rNorm * 0.90 + 0.55 * (fineNeedles - 0.5),
+  vec3 nLoc = normalize(vec3(rNorm * 0.90 + 1.4 * (fineNeedles - 0.5),
                              ny,
                              max(0.18, cylZ) + 0.28 * boughProtrude));
   s.normalLocal = nLoc;
@@ -656,7 +678,7 @@ void intersectImpostorSpruce(vec3 o, vec3 v, vec3 viewRefEye, SpruceInst sp, flo
   // Seamless 3-second wind sway projected onto slice right axis
   float windPhase = tauP - dot(sp.root, vec2(0.06, 0.04)) + sp.seed * TAU;
   vec2 swayW = vec2(sin(windPhase) + 0.35 * sin(2.0 * windPhase + 1.1),
-                    0.55 * cos(windPhase + 0.7)) * 0.075;
+                    0.55 * cos(windPhase + 0.7)) * 0.043;
   float swayU = dot(swayW, sliceRight);
 
   // Pass 1: sample both adjacent azimuth slices at initial plane UV
@@ -719,6 +741,10 @@ void visitCell(vec3 o, vec3 v, vec3 viewRefEye, vec2 id, float explicitCutoff, f
                float tauP, bool shadowPass,
                inout float t, inout vec3 norm, inout vec3 albedo, inout int matId,
                inout float occl, inout int repType, inout vec3 diag1, inout vec3 diag2) {
+  vec2 center=(id+.096+.808*hash32(id+vec2(17.3,41.7)).xy)*TREE_CELL;
+  vec2 deltaRoot=center-o.xz;
+  float dt=clamp(dot(deltaRoot,v.xz)/max(.000001,dot(v.xz,v.xz)),0.,min(t,maxRange));
+  if(length(deltaRoot-v.xz*dt)>5.0 || o.y+v.y*dt>93.+abs(v.y)*5./max(.001,length(v.xz)))return;
   SpruceInst sp = getSpruce(id);
   if (!sp.valid) return;
 
@@ -835,7 +861,7 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, out float cobbleMask, out float s
   vec3 stoneLight = vec3(0.42, 0.40, 0.37);
   vec3 stoneMid = vec3(0.24, 0.235, 0.225);
   vec3 stoneDark = vec3(0.11, 0.118, 0.125);
-  vec3 gravelDry = mix(stoneDark, mix(stoneMid, stoneLight, band(0.32, 0.78, cobbleSpeck)), 0.42 + 0.58 * cobbleFade);
+  vec3 gravelDry = mix(stoneDark, mix(stoneMid, stoneLight, band(0.32, 0.78, cobbleSpeck)), 0.22 + 0.51 * cobbleFade);
   // Interwoven dry silt & sedge-colonized upper shingle bars
   gravelDry = mix(gravelDry, vec3(0.32, 0.29, 0.25), band(0.55, 0.85, f) * 0.35);
   vec3 gravelWet = mix(vec3(0.075, 0.088, 0.092), vec3(0.15, 0.16, 0.155), cobbleSpeck);
@@ -844,7 +870,7 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, out float cobbleMask, out float s
 
   // Vegetated fan terraces: needle duff, feather moss, olive-russet subalpine heath
   vec3 duff = mix(vec3(0.074, 0.054, 0.030), vec3(0.135, 0.098, 0.050), f);
-  vec3 moss = mix(vec3(0.048, 0.098, 0.034), vec3(0.138, 0.158, 0.052), fbm3(q * 0.42));
+  vec3 moss = mix(vec3(0.031, 0.065, 0.03), vec3(0.15, 0.17, 0.055), fbm3(q * 0.42));
   vec3 heath = vec3(0.175, 0.112, 0.048);
   vec3 terraceCol = mix(moss, duff, band(0.34, 0.70, fbm3(q * 0.085 + 3.1)));
   terraceCol = mix(terraceCol, heath, band(0.60, 0.85, fbm3(q * 0.19 - 4.2)) * 0.48);
@@ -854,14 +880,20 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, out float cobbleMask, out float s
   vec3 farForest = mix(vec3(0.022, 0.062, 0.036), vec3(0.040, 0.082, 0.058), fbm3(q * 0.07));
   terraceCol = mix(terraceCol, farForest, distCanopy * 0.78);
 
+  if(abs(q.y)<125.){
+    float shrub=scrub(q)*band(1.05,1.72,ch+bankNoise);
+    vec3 foliage=mix(vec3(.063,.085,.021),vec3(.19,.071,.013),band(.36,.69,fbm3(q*.29-1.)));
+    terraceCol=mix(terraceCol,foliage*(.35+1.7*shrub)*(.61+.81*vnoise(q*24.)),band(.02,.24,shrub));
+  }
   vec3 baseCol = mix(terraceCol, washCol, cobbleMask);
 
   // True 3D displaced glacial erratic boulders shaded as lichen-mottled granite (matches height()!)
   float bH = abs(q.y) < 160.0 ? erraticBoulders(q) : 0.0;
   if (bH > 0.03) {
     float lichen = band(0.55, 0.82, vnoise(q * 3.4 + 7.2)) * band(0.45, 0.88, N.y);
-    vec3 erraticRock = mix(vec3(0.18, 0.19, 0.20), vec3(0.36, 0.35, 0.33), fbm3(q * 2.5));
+    vec3 erraticRock = mix(vec3(.032,.039,.052), vec3(.30,.28,.23), .57*fbm3(q * 2.5+p.y)+.43*vnoise(q*.43+p.y*.9));
     erraticRock = mix(erraticRock, vec3(0.18, 0.24, 0.10), lichen * 0.65);
+    erraticRock*=.62+.69*vnoise(vec2(q.x+q.y,p.y)*17.);
     baseCol = mix(baseCol, erraticRock, band(0.03, 0.18, bH));
   }
 
@@ -869,11 +901,11 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, out float cobbleMask, out float s
   float highRock = band(36.0, 72.0, p.y + 10.0 * (f - 0.5));
   float cliff = 1.0 - band(0.50, 0.84, N.y);
   float strata = 0.5 + 0.5 * sin(p.y * 0.45 + 6.0 * fbm3(q * 0.04));
-  vec3 granite = mix(vec3(0.095, 0.108, 0.128), vec3(0.27, 0.28, 0.30), fbm4(q * 0.09 + p.y * 0.06) * 0.7 + 0.3 * strata);
+  vec3 granite = mix(vec3(0.044, 0.052, 0.071), vec3(0.185, 0.16, 0.14), fbm4(q * 0.09 + p.y * 0.06) * 0.7 + 0.3 * strata);
   baseCol = mix(baseCol, granite, sat(max(highRock * 0.88, cliff * band(18.0, 48.0, p.y))));
 
   // High-altitude glacial snowfields & sunlit couloirs (exposed dark rock faces stay dramatic!)
-  snowMask = band(64.0, 118.0, p.y + 18.0 * (f - 0.38)) * band(0.54, 0.82, N.y + 0.14 * (f - 0.5));
+  snowMask = band(123., 178., p.y + 39.*(fbm3(q*.033)-.45) + 14.*N.x) * band(.4,.83,N.y+.36*(f-.5));
   vec3 snowCol = mix(vec3(0.72, 0.80, 0.89), vec3(0.95, 0.97, 0.99), f);
   baseCol = mix(baseCol, snowCol, snowMask);
   return baseCol;
@@ -889,7 +921,7 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
 
-void main() {
+vec3 sampleScene(vec2 coord) {
   float phase = fract(uTime / 3.0);
   float tauP = TAU * phase;
 
@@ -921,13 +953,13 @@ void main() {
   // Ensure lateral slide never dips below local terrain
   eye.y = max(eye.y, height(eye.xz) + 1.2);
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(uResolution.y, 1.0);
+  vec2 uv = (2.0 * coord - uResolution) / max(uResolution.y, 1.0);
   vec3 v = normalize(fwd + 0.52 * (uv.x * right + uv.y * up));
 
   // Lighting mode resolution (uLightMode takes precedence for grazing=2, backlit=3, grayscale=1)
   vec3 sunDir = SUN_HERO;
-  vec3 sunCol = vec3(2.25, 1.82, 1.32);
-  vec3 skyAmb = vec3(0.24, 0.36, 0.56);
+  vec3 sunCol = vec3(5.62, 3.75, 2.08);
+  vec3 skyAmb = vec3(0.265, 0.41, 0.64);
   vec3 bounceCol = vec3(0.14, 0.15, 0.13);
   if (uLight == 1) {
     sunDir = vec3(0.28, 0.88, 0.38);
@@ -948,7 +980,7 @@ void main() {
   // Primary terrain raymarch with ceiling early-exit & bisection refinement
   float t = 0.0, lo = 0.0;
   bool hit = false;
-  float ceiling = 240.0;
+  float ceiling = 350.0;
   if (eye.y > ceiling) {
     t = v.y < 0.0 ? (eye.y - ceiling) / -v.y : FAR + 1.0;
   }
@@ -987,7 +1019,7 @@ void main() {
     vec2 q = p.xz;
     float groundY = height(q);
     float footprint = max(0.0001, t / max(uResolution.y, 1.0));
-    float e = max(UNIT * 0.0015, footprint * 0.78);
+    float e = max(.012, footprint * .81);
     vec2 dx = vec2(e, 0.0);
     float hx = height(q + dx) - height(q - dx);
     float hz = height(q + dx.yx) - height(q - dx.yx);
@@ -996,6 +1028,7 @@ void main() {
     float cobbleMask, snowMask;
     vec3 albedo = terrainMaterial(vec3(q.x, groundY, q.y), normal, footprint, cobbleMask, snowMask);
     float well = treeGroundAO(q);
+    albedo*=.65+.56*fbm3(q*2.1);
 
     // Subtle micro-bump on cobbles & forest floor (stronger stony relief on glacial shingle)
     float bumpScale = UNIT * (cobbleMask > 0.3 ? 0.024 : 0.036);
@@ -1032,17 +1065,49 @@ void main() {
       }
     }
 
+    // Gaps between clouds admit shafts of low sun on the fan.
+    vis*=.17+.83*band(.32,.63,fbm3(q*.012+vec2(3.,8.)));
     float nd = max(dot(normal, sun), 0.0);
     vec3 illum = skyAmb * (0.48 + 0.52 * normal.y) * (1.0 - 0.55 * well) +
                  bounceCol * (0.5 - 0.5 * normal.y) + sunCol * nd * vis;
     color = albedo * illum;
+    // Rooted, arching twig fans on sunny parts of the terrace.
+    if(t<58. && cobbleMask<.99 && groundY<26. && abs(q.y)<125.){
+      vec2 side=normalize(vec2(v.z,-v.x)+vec2(.00001));
+      float best=t;
+      for(int j=0;j<14;j++){
+        vec2 rq=q-v.xz*(.093*float(j));
+        vec2 id=floor(rq*6.);
+        vec3 seed=hash32(id+87.);
+        vec2 root=(id+.13+.74*seed.xy)/6.;
+        float sd;
+        float habitat=band(.84,1.35,braidedChannel(root,sd)+.32*(fbm3(root*.66)-.5));
+        float cl=scrub(root)*habitat*band(1.23,1.78,sd);
+        if(erraticBoulders(root)>.015)continue;
+        if(cl<.025) continue;
+        float z=dot(root-eye.xz,v.xz)/max(.001,dot(v.xz,v.xz));
+        if(z>=best)continue;
+        float high=(.06+cl*1.26)*(.51+.7*seed.z);
+        float h=(eye.y+z*v.y-height(root))/high;
+        if(h<0.||h>=1.)continue;
+        float lateral=dot(eye.xz+v.xz*z-root,side)/high-.11*h*h*sin(tauP+root.x*.63+root.y);
+        float k=lateral/(.13+.42*h);
+        if(abs(k)>1.)continue;
+        float leaf=vnoise(vec2(19.*k+seed.z*86.,h*12.));
+        if(h+.31*abs(k)>.55+.48*leaf)continue;
+        best=z;
+        vec3 tint=mix(vec3(.065,.076,.017),vec3(.216,.089,.019),band(.36,.69,fbm3(root*.29-1.)));
+        color=mix(color,tint*(.29+.77*h)*(.42+1.02*leaf)*(skyAmb+.49*vis*sunCol),band(58.,30.,t));
+      }
+    }
 
     // Broad continuous wet-shingle capillary sheen along the braided cobble margin before water begins
     float streamMask, chMask;
-    streamSurface(q, groundY, streamMask, chMask);
+    streamSurface(q, streamMask, chMask);
     float sDistTmp;
     braidedChannel(q, sDistTmp);
-    float wetStone = (1.0 - band(0.75, 1.72, sDistTmp)) * cobbleMask * band(158.0, 125.0, q.y);
+    streamMask*=1.-band(.01,.078,groundY-grade(clamp(q.y,-200.,185.)));
+    float wetStone = .21* (1.0 - band(0.75, 1.72, sDistTmp)) * cobbleMask * band(158.0, 125.0, q.y);
     if (wetStone > 0.01) {
       vec3 hvWet = normalize(sun - v);
       vec3 wetEnv = skyColor(reflect(v, normal), sun, tauP);
@@ -1053,27 +1118,32 @@ void main() {
 
     // Gradually submerged cobble-bed glacial stream: clear wet stones at shallow margins -> milky rock-flour turquoise in thalweg
     if (streamMask > 0.005) {
-      vec2 wuv = q * vec2(1.4, 0.85);
+
       float shallowCalm = band(0.0, 0.32, streamMask);
-      float flowWave = sin(wuv.y * 8.5 + tauP + 3.5 * vnoise(wuv * 1.6)) * 0.020 +
-                       cos(wuv.x * 11.0 - 2.0 * tauP + 2.8 * vnoise(wuv * 2.4)) * 0.014;
-      float microRip = (vnoise(q * 6.5 + vec2(0.0, sin(tauP) * 0.8)) - 0.5) * 0.026;
-      vec3 wn = normalize(vec3((flowWave + microRip) * shallowCalm, 1.0, (flowWave * 1.4 - microRip) * shallowCalm));
+      float wake=band(.015,.22,erraticBoulders(q+vec2(0.,.62)));
+      float rapids=band(.3,.68,fbm3(q*vec2(.56,.39))+.4*wake);
+      vec2 flow=vec2(q.x-1.3*sin(.11*q.y),q.y)*vec2(2.1,3.6)+1.12*fbm3(q*1.67);
+      float ripple=current(flow,phase);
+      float facet=current(flow*2.72+32.,fract(2.*phase));
+      float filterW=1.-band(.038,.18,footprint);
+      vec3 wn=normalize(vec3(.24*(facet-.5),1.,-.055+(.49+.24*rapids)*(ripple-.5)+.28*(facet-.5)*filterW));
       vec3 rv = reflect(v, wn);
       vec3 env = skyColor(rv, sun, tauP);
+      // Approximate the enclosing treeline and ridge in the specular lobe.
+      float skyline=.29+.26*fbm3(rv.xz*9.+q*.087);
+      env=mix(vec3(.081,.12,.16),env,band(.06,skyline,rv.y));
       // Grade Fresnel reflection smoothly from subtle wet-cobble edge sheen into flowing stream reflection
-      float fres = (0.035 + 0.78 * pow(1.0 - sat(dot(-v, wn)), 4.4)) * band(0.0, 0.40, streamMask);
+      float fres = (0.07 + 0.68 * pow(1.0 - sat(dot(-v, wn)), 4.4)) * band(0.0, 0.40, streamMask);
 
       // Beer-Lambert optical extinction through shallow clear water over submerged wet cobbles into milky glacial flour
-      float sDepth = streamMask * 0.68;
+      float sDepth=streamMask*mix(.17,1.19,band(1.,.13,sDistTmp));
       vec3 ext = exp(-sDepth * vec3(4.2, 2.2, 1.7));
-      vec3 glacialFlour = vec3(0.14, 0.27, 0.31) * (skyAmb + sunCol * 0.42 * vis);
-      vec3 refractedBed = mix(glacialFlour, color * 0.82, ext);
+      vec3 glacialFlour = vec3(0.031, 0.144, 0.165) * (skyAmb + sunCol * 0.42 * vis);
+      vec3 refractedBed = mix(glacialFlour, color * 0.58, ext*.88);
 
-      float riffleFoam = band(0.72, 0.94, vnoise(q * vec2(3.2, 1.4) + vec2(0.0, 0.4 * sin(tauP)))) *
-                         band(0.28, 0.78, streamMask) * (1.0 - band(0.04, 0.26, footprint));
+      float riffleFoam=band(.60,.91,ripple*.54+facet*.46)*min(1.,.62*rapids*rapids+wake)*filterW;
       vec3 waterCol = mix(refractedBed, env * (0.76 + 0.24 * vis), fres) +
-                      vec3(0.68, 0.76, 0.80) * riffleFoam * 0.28 * (skyAmb.g + sunCol.g * 0.25 * vis) +
+                      vec3(0.68, 0.76, 0.80) * riffleFoam * .88 * (skyAmb.g + sunCol.g * 0.25 * vis) +
                       sunCol * pow(max(dot(rv, sun), 0.0), 260.0) * vis * 0.70 * shallowCalm;
       color = mix(color, waterCol, band(0.0, 0.14, streamMask));
     }
@@ -1085,9 +1155,9 @@ void main() {
     }
 
     // Distance atmospheric perspective & valley mist
-    float haze = 1.0 - exp(-t / HAZE);
-    float valleyMist = (1.0 - exp(-t / 260.0)) * exp(-max(0.0, groundY - 4.0) * 0.06) * 0.16;
-    vec3 fogCol = mix(vec3(0.48, 0.58, 0.72), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.88, 0.62);
+    float haze = 1.0 - exp(-t / HAZE - .0012*max(t-140.,0.));
+    float valleyMist = (1.0 - exp(-t / 260.0)) * exp(-max(0.0, groundY - 4.0) * 0.026) * 0.39;
+    vec3 fogCol = mix(vec3(0.41, 0.56, 0.73), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.79, 0.56);
     color = mix(color, fogCol, sat(haze + valleyMist));
 
     // Terrain diagnostic overlays
@@ -1139,18 +1209,21 @@ void main() {
       int sm, srep;
       if (traceForest(pos + fNorm * 0.10 + sun * 0.14, sun, eye, 28.0, explicitCutoff, 28.0, tauP, true,
                       st, sn, sa, sm, socc, srep, sd1, sd2)) {
-        shadow *= 0.36;
+        shadow *= 0.21;
       }
     }
 
+    shadow*=.17+.83*band(.32,.63,fbm3(pos.xz*.012+vec2(3.,8.)));
     vec3 amb = skyAmb * (0.55 + 0.45 * fNorm.y) * fOccl + bounceCol * (0.5 - 0.5 * fNorm.y) * 0.85;
     float dTerm = fMat == 2 ? wrapDiff : diffuse;
+    // Same broken sun on both the floor and crowns.
+    shadow*=.28+.72*band(.28,.63,fbm3(pos.xz*.012+vec2(3.,8.)));
     vec3 treeCol = fAlb * (amb + shadow * sunCol * (0.12 + 0.88 * dTerm) * fOccl) +
                    fAlb * sunCol * vec3(1.4, 1.5, 0.7) * backTrans * shadow * 0.75;
 
     float haze = 1.0 - exp(-fT / HAZE);
-    float valleyMist = (1.0 - exp(-fT / 260.0)) * exp(-max(0.0, pos.y - 4.0) * 0.06) * 0.16;
-    vec3 fogCol = mix(vec3(0.48, 0.58, 0.72), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.88, 0.62);
+    float valleyMist = (1.0 - exp(-fT / 260.0)) * exp(-max(0.0, pos.y - 4.0) * 0.026) * 0.39;
+    vec3 fogCol = mix(vec3(0.41, 0.56, 0.73), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.79, 0.56);
     color = mix(treeCol, fogCol, sat(haze + valleyMist));
 
     if (uDebug == 1) {
@@ -1164,12 +1237,20 @@ void main() {
   if (uDebug == 0) {
     color = aces(color * 1.08);
     // Keep subtle atmospheric lift so shadow pockets never crush below lum 4/255
-    color = mix(vec3(0.008), color, 0.992);
+    color = mix(vec3(0.004), color, 0.996);
   }
   vec3 srgb = pow(max(color, 0.0), vec3(1.0 / 2.2));
   if (uLightMode == 1 && uDebug == 0) {
     float g = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
     srgb = vec3(g);
   }
-  fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
+  return clamp(srgb,0.,1.);
+}
+void main(){
+  vec3 sum=vec3(0.);
+  for(int i=0;i<2;i++){
+    vec2 offset=i==0?vec2(-.236,-.218):vec2(.236,.218);
+    sum+=sampleScene(gl_FragCoord.xy+offset);
+  }
+  fragColor=vec4(sum/2.,1.);
 }

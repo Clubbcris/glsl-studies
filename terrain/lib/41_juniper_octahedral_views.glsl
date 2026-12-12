@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-41-juniper-octahedral-views
 // Study 41: Junipers on a Limestone Shelf — Procedural Directional Octahedral Impostor Synthesis
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT): https://www.shadertoy.com/view/4djSRW
 // ACES fitted transform by Stephen Hill, Baking Lab (MIT): https://github.com/TheRealMJP/BakingLab
@@ -35,23 +36,23 @@ const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
 const float FAR = 720.0;
 const float SLOPE = 2.8;
-const float HAZE = 380.0;
+const float HAZE = 263.0;
 const float CELL = 7.6;
 const float REF_DIST = 18.5;
-const int OCT_GRID = 6; // 6x6 hemi-octahedral directional view lattice
+const int OCT_GRID = 10; // 10x10 hemi-octahedral directional view lattice
 
-const vec3 EYE = vec3(-2.4, 2.50, -3.4);
-const vec3 LOOK = vec3(5.4, 1.15, 29.0);
-const vec3 CLOSE_EYE = vec3(-1.3, 1.85, 5.1);
-const vec3 CLOSE_LOOK = vec3(-6.0, 2.20, 11.4);
+const vec3 EYE = vec3(1.7, 1.72, 4.8);
+const vec3 LOOK = vec3(10.25, 2.48, 16.2);
+const vec3 CLOSE_EYE = vec3(3.6, 1.28, 10.3);
+const vec3 CLOSE_LOOK = vec3(7.35, 2.15, 16.2);
 const vec3 REV_EYE = vec3(4.2, 3.6, 54.0);
 const vec3 REV_LOOK = vec3(-3.2, 1.6, 10.5);
 
-const vec3 SUN_HERO = vec3(-0.78, 0.32, 0.54);
+const vec3 SUN_HERO = vec3(-0.88, 0.36, 0.38);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
-float band(float a, float b, float x) { return smoothstep(a, b, x); }
+float band(float a, float b, float x) { return a<b?smoothstep(a,b,x):1.-smoothstep(b,a,x); }
 
 // David Hoskins, Hash without Sine (MIT)
 float hash12(vec2 p) {
@@ -163,14 +164,22 @@ float height(vec2 p) {
 
   // Fractured karst pavement ledges & weathered stony micro-relief
   float benchMask = 1.0 - band(-1.5, 4.5, edgeDist);
-  vec2 warpP = p * 0.34 + 0.62 * vec2(fbm(p * 0.21 + 1.3), fbm(p * 0.21 - 4.7));
+  vec2 warpP = p * 0.34 + 0.90 * vec2(fbm(p * 0.21 + 1.3), fbm(p * 0.21 - 4.7));
   vec2 slab = voronoiSlab(warpP);
   float karstExpose = band(0.26, 0.72, fbm(p * 0.09 + 6.1));
-  float crack = (1.0 - band(0.0, 0.08, slab.x)) * benchMask * karstExpose;
+  float crack = (1.0 - band(0.0, 0.116, slab.x)) * benchMask * karstExpose;
   float slabTilt = (slab.y - 0.36) * 0.16 * benchMask * karstExpose;
   // Tactile rocky karst pitting & weathered scree cobbles
   float rocky = 0.24 * fbm(p * 0.45) + 0.11 * ridge2(p * 1.25) + 0.035 * ridge2(p * 3.8);
-  float shelfH = bedded + rocky + slabTilt - 0.14 * crack;
+  float rubble=0.;
+  if(edgeDist<5.){
+    float channel=fbm(p*vec2(.42,.92)+5.);
+    float pockets=band(.355,.635,channel+.14*(vnoise(p*2.2)-.5))*(1.-.5*karstExpose);
+    vec2 stones=voronoiSlab(ROT2*p*vec2(2.8,3.3)+warpP*.54+.44*vec2(vnoise(p*1.6),vnoise(p*1.4+4.)));
+    rubble=pockets*((.046+.165*vnoise(p*3.7))*band(.01,.14,stones.x)*max(.0,1.-stones.y*1.35)
+       +.019*band(.52,.83,vnoise(p*13.)));
+  }
+  float shelfH = bedded + rocky*.68 + slabTilt*1.6 - 0.225 * crack+rubble;
 
   // Stepped limestone canyon escarpment drop-off (+x)
   float drop = band(-1.2, 17.5, edgeDist);
@@ -179,15 +188,27 @@ float height(vec2 p) {
   float h = mix(shelfH, canyonFloor, sat(cliffStrata));
 
   // Distant monumental stratified limestone mesas carved by vertical erosion gullies & talus aprons
-  float across = band(42.0, 132.0, edgeDist);
-  float farMesa = band(108.0, 238.0, p.y);
-  float mesaZone = max(across, farMesa * 0.94);
-  if (mesaZone > 0.001) {
-    float gully = ridge2(p * vec2(0.022, 0.017) + 3.7);
-    float mRaw = 48.0 * sq(fbm(p * 0.0062 + vec2(1.7, 4.2))) + 28.0 * ridge2(p * vec2(0.011, 0.0085))
-                 - 12.0 * sq(1.0 - gully);
-    float mStrata = mix(mRaw, terraceStep(max(mRaw, 0.0), 5.8, 0.24), 0.56);
-    h += mesaZone * (16.0 + max(mStrata, 0.0));
+  if(edgeDist>32. || p.y>110.){
+    float spur=fbm(p*vec2(.012,.025)+6.3);
+    float recess=fbm(p*.084);
+    float d=max(edgeDist-122.,p.y-210.)+85.*(spur-.5)+12.*(recess-.5);
+    float ribs=ridge2(p*vec2(.21,.27));
+    d+=2.1*(ribs-.5)+4.5*(ridge2(p*.079)-.5);
+    float promontory=1.-band(6.,28.,abs(p.y-81.+6.*(spur-.5)));
+    float breach=1.-band(1.,32.,abs(p.y-128.));
+    d+=promontory*21.-breach*26.;
+    float joint=p.y+4.2*fbm(p*.17);
+    float cleft=1.-band(.8,7.,abs(joint-83.));
+    float bay=1.-band(2.,12.,abs(joint-66.));
+    d-=12.*cleft+9.*bay;
+    float block=fbm(p*vec2(.23,.14)+1.2);
+    d+=5.6*(block-.5);
+    float cap=.30*band(-25.,9.,d)+.23*band(-12.,-7.,d)+.12*band(-3.,-.6,d)
+        +.25*band(1.4,7.5,d)+.1*band(12.,14.,d);
+    float fault=fbm(p*.013+19.);
+    float back=band(155.,340.,length(p));
+    h+=band(-65.,15.,d)*(13.+8.*fault)+cap*(4.+23.*fault+4.*recess+1.4*ribs+promontory*13.-breach*12.-8.*bay-6.*cleft+7.*(block-.5))
+      +back*(8.+54.*fbm(p*.009+7.));
   }
   return h;
 }
@@ -211,7 +232,7 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, out float rough) {
   vec3 limePatina = vec3(0.45, 0.43, 0.40);
   vec3 lime = mix(limeOchre, limeIvory, strata);
   lime = mix(lime, limePatina, band(0.44, 0.80, strataFine) * 0.50);
-  lime *= 0.80 + 0.32 * grain + 0.14 * (microGrit - 0.5) * fineFade;
+  lime *= 0.80 + 0.32 * grain + 0.58 * (microGrit - 0.5) * fineFade;
 
   // Eroded vertical cliff streaks & horizontal sedimentary bedding overhangs
   float steep = 1.0 - band(0.54, 0.90, N.y);
@@ -222,7 +243,7 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, out float rough) {
 
   // Angular Voronoi karst clint slabs with crisp weathered bevel highlight & dark soil fissures
   float flatMask = band(0.72, 0.94, N.y);
-  vec2 warpQ = q * 0.34 + 0.62 * vec2(fbm(q * 0.21 + 1.3), fbm(q * 0.21 - 4.7));
+  vec2 warpQ = q * 0.34 + 0.90 * vec2(fbm(q * 0.21 + 1.3), fbm(q * 0.21 - 4.7));
   vec2 slab = voronoiSlab(warpQ);
   float karstExpose = band(0.26, 0.72, fbm(q * 0.09 + 6.1));
   float jointSoil = (1.0 - band(0.01, 0.095, slab.x)) * flatMask * karstExpose;
@@ -231,7 +252,7 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, out float rough) {
 
   // Stony terra rossa calcareous soil & crisp fractured gravel scree (multi-scale grit, zero blotches!)
   float soilMask = band(0.36, 0.72, f1 + 0.24 * (f2 - 0.5) + 0.28 * (1.0 - karstExpose)) * flatMask;
-  vec3 terraRossa = mix(vec3(0.34, 0.19, 0.11), vec3(0.52, 0.33, 0.19), 0.55 * grain + 0.45 * microGrit);
+  vec3 terraRossa = mix(vec3(0.17, 0.08, 0.038), vec3(0.39, 0.22, 0.11), 0.55 * grain + 0.45 * microGrit);
   // Crisp small angular limestone gravel & grit shards embedded in soil
   float gravel = band(0.62, 0.84, microPit * microGrit) * fineFade;
   float finePebble = band(0.66, 0.86, vnoise(q * 19.0 + 3.1) * vnoise(q * 37.0 - 5.4)) * fineFade;
@@ -248,9 +269,9 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, out float rough) {
   float lichen = band(0.68, 0.88, fbm(q * 1.6 + 12.1)) * flatMask * (1.0 - soilMask);
   lime = mix(lime, vec3(0.58, 0.54, 0.31), lichen * 0.40);
 
-  vec3 col = mix(lime, terraRossa, sat(soilMask * 0.76 + jointSoil * 0.86));
+  vec3 col = mix(lime, terraRossa, sat(soilMask * 0.96 + jointSoil * 0.86));
   col = mix(col, scrubCol, scrubPatch * (0.45 + 0.55 * tuftMicro) * 0.82);
-  col *= 1.0 - 0.38 * (1.0 - band(0.0, 0.05, slab.x)) * flatMask * karstExpose;
+  col *= 1.0 - 0.68 * (1.0 - band(0.0, 0.075, slab.x)) * flatMask * karstExpose;
 
   rough = mix(0.78, 0.95, sat(soilMask + scrubPatch));
   return col;
@@ -260,25 +281,31 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, out float rough) {
 vec3 skyColor(vec3 v, vec3 sun, float tauPhase, int lightMode) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = lightMode == 3 ? vec3(0.07, 0.16, 0.38) : vec3(0.06, 0.21, 0.55);
-  vec3 horizon = lightMode == 3 ? vec3(0.94, 0.68, 0.40) : vec3(0.81, 0.82, 0.83);
+  vec3 zenith = lightMode == 3 ? vec3(0.07, 0.16, 0.38) : vec3(.026,.115,.235);
+  vec3 horizon = lightMode == 3 ? vec3(0.94, 0.68, 0.40) : vec3(.89,.86,.81);
   if (lightMode == 2) {
     zenith = vec3(0.06, 0.15, 0.38);
     horizon = vec3(0.90, 0.68, 0.44);
   }
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.44));
+  vec3 c = mix(horizon, zenith, pow(sat(y), 0.185));
   c += vec3(0.78, 0.46, 0.18) * pow(s, 5.2) * (1.0 - 0.55 * sat(y));
 
   vec2 q = v.xz / (y + 0.085);
-  vec2 drift = vec2(0.065 * sin(tauPhase), 0.040 * cos(tauPhase));
-  vec2 cq = ROT2 * q * vec2(0.52, 1.38) + vec2(14.0, 6.0) + drift;
+  float age=fract(tauPhase/TAU);
+  vec2 transport=vec2(.162,.055);
+  vec2 drift=-age*transport;
+  vec2 cq = ROT2 * q * vec2(.87, 1.39) + vec2(14.0, 6.0) + drift;
   float cloud = 0.56 * fbm(cq * 0.68) + 0.30 * fbm(cq * 2.1 + 3.7) + 0.14 * vnoise(cq * 6.5);
   float cLit = 0.56 * fbm((cq + sun.xz * 0.10) * 0.68) + 0.30 * fbm((cq + sun.xz * 0.10) * 2.1 + 3.7);
-  float veil = band(0.52, 0.76, cloud) * band(0.02, 0.22, y);
+  vec2 next=cq+transport;
+  float successor=.56*fbm(next*.68)+.30*fbm(next*2.1+3.7)+.14*vnoise(next*6.5);
+  cloud=mix(cloud,successor,band(0.,1.,age));
+  cLit=mix(cLit,.56*fbm((next+sun.xz*.1)*.68)+.30*fbm((next+sun.xz*.1)*2.1+3.7),band(0.,1.,age));
+  float veil = band(0.55, 0.738, cloud+.17*(fbm((cq-drift)*9.)-.5)) * band(0.02, 0.22, y);
   float lit = sat(0.52 + 1.65 * (cloud - cLit) + 0.35 * s * s);
   vec3 cDark = lightMode == 3 ? vec3(0.58, 0.46, 0.42) : vec3(0.45, 0.53, 0.67);
   vec3 cLight = lightMode == 3 ? vec3(1.24, 0.90, 0.56) : vec3(1.18, 1.10, 0.96);
-  c = mix(c, mix(cDark, cLight, lit), veil * 0.66);
+  c = mix(c, mix(cDark, cLight, lit), veil * 0.89);
 
   c += vec3(0.46, 0.29, 0.13) * pow(s, 28.0) + vec3(1.85, 1.45, 0.98) * band(0.99945, 0.99992, s);
   if (lightMode == 1) {
@@ -326,9 +353,9 @@ bool getJuniper(vec2 id, out JuniperSpec sp) {
     seed = 0.89;
     rand = vec2(0.32, 0.71);
   } else if (isHeroRight) {
-    root = vec2(6.9, 16.2);
+    root = vec2(8.1, 16.2);
     seed = 0.74;
-    rand = vec2(0.68, 0.29);
+    rand = vec2(0.68, 0.435);
   }
 
   if (length(root - EYE.xz) < 6.8 || length(root - REV_EYE.xz) < 6.5 || length(root - CLOSE_EYE.xz) < 4.5)
@@ -339,21 +366,23 @@ bool getJuniper(vec2 id, out JuniperSpec sp) {
   if (root.y < -18.0 || root.y > 152.0 || root.x < -78.0) return false;
 
   float grove = fbm(root * 0.040 + vec2(4.2, 1.9));
-  float prob = (0.36 + 0.46 * band(0.28, 0.68, grove)) * band(0.6, -2.5, edge);
+  float prob = (0.065 + 0.72 * band(0.405, 0.65, grove)) * (1.0-band(-2.5,0.6,edge));
   if (!isHeroLeft && !isHeroRight && hash12(id + vec2(83.1, 14.9)) > prob)
     return false;
 
+  // A bare strip beneath the mature tree where soil thins at the lip.
+  if(!isHeroRight && !isHeroLeft && root.y>16. && root.y<36. && root.x>8. && root.x<15.5)return false;
   float baseY = height(root);
   float age = isHeroLeft ? 0.94 : (isHeroRight ? 0.82 : sat(seed * 1.15 - 0.08));
-  float h = isHeroLeft ? 5.9 : (isHeroRight ? 4.5 : (2.3 + 4.1 * sq(seed)));
-  float crownR = h * (0.58 + 0.18 * rand.x);
+  float h = isHeroLeft ? 5.9 : (isHeroRight ? 6.2 : (1.35 + 4.8 * sq(seed)*(.55+.45*(1.-band(-10.,-1.,edge)))));
+  float crownR = h * (0.42 + 0.33 * rand.x + .11*(1.-age));
 
   sp.root = vec3(root.x, baseY, root.y);
   sp.h = h;
   sp.crownR = crownR;
   sp.center = sp.root + vec3(0.0, h * 0.56, 0.0);
   sp.yaw = rand.y * TAU;
-  sp.lean = vec2(0.24 + 0.36 * age, (rand.x - 0.5) * 0.30);
+  sp.lean = vec2((0.13 + 0.64 * age)*(isHeroRight?1.:.27+.66*rand.x), (rand.x - 0.5) * 0.30);
   sp.age = age;
   sp.seed = seed;
 
@@ -380,24 +409,33 @@ vec3 dirToWorld(vec3 v, JuniperSpec sp) {
 
 // 11 ragged wind-sculpted juniper bough-spray clusters (shared identically by volumetric reference & octahedral synthesis)
 void juniperPad(int idx, JuniperSpec sp, float tauPhase, out vec3 padPos, out vec3 padRad) {
-  float fi = float(idx);
+  int parent=idx%11;
+  float fi = float(parent);
   float u = (fi + 0.25) / 11.0;
   float ang = fi * 2.39996 + sp.seed * TAU;
-  float sway = 0.075 * sin(tauPhase + sp.root.x * 0.18 + sp.root.z * 0.14 + fi * 1.15);
-  float swayZ = 0.055 * cos(tauPhase + sp.root.x * 0.13 - sp.root.z * 0.17 + fi * 0.95);
+  float sway = (0.067*sin(tauPhase-sp.root.x*.39+sp.root.z*.18+fi*.12)+.024*sin(2.*tauPhase+ang));
+  float swayZ = 0.035 * cos(tauPhase + sp.root.x * 0.13 - sp.root.z * 0.17 + fi * 0.95);
   float h1 = hash12(vec2(sp.seed * 37.0, fi + 1.0));
   float h2 = hash12(vec2(fi + 4.0, sp.seed * 29.0));
   float h3 = hash12(vec2(sp.seed * 19.0, fi + 7.0));
-  float radial = sp.crownR * (0.58 - 0.36 * u) * (0.68 + 0.46 * h1);
-  float py = mix(-0.14, 0.45, u) * sp.h + (h2 - 0.5) * 0.13 * sp.h;
-  vec2 leanOff = sp.lean * (py + sp.h * 0.56) * 0.54;
+  float radial = sp.crownR * (0.65 - 0.39 * u) * (0.68 + 0.46 * h1);
+  float py = mix(-0.34+.21*sp.age, 0.45, u) * sp.h + (h2 - 0.5) * 0.13 * sp.h;
+  vec2 leanOff = sp.lean * (py + sp.h * 0.56) * 0.69;
   padPos = vec3(cos(ang) * radial + leanOff.x + sway * (0.45 + u),
                 py,
                 sin(ang) * radial + leanOff.y + swayZ * (0.45 + u));
   // Irregular wind-sheared tufted bough sprays (smaller, more asymmetric, never smooth pillows)
-  float rw = sp.crownR * (0.35 - 0.10 * u) * (0.72 + 0.42 * h2);
-  float rh = rw * (0.38 + 0.18 * (1.0 - sp.age));
+  float rw = sp.crownR * (0.38 - 0.08 * u) * (0.63 + 0.61 * h2);
+  float damage=band(.49,.87,sp.age)*band(.31,.92,cos(ang+sp.seed*7.));
+  rw*=1.075-.29*damage;
+  float rh = rw * (.22+.13*h3 + .51*(1.0 - sp.age));
   padRad = vec3(rw, rh, rw * (0.76 + 0.38 * h3));
+  if(idx>=11){
+    vec2 fork=hash22(vec2(float(idx),sp.seed*112.));
+    float az=ang+mix(-1.55,1.55,fork.x)+(idx>21?2.5:0.);
+    padPos+=rw*vec3(.73*cos(az),.46*(fork.y-.33),.71*sin(az));
+    padRad*=vec3(.38+.35*fork.y,.5+fork.x*.46,.56);
+  }
 }
 
 // Gnarled twisted woody skeleton: 2 gripping surface roots + crooked trunk + 4 structural boughs + silver jin deadwood
@@ -405,11 +443,54 @@ void juniperLimbSeg(int idx, JuniperSpec sp, out vec3 a, out vec3 b, out float r
   float baseLocalY = -sp.h * 0.56;
   vec3 foot = vec3(0.0, baseLocalY - 0.25, 0.0);
   vec3 collar = vec3(sp.lean.x * sp.h * 0.05, baseLocalY + 0.28, sp.lean.y * sp.h * 0.05);
-  vec3 knee = vec3(sp.lean.x * sp.h * 0.20 + sin(sp.seed * 12.0) * 0.20, -sp.h * 0.22, sp.lean.y * sp.h * 0.18);
-  vec3 fork = vec3(sp.lean.x * sp.h * 0.42, sp.h * 0.12, sp.lean.y * sp.h * 0.40);
+  vec3 knee = vec3(sp.lean.x * sp.h * (.13+.15*cos(sp.seed*23.)) + sin(sp.seed * 12.0) * .048*sp.h, -sp.h * 0.22, sp.lean.y * sp.h * 0.18);
+  vec3 fork = vec3(sp.lean.x * sp.h * 0.49, sp.h * 0.12, sp.lean.y * sp.h * 0.40);
   vec3 top = vec3(sp.lean.x * sp.h * 0.58, sp.h * 0.34, sp.lean.y * sp.h * 0.54);
-  float tr = (0.10 + 0.12 * sp.age) * (sp.h / 4.6);
+  float tr = (0.084 + 0.17 * sp.age) * (sp.h / 4.6);
   isJin = false;
+  // Two intergrown, spiralling live veins share the root collar.
+  if(idx>=43&&idx<65){
+    vec3 rad;
+    juniperPad((idx-43)%11,sp,TAU*fract(uTime/3.),a,rad);
+    juniperPad(idx-32,sp,TAU*fract(uTime/3.),b,rad);
+    r0=tr*.082;r1=tr*.012;return;
+  }
+  if((idx>=30&&idx<43) || idx==0 || idx==1 || idx==2){
+    int k=idx<3?idx:idx-27;
+    int part=k%8;
+    float signV=k<8?1.:-1.;
+    for(int end=0;end<2;end++){
+      float t=float(part+end)/8.;
+      vec3 center=t<.375?mix(foot,knee,t/.375):
+        (t<.75?mix(knee,fork,(t-.375)/.375):mix(fork,top,(t-.75)/.25));
+      float turn=sp.seed*17.+t*(4.+sp.age*3.);
+      float r=tr*(1.15-.99*t);
+      center+=r*vec3(cos(turn),0.,sin(turn))*(.51*signV+.42*sin(9.*t+sp.seed*15.));
+      if(end==0){a=center;r0=r*(k<8?.95:.74);}
+      else{b=center;r1=r*(k<8?.95:.74);}
+    }
+    vec3 axis=normalize(b-a);
+    a-=axis*r0*.26;b+=axis*r1*.26;
+    return;
+  }
+  if(idx>=8){
+    int seg=idx>=65?idx-65:idx-8;
+    int j=seg/2;
+    vec3 tip,rad;
+    juniperPad(j,sp,TAU*fract(uTime/3.),tip,rad);
+    float w=clamp((tip.y/sp.h+.135)*2.0,0.,.99);
+    vec3 stem=w<.65?mix(knee,fork,w/.65):mix(fork,top,(w-.65)/.35);
+    vec3 elbow=mix(stem,tip,.55)+vec3(.24,-.21,.26)*sin(4.1*float(j)+sp.seed);
+    vec3 origin=seg%2==0?stem:elbow;
+    vec3 end=seg%2==0?elbow:tip;
+    vec3 crook=mix(origin,end,.48)+length(end-origin)*.098*vec3(sin(8.*float(seg)+sp.seed),cos(2.5*float(seg)),sin(float(seg)*5.));
+    a=idx>=65?crook:origin;b=idx>=65?end:crook;
+    float r=tr*(seg%2==0?.315:.16)*(1.-.58*w);
+    float thin=seg%2==0?.52:.16;
+    r0=r*(idx>=65?.73:1.);
+    r1=r*(idx>=65?thin:.74);
+    return;
+  }
   if (idx == 0) {
     a = foot; b = knee; r0 = tr * 1.55; r1 = tr * 0.90;
   } else if (idx == 1) {
@@ -421,22 +502,22 @@ void juniperLimbSeg(int idx, JuniperSpec sp, out vec3 a, out vec3 b, out float r
     float ang = sp.seed * TAU + 0.55;
     a = knee;
     b = knee + vec3(cos(ang) * sp.crownR * 0.34, sp.h * 0.14, sin(ang) * sp.crownR * 0.34);
-    r0 = tr * 0.56; r1 = tr * 0.28;
+    r0 = tr * 0.37; r1 = tr * 0.032; isJin = sp.age>.55;
   } else if (idx == 4) {
     float ang = sp.seed * TAU + 2.75;
     a = mix(knee, fork, 0.58);
     b = a + vec3(cos(ang) * sp.crownR * 0.38, sp.h * 0.12, sin(ang) * sp.crownR * 0.38);
-    r0 = tr * 0.46; r1 = tr * 0.18;
+    r0 = tr * 0.30; r1 = tr * 0.025;
   } else if (idx == 5) {
     // Exposed gnarled surface root buttress gripping the limestone shelf!
     float ang = sp.seed * TAU + 1.4;
     a = collar;
-    b = vec3(cos(ang) * tr * 3.8, baseLocalY - 0.16, sin(ang) * tr * 3.8);
+    b = vec3(cos(ang) * tr * 3.8, baseLocalY - 0.37, sin(ang) * tr * 3.8);
     r0 = tr * 0.72; r1 = tr * 0.26;
   } else if (idx == 6) {
     float ang = sp.seed * TAU + 3.9;
     a = collar;
-    b = vec3(cos(ang) * tr * 3.4, baseLocalY - 0.16, sin(ang) * tr * 3.4);
+    b = vec3(cos(ang) * tr * 3.4, baseLocalY - 0.37, sin(ang) * tr * 3.4);
     r0 = tr * 0.64; r1 = tr * 0.22;
   } else {
     // Silver bleached deadwood "jin" snag limb tucked naturally into upper crown
@@ -455,17 +536,75 @@ float evalJuniperSprayField(vec3 p3, vec3 rEll, int padIdx, JuniperSpec sp, out 
   float lobes = 0.5 + 0.5 * cos(az * 6.0 + sp.seed * 19.0 + float(padIdx) * 2.3 + rEll.y * 2.8)
               + 0.35 * sin(az * 11.0 - float(padIdx) * 3.1 + rEll.y * 4.2);
   // Domain-warp slightly so clusters feel organic and wind-combed
-  vec3 wp = p3 + vec3(0.18 * sin(p3.y * 5.0 + sp.seed * 11.0), 0.0, 0.18 * cos(p3.x * 4.5));
+  vec3 wp = p3 + vec3(0.073 * sin(p3.y * 5.0 + sp.seed * 11.0), 0.0, 0.065 * cos(p3.x * 4.5));
   c1 = vnoise3(wp * 3.8 + sp.seed * 17.0);
   c2 = vnoise3(wp * 10.4 - sp.seed * 9.0);
-  c3 = vnoise3(p3 * 25.0 + sp.seed * 23.0);
+  c3 = vnoise3(p3 * vec3(56.,24.,56.) + sp.seed * 23.0);
   float r2 = dot(rEll, rEll);
   // Carve real sky-peeking needle notches and ragged scale-needle tufts!
-  return 1.02 - r2 - 0.42 * (1.0 - sat(lobes * 0.85))
-         + (c1 - 0.48) * 1.18 + (c2 - 0.50) * 0.82 + (c3 - 0.50) * 0.44;
+  return 0.90 - r2 - 0.42 * (1.0 - sat(lobes * 0.85))
+         + (c1 - 0.48) * 1.18 + (c2 - 0.50) * 0.82 + (c3 - 0.50) * 0.53;
 }
 
 // --- Procedural Single Octahedral View Synthesizer ---
+struct TreeHit {
+  bool hit;
+  float t;
+  vec3 norm;
+  vec3 albedo;
+  float ao;
+  int matId;
+  bool isRef;
+  vec3 octWeights;
+  vec2 octCell;
+  float parallax;
+};
+
+// Continuous fluted bole. Distances are measured in horizontal sections.
+vec3 bole(vec3 p,JuniperSpec sp){
+ float h=sp.h;
+ float y=p.y/h+.56;
+ vec2 knee=vec2(sp.lean.x*(.13+.15*cos(sp.seed*23.))+sin(sp.seed*12.)*.048,sp.lean.y*.18);
+ vec2 fork=sp.lean*vec2(.49,.40);
+ vec2 top=sp.lean*vec2(.58,.54);
+ float a=y-.34,b=y-.68;
+ vec2 first=knee/.34,second=(fork-knee)/.34;
+ vec2 center=first*y+(second-first)*(.5*(a+sqrt(a*a+.003)))+((top-fork)/.22-second)*(.5*(b+sqrt(b*b+.001)));
+ float tr=(.084+.17*sp.age)*h/4.6;
+ float radius=tr*(1.08-1.02*y+.62*exp(-max(y,0.)*17.));
+ float twist=sp.seed*17.+y*8.+.46*sin(y*16.);
+ vec2 q=p.xz-center*h-radius*.39*vec2(sin(y*12.),cos(y*14.));
+ float angle=atan(q.y,q.x+.00001)-twist;
+ float flute=.16*sin(3.*angle)+.084*sin(5.*angle+2.*y)+.05*sin(9.*angle-y*6.);
+ float d=length(q)-radius*(1.+flute+.044*sin(angle*17.+y*15.)+.024*sin(angle*23.-y*24.));
+ return vec3(max(d,max(-p.y-.56*h-.32,p.y-.35*h)),angle,y);
+}
+void trunkRay(vec3 o,vec3 v,JuniperSpec sp,inout TreeHit hit){
+ float t=max(.05,-dot(o,v)-sp.h*.85);
+ for(int j=0;j<82;j++){
+  if(t>=hit.t||t>-dot(o,v)+sp.h*.86)return;
+  vec3 p=o+t*v;
+  vec3 f=bole(p,sp);
+  if(f.x<.0018){
+   vec2 e=vec2(.003,0.);
+   vec3 n=normalize(vec3(bole(p+e.xyy,sp).x,bole(p+e.yxy,sp).x,bole(p+e.yyx,sp).x)-f.x);
+   float a=f.y+.18*sin(13.*f.z+sp.seed);
+   vec3 grain=vec3(cos(a),sin(a),p.y*.39)*10.;
+   grain.xy+=.65*vnoise3(grain);
+   float g=.45*vnoise3(grain)+.3*vnoise3(grain*3.8)+.14*vnoise3(grain*10.)+.11*vnoise3(p*31.);
+   g+=.12*(vnoise3(p*vec3(18.,5.,18.))-.5);
+   float split=band(.52,.68,g);
+   hit.t=t;hit.hit=true;hit.matId=1;hit.isRef=true;
+   hit.norm=dirToWorld(normalize(n+cross(n,vec3(0,1,0))*(g-.5)*1.65),sp);
+   hit.albedo=mix(vec3(.108,.048,.024),vec3(.49,.35,.234),band(.25,.59,g));
+   hit.albedo=mix(hit.albedo,vec3(.43,.38,.31)*(.56+g),band(.28,.62,sin(a*3.+.9)+.52*split));
+   float peel=vnoise3(grain*vec3(5.,5.,1.5));
+   hit.albedo*=(.62+.65*peel)*(.45+.55*band(.21,.52,g));
+   hit.ao=(.54+.43*g)*(.45+.55*band(0.,.115,f.z));return;
+  }
+  t+=f.x*.46;
+ }
+}
 struct OctSample {
   float alpha;
   float depth;
@@ -487,8 +626,23 @@ OctSample evalOctahedralView(vec2 st, vec3 T, vec3 B, vec3 V, JuniperSpec sp, fl
   float aa = max(0.025, pxFootprint * 1.05);
 
   // 1. Project gnarled trunk, surface root flares, limbs & silver deadwood jin onto capture plane (T, B)
-  int limbCount = sp.age > 0.42 ? 8 : 7;
-  for (int i = 0; i < 8; i++) {
+  // Orthographic trunk depth in the same directional frame as the sprays.
+  TreeHit solid;
+  solid.hit=false;
+  solid.t=sp.h*3.;
+  float front=sp.h*1.45;
+  trunkRay(T*st.x+B*st.y+V*front,-V,sp,solid);
+  if(solid.hit){
+    res.alpha=1.;
+    res.depth=front-solid.t;
+    res.nLocal=dirToLocal(solid.norm,sp);
+    res.albedo=solid.albedo;
+    res.ao=solid.ao;
+    res.matId=1;
+  }
+  int limbCount = 87;
+  for (int i = 3; i < 87; i++) {
+    if(i>=30&&i<43)continue;
     if (i >= limbCount) break;
     vec3 a3, b3;
     float r0, r1;
@@ -503,9 +657,9 @@ OctSample evalOctahedralView(vec2 st, vec3 T, vec3 B, vec3 V, JuniperSpec sp, fl
     vec2 closest = a2 + ab * u;
     vec2 diff = st - closest;
     float r = mix(r0, r1, u);
-    float twist = 0.14 * r * sin(u * 13.0 + sp.seed * 20.0 + float(i) * 3.1);
+    float twist = 0.054 * r * sin(u * 13.0 + sp.seed * 20.0 + float(i) * 3.1);
     float d2 = length(diff) - (r + twist);
-    float cov = smoothstep(aa * 0.65, -aa * 0.65, d2);
+    float cov = 1.-smoothstep(-aa * 0.65, aa * 0.65, d2);
     if (cov > 0.02) {
       float zCenter = mix(dot(a3, V), dot(b3, V), u);
       float radialFrac = sat(length(diff) / max(r, 0.01));
@@ -515,7 +669,7 @@ OctSample evalOctahedralView(vec2 st, vec3 T, vec3 B, vec3 V, JuniperSpec sp, fl
         vec2 perp = length(diff) > 1e-4 ? diff / length(diff) : vec2(1.0, 0.0);
         vec3 nCyl = normalize(T * (perp.x * radialFrac) + B * (perp.y * radialFrac) + V * sqrt(max(0.04, 1.0 - radialFrac * radialFrac)));
         float shred = 0.6 * vnoise(vec2(u * 18.0 + sp.seed * 7.0, radialFrac * 6.0)) + 0.4 * vnoise(vec2(u * 38.0, radialFrac * 14.0));
-        vec3 barkC = mix(vec3(0.17, 0.10, 0.065), vec3(0.41, 0.35, 0.29), sp.age * 0.58 + 0.42 * shred);
+        vec3 barkC = mix(vec3(.093,.047,.025),vec3(.37,.28,.19),shred);
         vec3 jinC = vec3(0.62, 0.58, 0.51) * (0.80 + 0.28 * shred);
         res.alpha = max(res.alpha, cov);
         res.depth = zHit;
@@ -528,7 +682,7 @@ OctSample evalOctahedralView(vec2 st, vec3 T, vec3 B, vec3 V, JuniperSpec sp, fl
   }
 
   // 2. Project 11 ragged juniper scale-needle spray clusters onto capture plane (T, B)
-  for (int i = 0; i < 11; i++) {
+  for (int i = 0; i < 33; i++) {
     vec3 pPos, pRad;
     juniperPad(i, sp, tauPhase, pPos, pRad);
     vec2 c2 = vec2(dot(pPos, T), dot(pPos, B));
@@ -544,20 +698,20 @@ OctSample evalOctahedralView(vec2 st, vec3 T, vec3 B, vec3 V, JuniperSpec sp, fl
     vec3 p3Front = pPos + T * (st.x - c2.x) + B * (st.y - c2.y) + V * (0.48 * zSphere * extV);
     vec3 p3Mid   = pPos + T * (st.x - c2.x) + B * (st.y - c2.y) - V * (0.10 * zSphere * extV);
     float c1, c2n, c3, m1, m2n, m3;
-    float dFront = evalJuniperSprayField(p3Front, (p3Front - pPos) / pRad, i, sp, c1, c2n, c3);
-    float dMid   = evalJuniperSprayField(p3Mid,   (p3Mid   - pPos) / pRad, i, sp, m1, m2n, m3);
+    float dFront = evalJuniperSprayField(p3Front-pPos, (p3Front - pPos) / pRad, i, sp, c1, c2n, c3);
+    float dMid   = evalJuniperSprayField(p3Mid-pPos,   (p3Mid   - pPos) / pRad, i, sp, m1, m2n, m3);
     bool useFront = (dFront >= dMid);
     float dens = useFront ? dFront : dMid;
     vec3 p3Approx = useFront ? p3Front : p3Mid;
     if (!useFront) { c1 = m1; c2n = m2n; c3 = m3; }
     float invExt = 1.0 / max(min(extT, extB), 0.14);
     float edgeW = max(0.055, aa * 1.3 * invExt);
-    float cov = smoothstep(0.32 - edgeW, 0.32 + edgeW, dens);
+    float cov = smoothstep(0.19 - edgeW, 0.19 + edgeW, dens);
     if (cov > 0.02) {
       float zHit = dot(pPos, V) + (zSphere * 0.84 + 0.36 * (c1 - 0.40) + 0.20 * (c2n - 0.5)) * extV;
       if (zHit > res.depth || res.alpha < 0.35) {
         vec3 gN = normalize(T * (rel.x / max(extT, 0.1)) + B * (rel.y / max(extB, 0.1)) + V * (zSphere / max(extV, 0.1)));
-        vec3 bump = vec3(c2n - 0.5, c3 - 0.42, vnoise3(p3Approx * 11.5 + 13.7) - 0.5);
+        vec3 bump = vec3(c2n - 0.5, c3 - 0.42, vnoise3((p3Approx-pPos) * 11.5 + 13.7) - 0.5);
         vec3 nF = normalize(gN + 1.55 * bump);
         float topFrac = sat(pPos.y / max(sp.h * 0.5, 0.5) * 0.5 + 0.5);
         float outerFrac = sat(0.30 + 0.70 * zSphere);
@@ -577,24 +731,11 @@ OctSample evalOctahedralView(vec2 st, vec3 T, vec3 B, vec3 V, JuniperSpec sp, fl
 }
 
 // --- Ray vs Hemi-Octahedral Impostor with Parallax-Aware Proxy Depth ---
-struct TreeHit {
-  bool hit;
-  float t;
-  vec3 norm;
-  vec3 albedo;
-  float ao;
-  int matId;
-  bool isRef;
-  vec3 octWeights;
-  vec2 octCell;
-  float parallax;
-};
-
 void intersectJuniperOctahedral(vec3 o, vec3 v, JuniperSpec sp, float tauPhase, float pxScale, inout TreeHit best) {
   vec3 oL = toLocal(o, sp);
   vec3 vL = dirToLocal(v, sp);
 
-  float bR = max(sp.crownR * 1.28, sp.h * 0.74);
+  float bR = max(sp.crownR * 1.65, sp.h * 0.74);
   float b = dot(oL, vL);
   float c = dot(oL, oL) - bR * bR;
   float disc = b * b - c;
@@ -749,20 +890,25 @@ void intersectLimb3D(vec3 oL, vec3 vL, vec3 a, vec3 b, float r0, float r1, bool 
   if (t <= 0.05 || t >= best.t || y < -0.05 || y > L + 0.05) return;
 
   vec3 radial = normalize(ox + dx * t);
-  float ang = atan(radial.z, radial.x);
-  vec2 barkUV = vec2(ang * 5.6 + y * 2.1, y * 1.5);
+  vec3 core=oL+t*vL;
+  float ang=atan(radial.z,radial.x+.0001)+.16*sin(core.y*8.);
+  float weather=vnoise3(core*12.+sp.seed);
+  ang+=.27*weather+.11*vnoise3(core*26.);
+  float level=core.y;
+  vec2 barkUV=vec2(ang*3.2+level*1.8+sin(level*3.)*.36,level*2.4);
+  barkUV.x+=.31*vnoise(barkUV);
   float furrow = 0.52 * vnoise(barkUV * 2.8) + 0.30 * vnoise(barkUV * 8.2) + 0.18 * vnoise(barkUV * 19.0);
   vec3 tang = normalize(cross(axis, radial));
   float df = vnoise(barkUV * 2.8 + vec2(0.09, 0.0)) - vnoise(barkUV * 2.8 - vec2(0.09, 0.0));
   vec3 nL = normalize(radial - k * axis + tang * df * 2.8);
 
-  vec3 barkC = mix(vec3(0.15, 0.09, 0.058), vec3(0.44, 0.37, 0.30), sp.age * 0.55 + 0.45 * furrow);
+  vec3 barkC = mix(vec3(0.104, 0.056, 0.029), vec3(0.36, 0.27, 0.18), smoothstep(.2,.76,furrow));
   vec3 jinC = vec3(0.64, 0.60, 0.52) * (0.76 + 0.32 * furrow);
 
   best.hit = true;
   best.t = t;
   best.norm = normalize(dirToWorld(nL, sp));
-  best.albedo = isJin ? jinC : barkC;
+  best.albedo = (isJin ? jinC : barkC)*(.54+.66*weather+.24*vnoise3(core*67.));
   best.ao = 0.38 + 0.62 * furrow;
   best.matId = 1;
   best.isRef = true;
@@ -775,7 +921,7 @@ void intersectJuniperVolumetric(vec3 o, vec3 v, JuniperSpec sp, float tauPhase, 
   vec3 oL = toLocal(o, sp);
   vec3 vL = dirToLocal(v, sp);
 
-  float bR = max(sp.crownR * 1.30, sp.h * 0.76);
+  float bR = max(sp.crownR * 1.65, sp.h * 0.76);
   float b = dot(oL, vL);
   float c = dot(oL, oL) - bR * bR;
   float disc = b * b - c;
@@ -783,9 +929,9 @@ void intersectJuniperVolumetric(vec3 o, vec3 v, JuniperSpec sp, float tauPhase, 
   float sDisc = sqrt(disc);
   if (max(0.05, -b - sDisc) >= best.t) return;
 
-  int limbCount = sp.age > 0.42 ? 8 : 7;
-  for (int i = 0; i < 8; i++) {
-    if (i >= limbCount) break;
+  trunkRay(oL,vL,sp,best);
+  for (int i = 3; i < 87; i++) {
+    if(i>=30&&i<43)continue;
     vec3 a, bP;
     float r0, r1;
     bool isJin;
@@ -793,7 +939,7 @@ void intersectJuniperVolumetric(vec3 o, vec3 v, JuniperSpec sp, float tauPhase, 
     intersectLimb3D(oL, vL, a, bP, r0, r1, isJin, sp, best);
   }
 
-  for (int i = 0; i < 11; i++) {
+  for (int i = 0; i < 33; i++) {
     vec3 pPos, pRad;
     juniperPad(i, sp, tauPhase, pPos, pRad);
     vec3 qO = (oL - pPos) / pRad;
@@ -808,26 +954,26 @@ void intersectJuniperVolumetric(vec3 o, vec3 v, JuniperSpec sp, float tauPhase, 
     float t1 = min(best.t, mid + hs);
     if (t1 <= t0) continue;
 
-    int steps = shadowOnly ? 6 : 16;
-    float dt = (t1 - t0) / float(steps);
+    int steps = shadowOnly ? 7 : 24;
+    float dt = (mid + hs - t0) / float(steps);
     float at = t0 + 0.35 * dt;
-    for (int j = 0; j < 16; j++) {
+    for (int j = 0; j < 24; j++) {
       if (j >= steps || at >= t1) break;
       vec3 rEll = qO + at * qV;
-      vec3 p3 = oL + at * vL;
+      vec3 p3 = oL + at * vL - pPos;
       float c1, c2, c3;
       float density = evalJuniperSprayField(p3, rEll, i, sp, c1, c2, c3);
       if (density > 0.46) {
         if (!shadowOnly) {
           // Finite-difference needle-spray normal for crisp sunlit botanical facets!
-          float eps = 0.035;
+          float eps = .023;
           float d1, d2, d3;
-          float gx = evalJuniperSprayField(p3 + vec3(eps, 0.0, 0.0), (p3 + vec3(eps, 0.0, 0.0) - pPos) / pRad, i, sp, d1, d2, d3) - density;
-          float gy = evalJuniperSprayField(p3 + vec3(0.0, eps, 0.0), (p3 + vec3(0.0, eps, 0.0) - pPos) / pRad, i, sp, d1, d2, d3) - density;
-          float gz = evalJuniperSprayField(p3 + vec3(0.0, 0.0, eps), (p3 + vec3(0.0, 0.0, eps) - pPos) / pRad, i, sp, d1, d2, d3) - density;
+          float gx = evalJuniperSprayField(p3 + vec3(eps, 0.0, 0.0), (p3 + vec3(eps, 0.0, 0.0)) / pRad, i, sp, d1, d2, d3) - density;
+          float gy = evalJuniperSprayField(p3 + vec3(0.0, eps, 0.0), (p3 + vec3(0.0, eps, 0.0)) / pRad, i, sp, d1, d2, d3) - density;
+          float gz = evalJuniperSprayField(p3 + vec3(0.0, 0.0, eps), (p3 + vec3(0.0, 0.0, eps)) / pRad, i, sp, d1, d2, d3) - density;
           vec3 gN = normalize(rEll / pRad);
           vec3 gradN = normalize(-vec3(gx, gy, gz) + 1e-4 * gN);
-          vec3 nL = normalize(mix(gN, gradN, 0.72));
+          vec3 nL = normalize(mix(gN, gradN, 0.46));
 
           float topFrac = sat(pPos.y / max(sp.h * 0.5, 0.5) * 0.5 + 0.5);
           float outer = sat(0.28 + 0.72 * sqrt(min(dot(rEll, rEll), 1.0)));
@@ -862,7 +1008,7 @@ void visitCell(vec3 o, vec3 v, vec2 id, float tauPhase, float pxScale, bool forc
   vec2 rel = sp.root.xz - o.xz;
   float vv = dot(v.xz, v.xz);
   float proj = dot(rel, v.xz) / max(vv, 1e-6);
-  float bR = max(sp.crownR * 1.32, sp.h * 0.78);
+  float bR = max(sp.crownR * 1.65, sp.h * 0.78);
   vec2 perp = rel - proj * v.xz;
   float ds = bR * bR - dot(perp, perp);
   if (ds < 0.0) return;
@@ -955,7 +1101,7 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
 
-void main() {
+vec3 sampleScene(vec2 pixel) {
   float phase = fract(uTime / 3.0);
   float tauPhase = TAU * phase;
 
@@ -981,8 +1127,8 @@ void main() {
   vec3 up = cross(fwd, right);
   eye += uSlide * right;
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
-  float fovScale = useClose ? 0.42 : 0.52;
+  vec2 uv = (2.0 * pixel - uResolution) / uResolution.y;
+  float fovScale = useClose ? 0.49 : 0.55;
   vec3 v = normalize(fwd + fovScale * (uv.x * right + uv.y * up));
   float pxScale = fovScale / max(uResolution.y, 1.0);
 
@@ -992,8 +1138,8 @@ void main() {
   if (uLightMode == 3) sun = normalize(vec3(0.24, 0.19, 0.95));
   if (uLightMode == 1) sun = normalize(vec3(-0.62, 0.52, 0.58));
 
-  vec3 sunCol = vec3(2.22, 1.66, 1.08);
-  vec3 skyAmb = vec3(0.23, 0.38, 0.62);
+  vec3 sunCol = vec3(2.33, 1.69, 1.04);
+  vec3 skyAmb = vec3(0.21, 0.31, 0.48);
   vec3 bounceCol = vec3(0.36, 0.27, 0.18);
   if (uLight == 1) {
     sunCol = vec3(1.68, 1.64, 1.56);
@@ -1037,7 +1183,7 @@ void main() {
       break;
     }
     lo = t;
-    float stepMin = (refMode ? 0.5 : 1.0) * max(0.014, t * (i < 160 ? 0.0028 : 0.0095));
+    float stepMin = (refMode ? 0.5 : 1.0) * max(0.006, t * (i < 160 ? 0.0028 : 0.0095));
     float stepEst = gap / (0.18 + max(0.0, -v.y) + (refMode ? SLOPE * 1.45 : SLOPE) * length(v.xz));
     t += max(stepMin, min(stepEst, FAR * 0.020));
   }
@@ -1056,7 +1202,7 @@ void main() {
   if (hitTerrain) {
     vec2 q = terrainP.xz;
     float footprint = max(0.002, t * pxScale);
-    float e = max(0.015, footprint * 0.85);
+    float e = max(0.004, footprint * .85)+band(55.,145.,t)*.34;
     vec2 dx = vec2(e, 0.0);
     float hx = height(q + dx) - height(q - dx);
     float hz = height(q + dx.yx) - height(q - dx.yx);
@@ -1065,6 +1211,11 @@ void main() {
     float rough;
     vec3 albedo = terrainMaterial(terrainP, terrainN, footprint, rough);
     float gAO = juniperGroundAO(q);
+    if(t<50.){
+      float hollow=(height(q+dx*7.)+height(q-dx*7.)+height(q+dx.yx*7.)+height(q-dx.yx*7.))*.25-terrainP.y;
+      gAO*=1.-.61*band(-.004,.046,hollow);
+      albedo*=mix(.65,1.06,band(.05,.85,terrainN.y))*(.57+.79*fbm(terrainP.xz*44.+terrainP.y*21.));
+    }
 
     // Crisp multi-scale rocky karst & gravel micro-bump (no smooth plastic look)
     float bFade = 1.0 - band(0.04, 0.34, footprint);
@@ -1074,21 +1225,21 @@ void main() {
                       fbm(bp1 + vec2(0.0, 0.12)) - fbm(bp1 - vec2(0.0, 0.12)));
     vec3 bump2 = vec3(vnoise(bp2 + vec2(0.25, 0.0)) - vnoise(bp2 - vec2(0.25, 0.0)), 0.0,
                       vnoise(bp2 + vec2(0.0, 0.25)) - vnoise(bp2 - vec2(0.0, 0.25)));
-    terrainN = normalize(terrainN + bFade * (0.28 * bump1 + 0.16 * bump2));
+    terrainN = normalize(terrainN + bFade * (0.21 * bump1 + 0.16 * bump2));
 
     // Terrain self-shadow
     float vis = 1.0;
     float rT = 0.16;
     for (int i = 0; i < 36; i++) {
-      vec3 a = terrainP + sun * rT;
+      vec3 a = terrainP + sun * rT + terrainN * (.004+band(50.,115.,t)*.61);
       float g = a.y - height(a.xz);
-      vis = min(vis, sat(0.5 + g / (0.04 + rT * 0.062)));
+      vis = min(vis, sat(0.5 + g / (0.04 + rT * 0.062 + .8*band(50.,115.,t))));
       if (vis < 0.01) break;
       rT += clamp(g * 0.54, rT * 0.14 + 0.08, rT * 0.30 + 0.45);
     }
     if (vis > 0.02 && t < 160.0) {
-      TreeHit sh = traceJunipers(terrainP + terrainN * 0.12, sun, 34.0, tauPhase, pxScale, false, false, true);
-      if (sh.hit) vis *= 0.18;
+      TreeHit sh = traceJunipers(terrainP + terrainN * 0.09, sun, 34.0, tauPhase, pxScale, false, false, true);
+      if (sh.hit) vis *= 0.37;
     }
 
     float ndl = max(dot(terrainN, sun), 0.0);
@@ -1097,12 +1248,35 @@ void main() {
     vec3 illum = skyAmb * (0.45 + 0.55 * terrainN.y) * gAO +
                  bounceCol * (0.52 - 0.48 * terrainN.y) +
                  sunCol * (ndl * vis + spec);
-    color = albedo * illum;
+    if(t<23.){
+      float grit=vnoise3(terrainP*79.);
+      float crust=band(.46,.68,fbm(q*5.+terrainP.y*3.)+.25*(grit-.5));
+      albedo*=mix(vec3(1.),(.78+.45*grit)*mix(vec3(.87,.79,.68),vec3(1.14,1.12,1.04),crust),1.-band(8.,23.,t));
+    }
+    float rootContact=1.-band(.31,.83,length(q-vec2(8.1,16.2)));
+    color = albedo * illum*(1.-.59*rootContact);
+    if(t>55.){
+      float wash=fbm(q*.29+terrainP.y*vec2(.18,-.13));
+      float ledge=fbm(vec2(dot(q,vec2(.012,.018)),terrainP.y*.43));
+      float trace=dot(q,vec2(-.32,.95));
+      float plane=terrainP.y+.055*trace+.38*fbm(q*.25);
+      float lens=fbm(vec2(trace*.074,plane*1.52));
+      float scar=fbm(vec2(trace*.71,plane*.36));
+      float fracture=.52*vnoise3(terrainP*.83)+.48*vnoise3(terrainP*2.1);
+      float ledgeCut=fbm(vec2(trace*.36,plane*1.6)+.45*fracture);
+      float shadowBed=band(.5,.68,ledgeCut)*band(.3,.54,scar);
+      float bed=fbm(vec2(trace*.24,plane*.77)+fracture*.28);
+      float lith=(.44+.68*lens+.53*scar)*(.39+1.11*fracture);
+      lith*=(.65+.61*band(.26,.62,bed))*(1.-.54*shadowBed);
+      lith*=1.-.42*band(.52,.76,scar)*band(.35,.51,ledge);
+      lith*=1.-.34*band(.58,.79,lens)*band(.28,.63,wash);
+      color=mix(color,lith*mix(illum,vec3(.62,.52,.46),.48)*mix(vec3(.14,.10,.07),vec3(.76,.55,.37),band(.28,.76,wash*.66+ledge*.34)),band(55.,105.,t));
+    }
 
     // Crisp Mediterranean warm-to-azure canyon aerial perspective
-    float haze = 1.0 - exp(-t / HAZE);
-    float canyonMist = (1.0 - exp(-t / 195.0)) * band(3.0, -14.0, terrainP.y) * 0.40;
-    vec3 fogCol = mix(vec3(0.52, 0.65, 0.80), skyColor(vec3(v.x, 0.05, v.z), sun, tauPhase, uLightMode) * 0.90, 0.55);
+    float haze = 1.0 - exp(-t / HAZE - .33*band(80.,260.,t));
+    float canyonMist = (1.0 - exp(-t / 195.0)) * (1.-band(-14.,3.,terrainP.y)) * 0.40;
+    vec3 fogCol = mix(vec3(0.225, 0.395, 0.62), skyColor(vec3(v.x, 0.05, v.z), sun, tauPhase, uLightMode) * 0.90, 0.23);
     if (uLightMode == 1) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
     color = mix(color, fogCol, sat(haze + canyonMist));
 
@@ -1135,6 +1309,47 @@ void main() {
     color = vec3(0.18, 0.22, 0.30);
   }
 
+  // Perennial grass fans rooted in pockets of the shelf.
+  if(hitTerrain && t<32. && uDebug==0){
+    vec2 side=normalize(vec2(v.z,-v.x)+vec2(.00001));
+    vec2 id=floor(terrainP.xz/.48);
+    float closest=t;
+    vec3 under=color;
+    float cover=0.;
+    float grassLight=.64+.46*band(.12,.46,dot(under,vec3(.8,1.8,.6)));
+    for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){
+      vec2 cell=id+vec2(i,j);
+      vec2 rnd=hash22(cell+43.);
+      vec2 root=(cell+.12+.76*rnd)*.48;
+      float moisture=.64*fbm(root*vec2(.42,.92)+5.)+.36*fbm(root*1.35);
+      float habit=hash12(cell-312.);
+      if(moisture<.405+.18*habit || root.x>shelfLipX(root.y)-.25)continue;
+      float along=dot(root-eye.xz,v.xz)/max(.00001,dot(v.xz,v.xz));
+      float x=dot(eye.xz-root,side);
+      float size=(.14+.44*sq(rnd.x))*band(.33,.59,moisture);
+      if(abs(x)>size || along<0. || along>t+.22)continue;
+      float y=eye.y+along*v.y-height(root)+.025;
+      if(y<0. || y>size*1.04) continue;
+      float gust=sin(tauPhase-root.x*.4+root.y*.14);
+      for(int n=0;n<36;n++){
+        vec2 blade=hash22(cell+float(n)*vec2(1.21,3.27));
+        float spread=(blade.x*2.-1.)*(.37+.82*habit);
+        float h=y/(size*(.29+.71*blade.y)*(1.-.44*abs(spread)));
+        if(h>1.)continue;
+        float offset=size*(spread*(.05+.19*h+.51*h*h)+(.68*rnd.y-.21+.20*gust)*h*h);
+        float dist=abs(x-offset);
+        float aa=max(.0008,along*pxScale*1.42);
+        float mask=(1.-smoothstep(.006*(1.-h*.87)-aa,.006*(1.-h*.87)+aa,dist))*(1.-h*h*.6);
+        if(mask<=0.)continue;
+        float z=along+size*(blade.y-.5)*.035;
+        if(z>=t || mask<cover)continue;
+        closest=z;
+        cover=mask*(1.-band(18.,32.,t));
+        color=mix(under,mix(vec3(.078,.056,.022),mix(vec3(.31,.46,.17),vec3(.95,.63,.24),habit),h*(.46+.54*blade.y))*(.47+.84*rnd.y)*grassLight,cover);
+      }
+    }
+    if(cover>.5)t=closest;
+  }
   // 2. Ray-Juniper Intersection
   TreeHit th = traceJunipers(eye, v, hitTerrain ? t : FAR, tauPhase, pxScale, forceRef, forceOct, false);
   if (th.hit) {
@@ -1143,7 +1358,7 @@ void main() {
     float wrapDiff = sat((dot(th.norm, sun) + 0.26) / 1.26);
     float backScatter = pow(max(dot(v, sun), 0.0), 3.0) * (th.matId == 2 ? 0.62 : 0.08);
     vec3 halfV = normalize(sun - v);
-    float sheen = pow(max(dot(th.norm, halfV), 0.0), 16.0) * (th.matId == 2 ? 0.18 : 0.07);
+    float sheen = pow(max(dot(th.norm, halfV), 0.0), 16.0) * (th.matId == 2 ? 0.075 : 0.047);
 
     float shadow = 1.0;
     for (int j = 1; j <= 5; j++) {
@@ -1165,7 +1380,7 @@ void main() {
                    + shadow * sunCol * sheen * th.ao;
 
     float haze = 1.0 - exp(-th.t / HAZE);
-    vec3 fogCol = mix(vec3(0.52, 0.65, 0.80), skyColor(vec3(v.x, 0.05, v.z), sun, tauPhase, uLightMode) * 0.90, 0.55);
+    vec3 fogCol = mix(vec3(0.225, 0.395, 0.62), skyColor(vec3(v.x, 0.05, v.z), sun, tauPhase, uLightMode) * 0.90, 0.23);
     if (uLightMode == 1) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
     color = mix(treeCol, fogCol, haze);
 
@@ -1197,5 +1412,13 @@ void main() {
     float g = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = vec3(g);
   }
-  fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+  return clamp(color,0.,1.);
+}
+void main(){
+  vec3 result=vec3(0.);
+  for(int i=0;i<2;i++){
+    vec2 offset=(float(i)-.5)*vec2(.53,.41);
+    result+=sampleScene(gl_FragCoord.xy+offset);
+  }
+  fragColor=vec4(result*.5,1.);
 }

@@ -28,126 +28,166 @@ float cloud(vec2 p) {
 
 mat2 rot(float a) { return mat2(cos(a),sin(a),-sin(a),cos(a)); }
 
-vec2 pulpMat(vec2 uv){
-    float height=0.,occlusion=0.;
-    for(int sheet=0;sheet<3;sheet++){
-        vec2 q=rot(.29+1.08*float(sheet))*uv*vec2(54.,116.)+float(sheet)*15.37;
-        vec2 cell=floor(q),f=fract(q)-.5;
-        for(int j=-1;j<=1;j++){
-            vec2 id=cell+vec2(j,0);
-            float seed=hash2(id+vec2(19.,37.));
-            vec2 offset=vec2(.37*(seed-.5),.70*(hash2(id+81.)-.5));
-            vec2 t=f-vec2(j,0)-offset;
-            float s=clamp(t.x/(.33+.53*seed),-1.,1.);
-            float dy=t.y-s*(hash2(id+9.)-.5)*.45-.075*sin(3.*s+seed*5.);
-            float radius=(.08+.11*seed)*sqrt(max(0.,1.-s*s));
-            float ribbon=clamp(1.-abs(dy)/max(.005,radius),0.,1.);
-            height+=ribbon*(.15+.20*seed);
-            occlusion+=exp(-pow(abs((dy+.13)/.085),2.))*(1.-s*s)*.14;
-        }
-    }
-    return vec2(height,occlusion);
+// Filmic fit by Krzysztof Narkowicz, see THIRD_PARTY_NOTICES.md.
+uniform int uCamMode;
+uniform int uLightMode;
+const float PI=3.14159265,H=.0085,W=.67,B=1.84,A=.225,U=1.61;
+float radius,angle,bow,pixel;
+vec2 joint,axis,top,tip;
+vec2 perp(vec2 v){return vec2(-v.y,v.x);}
+float sq(float v){return v*v;}
+void bend(){
+    float phase=2.*PI*fract(uTime/3.);
+    float lift=.5-.5*cos(phase);
+    angle=.145+.469*lift+.24*clamp(uOpen,0.,1.);
+    bow=.105+.058*lift+.022*sin(phase);
+    radius=A/(PI-angle);
+    axis=vec2(cos(angle),sin(angle));
+    joint=vec2(0,H+radius);
+    top=joint+radius*perp(axis);
+    tip=top+U/bow*(axis*sin(bow)+perp(axis)*(cos(bow)-1.));
 }
-
-vec2 frame() {
-    return (2.*gl_FragCoord.xy-uResolution.xy)/min(uResolution.y,uResolution.x*.9);
+// Extruded circular sectors. Keep the nearest surface, including the
+// annular end at the cut. Local s always measures neutral-axis distance.
+struct Hit{float t;float s;float depth;vec3 n;bool cut;};
+void panel(vec3 o,vec3 d,vec2 origin,vec2 ax,float R,float span,float start,inout Hit h){
+    vec2 v=perp(ax);
+    vec2 p=vec2(dot(o.xy-origin,ax),dot(o.xy-origin,v));
+    vec2 r=vec2(dot(d.xy,ax),dot(d.xy,v));
+    float zt=(W-o.z)/d.z;
+    vec2 q=p+zt*r;
+    float a=atan(q.x,q.y+R);
+    float depth=length(q+vec2(0,R))-R;
+    if(zt<h.t && abs(depth)<=H && a>=0. && a<=span)
+        h=Hit(zt,start+R*a,depth,vec3(0,0,1),true);
+    p.y+=R;
+    float b=dot(p,r),k=dot(r,r);
+    for(int i=0;i<2;i++){
+        float signN=i==0?1.:-1.;
+        float rad=R+H*signN;
+        float det=b*b-k*(dot(p,p)-rad*rad);
+        if(det<0.)continue;
+        float t=(-b-signN*sqrt(det))/k;
+        if(t>=h.t || abs(o.z+t*d.z)>W)continue;
+        q=p+t*r;
+        a=atan(q.x,q.y);
+        if(a>=0. && a<=span)
+            h=Hit(t,start+R*a,H*signN,vec3((ax*q.x+v*q.y)*signN/rad,0),false);
+    }
 }
-
-// Cross-section around a rounded spine, followed by a flat lower leaf and an
-// opening upper leaf. Sheet thickness and compressed plies follow the neutral line.
-float bumpAngle(){return .36+.25*sin(uTime*.86)+.29*uOpen;}
-vec3 section(vec3 p){
-    float a=bumpAngle(),radius=.093+.012*sin(2.8*p.z);
-    vec2 center=vec2(-.75,radius+.008);
-    vec2 q=p.xy-center;
-    vec2 start=vec2(-sin(a),cos(a))*radius;
-    vec2 tangent=vec2(cos(a),sin(a));
-    float s=clamp(dot(q-start,tangent),0.,1.60+.035*p.z);
-    float curvature=0.;
-    for(int i=0;i<3;i++){
-        curvature=.045*sin(s*2.8+p.z*1.7)*smoothstep(.05,.55,s)
-            +.048*(.43+p.z)*pow(s/1.60,3.);
-        vec2 err=q-start-s*tangent-vec2(0,curvature);
-        vec2 velocity=tangent+vec2(0,.126*cos(s*2.8+p.z*1.7)*smoothstep(.05,.55,s)
-            +.090*(.43+p.z)*pow(s/1.60,2.));
-        s=clamp(s+dot(err,velocity)/dot(velocity,velocity),0.,1.60+.035*p.z);
-    }
-    vec2 delta=q-start-s*tangent-vec2(0,curvature);
-    float upper=length(delta);
-    float lo=clamp(q.x,0.,1.87),lower=length(q-vec2(lo,-radius));
-    float ang=atan(q.y,q.x);if(ang<0.)ang+=6.2831853;
-    float ar=clamp(ang,1.5707963+a,4.712389);
-    float arc=length(q-radius*vec2(cos(ar),sin(ar)));
-    if(arc<min(lower,upper))return vec3(arc,(4.712389-ar)*radius,0.);
-    return upper<lower?vec3(upper,(3.14159-a)*radius+s,1.):vec3(lower,-lo,2.);
+Hit trace(vec3 o,vec3 d){
+    Hit h=Hit(-o.y/d.y,0.,0.,vec3(0,1,0),false);
+    float t=(2.*H-o.y)/d.y;
+    vec3 p=o+t*d;
+    if(p.x>=0. && p.x<=B && abs(p.z)<=W)
+        h=Hit(t,-p.x,-H,vec3(0,1,0),false);
+    t=(W-o.z)/d.z;
+    p=o+t*d;
+    if(t<h.t && p.x>=0. && p.x<=B && abs(p.y-H)<=H)
+        h=Hit(t,-p.x,H-p.y,vec3(0,0,1),true);
+    panel(o,d,vec2(0,H),vec2(-1,0),radius,PI-angle,0.,h);
+    panel(o,d,top,axis,U/bow,bow,A,h);
+    return h;
 }
-float sheet(vec3 p){
-    vec3 hit=section(p);
-    float side=.68+.014*sin(p.x*7.)+.0027*(noise2(vec2(p.x*190.,3.))-.5);
-    float thickness=.0105+.0037*exp(-pow(abs((hit.y-.17)/.16),2.));
-    return max(hit.x-thickness,abs(p.z)-side);
+float shadow(vec3 p,vec3 l){
+    vec2 v=normalize(tip-top);
+    vec2 n=perp(v);
+    float t=dot(top-p.xy,n)/max(.04,dot(n,l.xy));
+    vec3 q=p+t*l;
+    float s=dot(q.xy-top,v);
+    float w=.34*max(.005,t);
+    float dist=max(abs(q.z)-W,max(-s-radius,s-length(tip-top)));
+    return smoothstep(-w,w,dist);
 }
-float traceStock(vec3 o,vec3 d,float limit){
-    float t=0.;
-    for(int j=0;j<140;j++){
-        float dist=sheet(o+t*d);
-        if(dist<.00042 || t>limit)break;
-        t+=max(.00038,.86*dist);
-    }
-    return t;
+float fibres(vec2 uv){
+    vec2 a=rot(.38)*uv;
+    vec2 b=rot(-.85)*uv;
+    return .42*noise2(a*vec2(92,490))+.32*noise2(b*vec2(130,520))+.26*noise2(uv*420.);
 }
-vec3 renderPaper(vec2 screen){
-    vec3 v=normalize(vec3(-.60,.68,1.98)),r=normalize(cross(vec3(0,1,0),v)),u=cross(v,r);
-    vec3 o=4.5*v+vec3(.04,.28,0.),d=normalize(-4.5*v+screen.x*r+screen.y*u);
-    float floorT=(-.008-o.y)/d.y,t=traceStock(o,d,floorT);
-    vec3 p=o+min(t,floorT)*d,light=normalize(vec3(-.83,1.35,-.30));
-    bool isPaper=t<floorT;
-    vec3 n=vec3(0,1,0);
-    vec3 base=vec3(.205,.184,.157);
-    if(isPaper){
-        float e=.0009;
-        n=normalize(vec3(sheet(p+vec3(e,0,0))-sheet(p-vec3(e,0,0)),sheet(p+vec3(0,e,0))-sheet(p-vec3(0,e,0)),sheet(p+vec3(0,0,e))-sheet(p-vec3(0,0,e))));
-        vec3 sec=section(p);vec2 uv=vec2(sec.y,p.z);
-        vec2 pulp=pulpMat(uv);
-        float stress=exp(-pow(abs((sec.y-.17)/.15),2.));
-        float flake=noise2(uv*vec2(110.,240.));
-        float angle=bumpAngle(),rad=.093+.012*sin(2.8*p.z);
-        vec2 radial=normalize(p.xy-vec2(-.75,rad+.008));
-        float exterior=sec.z==0.?dot(n.xy,radial):(sec.z==1.?dot(n.xy,vec2(-sin(angle),cos(angle))):-n.y);
-        float coating=smoothstep(.40,.78,exterior);
-        vec3 indigo=vec3(.069,.15,.245)*(.80+.21*cloud(uv*8.));
-        base=mix(vec3(.81,.735,.578),indigo,coating)*(.96+.055*cloud(uv*10.)+.040*pulp.x-.035*pulp.y);
-        if(abs(n.z)>.72){
-            float fiber=pulpMat(vec2(sec.y,p.y*1.4)).x;
-            float middle=exp(-pow(sec.x/.0047,2.));
-            base=mix(vec3(.81,.73,.55),vec3(.46,.385,.275),.45*middle+.25*fiber);
-        } else {
-            vec3 tangent=normalize(cross(vec3(0,0,1),n));
-            float h=pulp.x;
-            vec2 grad=vec2(pulpMat(uv+vec2(.002,0)).x-h,pulpMat(uv+vec2(0,.002)).x-h);
-            n=normalize(n-.14*(grad.x*tangent+grad.y*vec3(0,0,1))*(1.-.50*stress));
-            float craze=noise2(vec2(sec.y*270.,p.z*15.))*.68+.32*flake;
-            float broken=stress*smoothstep(.57,.82,craze);
-            base=mix(base,vec3(.75,.68,.52),broken*coating*.42);
-            base*=.94+.16*pulp.x-.095*pulp.y;
-        }
+vec3 shade(vec2 xy){
+    vec3 eye=normalize(vec3(-.39,.43,1));
+    vec3 right=normalize(cross(vec3(0,1,0),eye)),up=cross(eye,right);
+    vec3 target=uCamMode==1?vec3(.169,.140,.49):vec3(.855,.414+.125*clamp(uOpen,0.,1.),0.);
+    vec3 o=target+4.*eye+xy.x*right+xy.y*up;
+    Hit h=trace(o,-eye);
+    vec3 p=o-eye*h.t;
+    vec3 l=normalize(vec3(-.72,1.,-.59));
+    if(uLightMode==2)l=normalize(vec3(-1,.21,.43));
+    if(uLightMode==3)l=normalize(vec3(-.16,.55,-1));
+    float pool=exp(-.43*sq(p.x-.32)-.33*sq(p.z+.6));
+    if(p.y<.0001){
+        float dist=length(max(vec2(max(-p.x,p.x-B),abs(p.z)-W),0.));
+        // A rounded fold has a widening air gap as it leaves the contact line.
+        float underTurn=clamp(-p.x/(radius+H),0.,1.);
+        float gap=(radius+H)*(1.-sqrt(max(0.,1.-underTurn*underTurn)));
+        float foot=length(max(vec2(max(-p.x-radius-H,p.x-B),abs(p.z)-W),0.))+gap;
+        float ao=1.-.37*exp(-dist*17.)-.57*exp(-foot*102.);
+        vec2 q=p.xz;
+        float grain=.78+.24*cloud(q*8.)+.2*noise2(q*300.);
+        return vec3(.155,.133,.12)*grain*ao*(.27+.73*pool)*(.35+.65*shadow(p,l)*smoothstep(0.,.012,foot));
     }
-    float vis=0.;
-    for(int j=0;j<9;j++){
-        float a=2.4*float(j)+6.28*hash2(gl_FragCoord.xy);
-        vec3 l=normalize(light+vec3(cos(a),0,sin(a))*.21*sqrt((float(j)+.5)/9.));
-        vis+=traceStock(p+n*.0028,l,1.6)>=1.6?1./9.:0.;
+    vec2 uv=vec2(h.s,p.z);
+    bool ink=h.depth>0. && !h.cut;
+    vec2 mat=h.cut?vec2(h.s,h.depth):uv;
+    float f=fibres(mat)-.5;
+    float tooth=noise2(mat*vec2(349.,432.))-.5;
+    float lint=smoothstep(.68,.90,noise2((rot(.29)*mat)*vec2(71,720)+tooth*.28));
+    f+=.39*tooth+.42*lint;
+    float stain=cloud(mat*12.)-.5;
+    float stress=exp(-sq((h.s-.108)/.084));
+    vec2 fissure=mat+vec2(.006*noise2(mat*34.)+.0016*noise2(mat*132.),0.);
+    float craze=noise2(fissure*vec2(415,23))*.55+.29*noise2(mat*345.)+.16*noise2(mat*17.);
+    float scar=stress*smoothstep(.60,.81,craze);
+    vec3 base=vec3(.86,.695,.463);
+    if(ink)base=mix(vec3(.009,.036,.097),base,.55*scar);
+    if(ink && uLightMode==1)base=mix(vec3(.185),base,scar);
+    if(h.cut)base*=.83-.35*exp(-sq((h.depth+tooth*.003)/.003))+.54*f;
+    base*=1.+(ink?.28:.12)*stain+(ink?.46:.21)*f;
+    vec3 n=h.n;
+    vec3 tangent=vec3(n.y,-n.x,0.);
+    float foil=0.;
+    if(ink){
+        // A stamped lunar device on the cover, in sheet coordinates.
+        vec2 q=rot(-.53)*(uv-vec2(1.11,.018));
+        float ring=length(q)-.335;
+        float disk=length(q-vec2(.198,0))-.079;
+        float mark=min(abs(ring)-.0031,disk);
+        foil=1.-smoothstep(-pixel,pixel,mark);
+        float seal=length(q+vec2(.085,0))-.171;
+        vec2 grad=normalize(q+vec2(.085,0)+.00001)*exp(-sq(seal/.006));
+        grad=rot(.53)*grad;
+        n=normalize(n-.42*(grad.x*tangent+vec3(0,0,grad.y)));
+        base*=.80+.20*smoothstep(-.006,.006,seal);
     }
-    float localAO=1.;
-    for(int j=1;j<=3;j++){
-        float reach=.035*float(j*j);
-        localAO-=max(0.,1.-max(0.,sheet(p+n*reach))/reach)*(.16/float(j));
+    vec3 micro=normalize(n+(.28+.18*stress)*(tangent*f+vec3(0,0,noise2(mat*290.)-.5)));
+    float key=max(0.,dot(micro,l));
+    float access=1.;
+    if(!ink && !h.cut){
+        float opening=smoothstep(-.05,1.7,p.x);
+        float side=exp(-max(0.,W-abs(p.z))/(.053+.24*max(p.x,0.)));
+        access=.105+.43*opening+.39*side;
+        key*=shadow(p,l);
     }
-    return base*(localAO*(.32+.17*max(0.,n.y))+.66*vis*max(dot(n,light),0.))+
-           (isPaper?vec3(.018,.014,.009)*max(0.,-n.y):vec3(0));
+    vec3 c=base*(vec3(.28,.32,.39)*access+vec3(1.1,.99,.85)*key*(.24+.96*pool));
+    if(h.cut)c+=base*vec3(.38,.33,.27);
+    if(ink){
+        vec3 refl=reflect(-eye,micro);
+        float sheen=exp(-sq((refl.x+.46)/.47)-sq((refl.z+.84)/.53));
+        c+=vec3(.033,.046,.066)*sheen*(.10+.90*pool);
+        c=mix(c,vec3(.97,.59,.214)*(.22+.58*sheen+.31*f+1.55*exp(-sq((uv.y+.15+.65*refl.x)/.115))),foil);
+    }
+    return c;
 }
 void main(){
-    vec2 uv=frame()*.99;vec2 j=vec2(.47,.25)/uResolution.y;
-    vec3 c=.5*(renderPaper(uv-j)+renderPaper(uv+j));
-    fragColor=vec4(pow(c/(.95+.22*c),vec3(.4545)),1.);
+    bend();
+    pixel=max(2.64/uResolution.x,1.91/uResolution.y)*(uCamMode==1?.39:1.+.14*clamp(uOpen,0.,1.));
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)*pixel;
+    vec3 c=vec3(0);
+    for(int i=0;i<4;i++){
+        vec2 offset=rot(.463648)*vec2(i%2==0?-.28:.28,i<2?-.28:.28);
+        c+=.25*shade(uv+pixel*offset);
+    }
+    c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(c,vec3(.454545)),1.);
 }

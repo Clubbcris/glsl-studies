@@ -4,6 +4,10 @@
 // Pine seed cone | helically inserted, hinged woody scales with exposed apophyses.
 // uResolution: viewport in pixels. Optional uOpen: -1 closed, 0 partly open, +1 fully open.
 precision highp float;
+precision highp int;
+uniform float uTime;
+uniform int uCamMode,uLightMode;
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
 uniform vec2 uResolution;
 uniform float uOpen;
 out vec4 fragColor;
@@ -99,113 +103,162 @@ vec3 backdrop(vec2 p,vec3 dark,vec3 light,float seed){
     }
     vec2 grid=q*3.1,cell=floor(grid);
     vec2 d=fract(grid)-.24-.50*vec2(hash(cell),hash(cell+13.));
-    float bokeh=1.-smoothstep(.085,.215,length(d));
-    c+=vec3(.078,.075,.049)*bokeh*smoothstep(.52,.90,hash(cell+9.))*(.35+.65*shade);
+    float bokeh=1.-smoothstep(.123,.262,length(d));
+    c+=vec3(.155,.156,.129)*bokeh*smoothstep(.52,.90,hash(cell+9.))*(.35+.65*shade);
     return c;
 }
-vec3 lit(vec3 albedo,vec3 n,float gloss,float power){
-    vec3 key=normalize(vec3(-.57,.68,.62));
-    float diffuse=max(dot(n,key),0.);
-    float sky=.45+.16*n.y;
-    float spec=pow(max(dot(n,normalize(key+vec3(0,0,1))),0.),power);
-    return albedo*(sky+vec3(.66,.59,.49)*diffuse+.10*max(-n.x,0.))
-          +vec3(1.,.91,.73)*gloss*spec;
+float pitch;
+const vec3 Y=vec3(0,1,0);
+struct Scale {vec3 root,R,S;float len,w,a,seed;};
+Scale scaleAt(float j){
+    float s=(j+.5)/71.,r=hash(vec2(j,7.)),q=hash(vec2(j,31.));
+    float az=j*2.399963+.34+.052*(q-.5);
+    float y=mix(-.542,.57,s);
+    float form=pow(max(.001,sin(PI*s)),.73)*(1.17-.34*s);
+    form+=.28*exp(-s*9.);
+    float len=(.132+.316*form)*(1.+.085*(r-.5));
+    float cycle=.5-.5*cos(TAU*fract(uTime/3.)+.40*(s-.5));
+    float open=clamp(.10+.82*cycle+uOpen,0.,1.);
+    float angle=mix(.53-.26*s,1.14-.36*s,open)+.065*(q-.5)-.18*exp(-s*11.);
+    vec3 R=vec3(sin(az),0,cos(az));
+    return Scale(Y*y+R*mix(.078,.009,s),R,vec3(R.z,0,-R.x),len,(.062+.085*form+.022*exp(-s*10.))*(1.+.11*(q-.5)),angle,r);
 }
-
-Vertex scalePoint(float t,float section,float az,float y,float len,float angle,float form){
-    float u=sin(section);
-    vec3 radial=vec3(sin(az),0.,cos(az)),side=vec3(cos(az),0.,-sin(az));
-    // Bend is gradual from the hinge. The thick distal shield faces outward
-    // even when the long lamina is pressed close to the cone axis.
-    float bend=angle+.17*t;
-    vec3 dir=radial*sin(bend)+vec3(0,cos(bend),0);
-    vec3 outward=radial*cos(bend)-vec3(0,sin(bend),0);
-    float wing=(.21+.79*smoothstep(.0,.58,t))*(1.-.74*smoothstep(.77,1.,t));
-    float width=(.093+.073*form)*wing*(.95+.065*sin(az*7.+y*4.));
-    float shield=.043*gauss((t-.79)/.17)*(1.-.82*abs(u));
-    float cup=.018*t*(1.-u*u);
-    float hinge=mix(.070,.004,clamp((y+.59)/1.15,0.,1.));
-    vec3 p=radial*hinge+vec3(0,y,0)+dir*(len*t);
-    // Close the lamina with an elliptical cross-section. The shield is
-    // thickest at the distal end and the woody base joins the central axis.
-    float thickness=(.006+.022*gauss((t-.78)/.23))*(1.-.91*smoothstep(.88,1.,t));
-    p+=side*(width*u)+outward*(shield+cup+thickness*cos(section));
-    return Vertex(project(p,.12),vec2(section,t));
+Vertex pointAt(Scale b,float t,float phi){
+    float u=sin(phi),v=cos(phi);
+    float warp=sin(5.*u+38.*b.seed+8.*t);
+    float bend=b.a+.16*(t-.5);
+    vec3 dir=b.R*sin(bend)+Y*cos(bend),outward=b.R*cos(bend)-Y*sin(bend);
+    float wing=(.24+.76*smoothstep(.0,.59,t))*(1.-pow(clamp((t-.73)/.27,0.,1.),2.15));
+    float boss=gauss((t-.815)/.132);
+    float cap=1.-smoothstep(.87,1.,t);
+    float thick=(.092+.176*boss)*cap;
+    float ridge=gauss((t-.797+.052*abs(u))/.058);
+    float spine=gauss((t-.80)/.054)*gauss((u-.11*warp)/.185);
+    float relief=(.19*boss*(1.-sqrt(.012+u*u))+.07*t*(1.-u*u)+
+                  max(v,0.)*(.044*ridge+.092*spine))*cap-.16*t*t*t;
+    vec3 p=b.root+dir*(b.len*t)+b.w*(b.S*wing*(u+.04*warp)+outward*(relief+v*thick+.025*warp*t*cap));
+    return Vertex(project(p,pitch),vec2(phi,t));
 }
 Hit specimen(vec2 p){
     Hit h=blank();
-    tube(h,p,vec3(-1.7,-1.35,-.32),vec3(-.25,-.78,-.19),.069,.047,1.,.3);
-    tube(h,p,vec3(-.25,-.78,-.19),vec3(-.105,-.665,-.12),.047,.050,1.,.1);
-    tube(h,p,vec3(-.105,-.665,-.12),vec3(.005,-.46,-.015),.050,.061,1.,.1);
-    tube(h,p,project(vec3(0,-.59,0.),.12),project(vec3(0,.56,0.),.12),.087,.008,1.,.6);
-    if(abs(p.x)>.66||abs(p.y)>.83)return h;
-    float open=pow(smoothstep(-1.,1.,uOpen),1.32);
+    tube(h,p,vec3(-1.7,-1.07,-.32),vec3(-.26,-.746,-.19),.085,.052,1.,.3);
+    tube(h,p,vec3(-.26,-.746,-.19),vec3(-.102,-.67,-.12),.052,.049,1.,.1);
+    tube(h,p,vec3(-.102,-.67,-.12),project(vec3(0,-.53,0),pitch),.049,.065,1.,.1);
+    tube(h,p,project(vec3(0,-.59,0.),pitch),project(vec3(0,.58,0.),pitch),.095,.016,1.,.6);
+    // Paired needles spring from short shoots along the supporting twig.
+    if(p.x<.48 && p.y<.30){
+        for(int i=0;i<24;i++){
+            float j=float(i),r=hash(vec2(j,3.)),q=hash(vec2(j,9.));
+            float x=-.60-.69*r;
+            vec3 base=vec3(x,-.746+.225*(x+.26),-.19+.09*(x+.26));
+            float a=.87+q*2.40;
+            vec2 D=vec2(cos(a),sin(a)),N=vec2(-D.y,D.x);
+            float len=.36+.45*hash(vec2(11,j)),t=dot(D,p-base.xy)/len;
+            if(t<0.||t>1.)continue;
+            float bend=(hash(vec2(7,j))-.5)*.28;
+            for(int k=0;k<2;k++){
+                float rN=.0056*(1.-t*t*t);
+                float u=(dot(p-base.xy,N)-bend*t*t-float(k)*(.010*t+.053*t*t))/rN;
+                float z=base.z+.49*(r-.41)*t;
+                if(abs(u)<1. && z>h.z)h=Hit(z,vec3(N*u,sqrt(1.-u*u)),vec2(t,u),3.,j);
+            }
+        }
+    }
+    if(abs(p.x)>.70||abs(p.y)>.87)return h;
     for(int i=0;i<71;i++){
-        float j=float(i),s=(j+.5)/71.;
-        float y=mix(-.59,.56,s);
-        float form=pow(max(.01,sin(PI*s)),.66)*(1.17-.34*s);
-        float az=j*2.399963+.34;
-        float len=.142+.312*form;
-        float angle=mix(.38+.12*(1.-s),1.03+.30*(1.-s),open);
-        float lo=y-.13,hi=y+.11+len*cos(angle);
-        if(p.y<lo||p.y>hi)continue;
-        float extent=.14+len*sin(angle+.17)+.08;
-        if(abs(p.x) > extent)continue;
-        // The width peaks before the tip to produce the polygonal scale boss.
-        for(int row=0;row<8;row++){
-            float a=float(row)/8.,b=float(row+1)/8.;
-            for(int k=0;k<10;k++){
-                float l=-PI+TAU*float(k)/10.,r=l+TAU/10.;
-                Vertex v0=scalePoint(a,l,az,y,len,angle,form);
-                Vertex v1=scalePoint(a,r,az,y,len,angle,form);
-                Vertex v2=scalePoint(b,r,az,y,len,angle,form);
-                Vertex v3=scalePoint(b,l,az,y,len,angle,form);
-                triangle(h,p,v0,v1,v2,2.,s);triangle(h,p,v0,v2,v3,2.,s);
+        float j=float(i);
+        Scale b=scaleAt(j);
+        vec3 a=project(b.root,pitch),end=pointAt(b,1.,0.).pos;
+        vec2 d=end.xy-a.xy;
+        vec2 delta=p-a.xy-d*clamp(dot(p-a.xy,d)/max(dot(d,d),.00001),0.,1.);
+        if(dot(delta,delta)>1.65*b.w*b.w||h.z>max(a.z,end.z)+1.3*b.w)continue;
+        for(int row=0;row<16;row++){
+            float t=float(row)*.0625;
+            Vertex x=pointAt(b,t,-PI),y=pointAt(b,t+.0625,-PI);
+            for(int k=1;k<=16;k++){
+                float phi=-PI+TAU*float(k)/16.;
+                Vertex z=pointAt(b,t+.0625,phi),w=pointAt(b,t,phi);
+                triangle(h,p,x,w,z,2.,j);triangle(h,p,x,z,y,2.,j);
+                x=w;y=z;
             }
         }
     }
     return h;
 }
+// Project the distal woody pads into the key light's penumbra.
+float shade(vec3 p,vec3 light,float id){
+    float occ=1.;
+    for(int i=0;i<71;i++){
+        if(float(i)==id)continue;
+        Scale b=scaleAt(float(i));
+        vec3 c=pointAt(b,.78,0.).pos-p;
+        float depth=dot(c,light);
+        if(depth<=0.)continue;
+        vec3 side=project(b.S,pitch),axis=normalize(pointAt(b,1.,0.).pos-project(b.root,pitch));
+        mat3 local=transpose(mat3(side,axis,cross(side,axis)));
+        vec3 invR=1./(vec3(.94,.48,.30)*b.w+.11*depth);
+        vec3 o=(local*c)*invR,d=normalize((local*light)*invR);
+        float dist=length(o-d*max(0.,dot(o,d)));
+        occ=min(occ,mix(1.,smoothstep(.52,1.31,dist),smoothstep(.0,.09,depth)));
+    }
+    return occ;
+}
 vec3 coneColor(vec2 p){
     Hit h=specimen(p);
-    if(h.id==0.)return backdrop(p,vec3(.105,.148,.146),vec3(.53,.535,.389),19.);
-    if(h.id==1.){
-        float grain=fbm(p*vec2(23.,83.));
-        return lit(mix(vec3(.19,.139,.101),vec3(.40,.30,.19),grain),h.normal,.035,14.);
+    if(h.id==0.)return backdrop(p,vec3(.045,.106,.102),vec3(.51,.58,.435),24.);
+    vec3 n=h.normal,albedo;
+    float ao=.65;
+    if(h.id==3.){
+        albedo=mix(vec3(.026,.061,.020),vec3(.17,.203,.048),hash(vec2(h.seed,8.)));
+        albedo*=.45+.56*smoothstep(.05,.23,h.uv.x)+.25*gauss(h.uv.y/.21);
+    }else if(h.id==1.){
+        vec2 wood=vec2(p.x+p.y,min(p.y+.746-.225*(p.x+.26),-.78*p.x+.36*(p.y+.56)));
+        float bark=fbm(wood*vec2(18.,113.)+fbm(wood*38.)*2.);
+        float crack=noise2(wood*vec2(38.,215.)+bark);
+        n=normalize(n+vec3(bark-.5,crack-.5,0.));
+        bark*=.56+.62*smoothstep(.19,.73,crack);
+        albedo=mix(vec3(.05,.019,.008),vec3(.38,.19,.072),bark);
+    }else{
+        Scale b=scaleAt(h.seed);
+        float t=h.uv.y,phi=h.uv.x,u=sin(phi);
+        vec3 du=pointAt(b,t,phi+.018).pos-pointAt(b,t,phi-.018).pos;
+        vec3 dt=pointAt(b,min(t+.002,1.),phi).pos-pointAt(b,max(t-.002,0.),phi).pos;
+        n=normalize(cross(du,dt)+vec3(0,0,1e-12));if(dot(n,h.normal)<0.)n=-n; n=normalize(n+.18*h.normal);
+        vec3 loc=vec3(p,h.z)-project(b.root,pitch);
+        vec3 along=b.R*sin(b.a)+Y*cos(b.a);
+        vec2 uv=vec2(dot(loc,project(b.S,pitch)),dot(loc,project(along*.86-cross(b.S,along)*.52,pitch)))*7.2+b.seed*91.;
+        uv+=.014*fbm(uv*6.);
+        float chip=fbm(uv*9.),pith=noise2(uv*57.+chip);
+        float fiber=fbm(uv*vec2(35,5)+chip*.72);
+        float face=smoothstep(.65,.72,t+.07*abs(u)+.07*(chip-.5));
+        float keel=gauss((t-.797+.048*abs(u)+.036*(chip-.5))/.024);
+        float scar=gauss((t-.79+.018*chip)/.048)*gauss((u+.07*(chip-.5))/.23);
+        albedo=mix(vec3(.27,.084,.023),vec3(.32,.164,.084),face);
+        float fissure=smoothstep(.69,.91,noise2(uv*vec2(20,4)+chip*1.5));
+        float ash=smoothstep(.50,.72,chip+.14*(pith-.5));
+        albedo=mix(albedo,vec3(.52,.369,.245),ash*face*.42);
+        albedo*=1.-.41*fissure;
+        // Bleached rim of exposed fibres around the central scar.
+        albedo+=vec3(.13,.088,.048)*gauss((scar-.36)/.18)*smoothstep(.28,.68,chip);
+        albedo*=max(.11,.2+.64*fiber+.65*chip+.29*(pith-.5)+.48*keel-1.04*scar)*(.7+.54*b.seed);
+        n=normalize(n+normalize(du+vec3(1.e-10))*(fiber-.5)*.68+normalize(dt)*(pith-.5)*.29);
+        ao=.10+.90*smoothstep(.32,.94,t);
     }
-    float t=h.uv.y,section=h.uv.x,u=sin(section);
-    float fiber=fbm(vec2(u*34.+1.7*t,t*8.)+h.seed*231.);
-    float shield=smoothstep(.64,.81,t+.062*abs(u));
-    float umbo=gauss((t-.80)/.058)*gauss(u/.35);
-    vec3 lamina=mix(vec3(.26,.151,.086),vec3(.55,.333,.179),.43*t+.50*fiber);
-    vec3 face=mix(vec3(.48,.306,.197),vec3(.72,.53,.357),fiber);
-    vec3 wood=mix(lamina,face,shield);
-    float pith=fbm(p*94.+h.seed*83.);
-    wood=mix(wood,vec3(.56,.42,.30)*(.79+.42*pith),shield*.53);
-    wood*=1.-.29*umbo;
-    wood+=.062*(pith-.5);
-    // A weathered transverse keel and central umbo break up the woody shield.
-    float keel=gauss((t-.81+.075*abs(u)+.012*(pith-.5))/.026);
-    wood+=vec3(.13,.088,.048)*keel*shield;
-    wood*=1.-.23*gauss((t-.805)/.031)*gauss(u/.18);
-    wood*=.92+.13*hash(vec2(h.seed*71.,3.));
-    float recess=.56+.44*smoothstep(.05,.82,t);
-    float underside=smoothstep(.08,.82,-cos(section));
-    recess*=1.-.18*underside*(1.-.60*t);
-    float s=h.seed,j=s*71.-.5;
-    float form=pow(max(.01,sin(PI*s)),.66)*(1.17-.34*s);
-    float az=j*2.399963+.34,y=mix(-.59,.56,s);
-    float opening=pow(smoothstep(-1.,1.,uOpen),1.32);
-    float angle=mix(.38+.12*(1.-s),1.03+.30*(1.-s),opening),len=.142+.312*form;
-    vec3 du=scalePoint(t,section+.003,az,y,len,angle,form).pos-scalePoint(t,section-.003,az,y,len,angle,form).pos;
-    vec3 dt=scalePoint(min(t+.003,1.),section,az,y,len,angle,form).pos-scalePoint(max(t-.003,0.),section,az,y,len,angle,form).pos;
-    vec3 n=normalize(cross(du,dt));n*=sign(n.z);
-    vec3 c=lit(wood,n,.07,23.)*recess;
-    c+=.028*shield*gauss((abs(u)-.86)/.115);
-    return c;
+    vec3 L=normalize(uLightMode==3?vec3(.65,.43,-.8):uLightMode==2?vec3(-1,.23,.08):vec3(-.68,.86,.54));
+    float shadow=shade(vec3(p,h.z),L,h.id==2.?h.seed:-1.);
+    float diff=max(0.,dot(n,L));
+    float spec=pow(max(0.,dot(n,normalize(L+vec3(0,0,1)))),18.);
+    vec3 c=albedo*(vec3(.151,.175,.211)*(.85+.36*n.y)+vec3(1.28,1.08,.91)*diff*shadow)+.081*spec*shadow;
+    c+=vec3(.146,.112,.076)*pow(max(0.,dot(n,normalize(vec3(1,.44,-.17)))),3.);
+    c=c*ao+.002;
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.45455));
 }
 void main(){
-    vec2 p=mat2(.99,.141,-.141,.99)*viewport()*.91;
-    vec3 c=.5*(coneColor(p+pixel()*vec2(-.20,.21))+coneColor(p-pixel()*vec2(-.20,.21)));
+    pitch=uCamMode==1?-.06:.21;
+    float k=uCamMode==1?.34:.823;
+    vec2 p=mat2(.944,.33,-.33,.944)*viewport()*k;
+    vec2 d=vec2(.21,.24)*pixel()*k;
+    vec3 c=.5*(coneColor(p+d)+coneColor(p-d));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
     fragColor=vec4(c,1.);
 }

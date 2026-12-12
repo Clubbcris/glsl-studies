@@ -29,8 +29,10 @@ precision highp float;
 //     with cylindrical Fresnel R + forward TT + warm straw diffuse.
 //   - Spikelet husks (glumes/lemmas) use an analytic translucent papery wrap
 //     and thin-edge backlight transmission rather than subsurface path tracing.
-//   - Shadowing uses soft SDF shadow rays against the culm and spikelet cluster.
-//
+//   - Visibility against tapered spikelet envelopes and local fold occlusion.
+precision highp int;
+uniform int uCamMode,uLightMode;
+uniform float uOpen;
 // Documented entry points:
 //   vec3  culmCenter(float y)
 //   void  spikeletPose(int idx, float seed, out vec3 root, out vec3 tip, out vec3 dir, out float rad)
@@ -87,150 +89,60 @@ float vnoise3(vec3 p) {
             mix(hash11(n + 170.0), hash11(n + 171.0), f.x), f.y), f.z);
 }
 
-// Gently bowed central grass culm (stem) for y in [-0.85, 0.30]
-vec3 culmCenter(float y) {
-    float t = clamp((y + 0.85) / 1.15, 0.0, 1.0);
-    return vec3(0.055 * sin(t * 2.1 - 0.3) - 0.03 * t, y, 0.035 * cos(t * 1.9) - 0.035);
+float phase;
+mat2 turn(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+float gust(float t){return sin(t)+.23*sin(2.*t+.4);}
+vec3 culmCenter(float y){
+    float h=y+.85;
+    return vec3(.058*h*h,y,.035*sin(h*3.));
 }
-
-// Deterministic irregular spikelet placement along the upper culm
-void spikeletPose(int idx, float seed, out vec3 root, out vec3 tip, out vec3 dir, out float rad) {
-    float fi = float(idx);
-    vec3 r = hash31(fi * 4.13 + seed * 13.7 + 2.5);
-    float frac = (fi + 0.4) / float(NUM_SPIKELETS);
-    float y = mix(-0.36, 0.24, pow(frac, 0.92)) + (r.x - 0.5) * 0.04;
-    // Irregular phyllotaxis around the culm
-    float az = fi * 2.39996 + (r.y - 0.5) * 0.45;
-    float tilt = mix(0.68, 0.26, frac) + (r.z - 0.5) * 0.16;
-
-    root = culmCenter(y);
-    dir = normalize(vec3(sin(tilt) * cos(az), cos(tilt), sin(tilt) * sin(az)));
-    float len = mix(0.24, 0.16, frac) * (0.85 + 0.30 * r.x);
-    tip = root + dir * len;
-    rad = mix(0.042, 0.028, frac) * (0.88 + 0.24 * r.y);
+void spikeletPose(int idx,float seed,out vec3 root,out vec3 tip,out vec3 dir,out float rad){
+    float i=float(idx),f=i/11.;
+    vec3 r=hash31(4.13*i+seed*13.7+2.5);
+    float y=-.448+.665*f+.027*(r.x-.5);
+    float az=i*2.4+.78*(r.y-.5)+.32;
+    root=culmCenter(y);
+    float spread=(.79-.48*f)*(.72+.54*r.z);
+    dir=normalize(vec3(.09+cos(az)*spread,1.,sin(az)*spread));
+    tip=root+dir*(.305-.085*f)*(.87+.26*r.x);
+    rad=(.032-.009*f)*(.85+.27*r.y);
 }
-
-// Capsule-spindle SDF for a papery grass spikelet husk
-float spindleSDF(vec3 p, vec3 a, vec3 b, float rMax, out float uOut) {
-    vec3 pa = p - a, ba = b - a;
-    float ba2 = dot(ba, ba);
-    float h = clamp(dot(pa, ba) / max(ba2, 1e-6), 0.0, 1.0);
-    uOut = h;
-    // Bulging lemma belly tapering cleanly to both base and pointed tip
-    float prof = sin(pow(h, 0.78) * PI) * rMax + 0.004 * (1.0 - h);
-    vec3 q = pa - ba * h;
-    // Slight papery flattening perpendicular to radial direction
-    float d = length(q) - prof;
-    return d;
+vec3 flank(vec3 d){return normalize(cross(d,vec3(.15,0.,1.)));}
+vec3 awnNode(int id,int node,float seed,vec3 a,vec3 b,vec3 d,float w){
+    float j=float(id/12),i=float(id);
+    vec3 r=hash31(i*2.71+seed*19.3+4.1),v=hash31(i*6.13+seed*11.9+8.7);
+    vec3 side=flank(d);
+    vec3 foot=mix(a,b,.84-.105*j);
+    float len=(.38+.31*r.y)*(1.-.145*j);
+    vec3 bias=normalize(d+vec3(.08,.16,0.)+(r-.5)*.25+side*(j-1.3)*.154);
+    vec3 knee=foot+bias*len*.42;
+    vec3 axis=normalize(cross(bias,vec3(v.x-.5,.04,v.y-.5)));
+    float bend=.24+.52*v.z;
+    vec3 upper=normalize(bias*cos(bend)+axis*sin(bend)+vec3(.078*gust(phase-.75-r.z),-.065,0.));
+    if(node==0)return foot;
+    if(node==1)return knee;
+    float t=float(node-1)/4.;
+    return knee+len*.58*t*(upper+(1.-t)*vec3(-.033,.093,.028));
 }
-
-float clusterSDF(vec3 p, out int hitPart, out float huskU) {
-    // 1. Central culm stem
-    float yc = clamp(p.y, -0.85, 0.26);
-    vec3 cPos = culmCenter(yc);
-    float rStem = mix(0.022, 0.011, clamp((yc + 0.85) / 1.11, 0.0, 1.0));
-    // Subtle botanical node swelling
-    float nodeBump = exp(-pow((yc + 0.54) * 26.0, 2.0)) * 0.005;
-    float dStem = length(p - cPos) - (rStem + nodeBump);
-    float bestD = dStem;
-    hitPart = 0;
-    huskU = clamp((yc + 0.85) / 1.11, 0.0, 1.0);
-
-    // 2. 12 irregular spikelets
-    for (int i = 0; i < NUM_SPIKELETS; i++) {
-        vec3 a, b, dir; float rad;
-        spikeletPose(i, uSeed, a, b, dir, rad);
-        // Tight bounding sphere prune
-        vec3 mid = 0.5 * (a + b);
-        float bRad = 0.5 * length(b - a) + rad + 0.02;
-        if (length(p - mid) - bRad > bestD) continue;
-
-        float u;
-        float dSp = spindleSDF(p, a, b, rad, u);
-        // Longitudinal chaff rib relief (Lipschitz-safe)
-        vec3 local = p - mix(a, b, u);
-        float ang = atan(local.z, local.x);
-        dSp += sin(ang * 7.0 + float(i) * 1.7) * 0.0014 * sin(u * PI);
-
-        if (dSp < bestD) {
-            bestD = dSp;
-            hitPart = i + 1;
-            huskU = u;
-        }
+vec3 evalAwn(int id,float s,float seed,out vec3 tangent,out float rad){
+    vec3 a,b,d;float w;spikeletPose(id%12,seed,a,b,d,w);
+    float q=s<.42?s/.42:1.+4.*(s-.42)/.58;
+    int k=min(4,int(q));
+    vec3 p=awnNode(id,k,seed,a,b,d,w),e=awnNode(id,k+1,seed,a,b,d,w);
+    tangent=normalize(e-p);rad=.0025*(1.-.95*s);
+    return mix(p,e,q-float(k));
+}
+float clusterSDF(vec3 p,out int hitPart,out float huskU){
+    huskU=clamp(p.y,-1.8,.22);hitPart=0;
+    float best=distance(p,culmCenter(huskU))-.011;
+    for(int i=0;i<12;i++){
+        vec3 a,b,d;float w;spikeletPose(i,uSeed,a,b,d,w);
+        float u=clamp(dot(p-a,d)/length(b-a),0.,1.);
+        float dist=length(p-mix(a,b,u))-w*sin(PI*u);
+        if(dist<best){best=dist;hitPart=i+1;huskU=u;}
     }
-    return bestD;
+    return best;
 }
-
-float clusterSDFOnly(vec3 p) {
-    int hp; float hu;
-    return clusterSDF(p, hp, hu);
-}
-
-vec3 clusterNormal(vec3 p) {
-    vec2 e = vec2(0.0015, -0.0015);
-    return normalize(
-        e.xyy * clusterSDFOnly(p + e.xyy) +
-        e.yyx * clusterSDFOnly(p + e.yyx) +
-        e.yxy * clusterSDFOnly(p + e.yxy) +
-        e.xxx * clusterSDFOnly(p + e.xxx)
-    );
-}
-
-// ------------------------------------------------------------------ stiff bent awns (geniculate)
-// Each awn roots directly inside a spikelet lemma (zero floating roots), rises stiffly,
-// then breaks at a characteristic knee bend (s ~ 0.58) into a slender tapered tip.
-vec3 evalAwn(int id, float s, float seed, out vec3 tangent, out float rad) {
-    float fid = float(id);
-    vec3 r1 = hash31(fid * 2.71 + seed * 19.3 + 4.1);
-    vec3 r2 = hash31(fid * 6.13 + seed * 11.9 + 8.7);
-
-    int spIdx = id % NUM_SPIKELETS;
-    vec3 spRoot, spTip, spDir; float spRad;
-    spikeletPose(spIdx, seed, spRoot, spTip, spDir, spRad);
-
-    // Root firmly on the upper dorsal ridge of the spikelet (u in [0.55, 0.96])
-    float uAttach = mix(0.55, 0.96, r1.x);
-    vec3 p0 = mix(spRoot, spTip, uAttach);
-
-    // Stiff lower awn column direction: continues outward & upward from spikelet
-    vec3 upBias = normalize(spDir + vec3(0.0, 0.55, 0.0) + (r1 - 0.5) * 0.38);
-    float len = mix(0.52, 0.98, r1.y) * (id < 24 ? 1.0 : 0.62); // long primary awns + shorter bristles
-
-    // Knee point (geniculate bend around s = 0.55)
-    vec3 pKnee = p0 + upBias * (len * 0.54);
-
-    // Sharp botanical knee bend outward/sideways into a springy, slightly arching subule tip
-    vec3 bendAxis = normalize(cross(upBias, vec3(r2.x - 0.5, 0.25, r2.y - 0.5) + vec3(0.001)));
-    float bendAmt = mix(0.32, 0.72, r2.z) * (id < 24 ? 1.0 : 0.55);
-    vec3 tipDir = normalize(upBias * cos(bendAmt) + bendAxis * sin(bendAmt) + vec3(0.0, -0.18 * bendAmt, 0.0));
-    vec3 pTip = pKnee + tipDir * (len * 0.52);
-
-    // Piecewise C1-smoothed geniculate curve: stiff lower shaft + sharp knee + stiff upper subule
-    float kneeS = 0.54;
-    vec3 pos, dpos;
-    if (s < kneeS) {
-        float u = s / kneeS;
-        // Very slight stiff bow in lower column
-        vec3 midA = mix(p0, pKnee, 0.5) + vec3(0.0, 0.015 * len, 0.0);
-        float om = 1.0 - u;
-        pos  = om * om * p0 + 2.0 * om * u * midA + u * u * pKnee;
-        dpos = (2.0 * om * (midA - p0) + 2.0 * u * (pKnee - midA)) / kneeS;
-    } else {
-        float u = (s - kneeS) / (1.0 - kneeS);
-        // Smooth blend right at the knee, then straight/stiffly arching upper subule
-        vec3 midB = mix(pKnee, pTip, 0.5) + tipDir * (0.02 * len) - vec3(0.0, 0.025 * len, 0.0);
-        float om = 1.0 - u;
-        pos  = om * om * pKnee + 2.0 * om * u * midB + u * u * pTip;
-        dpos = (2.0 * om * (midB - pKnee) + 2.0 * u * (pTip - midB)) / (1.0 - kneeS);
-    }
-
-    tangent = normalize(dpos + vec3(1e-6));
-    // Stiff tapered bristle: thicker lower column tapering to a needle-sharp tip
-    float rBase = (id < 24 ? 0.0052 : 0.0034) * (0.85 + 0.30 * r2.x);
-    rad = rBase * mix(1.0, 0.15, pow(s, 0.75));
-    return pos;
-}
-
 vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
     vec3 ab = b - a;
     vec3 ao = ro - a;
@@ -246,15 +158,6 @@ vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
     return vec3(length(diff), t, u);
 }
 
-// Orbit-stable energy-preserving sub-pixel coverage
-float awnCoverage(float dist, float rad, float pxWorld) {
-    float halfW = max(rad, 0.58 * pxWorld);
-    float edge = smoothstep(halfW + 0.65 * pxWorld, halfW - 0.65 * pxWorld, dist);
-    float thin = clamp((2.0 * rad) / max(pxWorld, 1e-5), 0.0, 1.0);
-    return edge * pow(thin, 0.72);
-}
-
-// ------------------------------------------------------------------ lighting & silica-straw shading
 struct LightRig {
     vec3 keyDir;  vec3 keyCol;
     vec3 fillDir; vec3 fillCol;
@@ -263,12 +166,13 @@ struct LightRig {
 
 LightRig getLightRig() {
     LightRig rig;
-    float mKey  = ((uLightMask & 1) != 0) ? 1.0 : 0.0;
-    float mFill = ((uLightMask & 2) != 0) ? 1.0 : 0.0;
-    float mRim  = ((uLightMask & 4) != 0) ? 1.0 : 0.0;
+    int preset=uLightMode>1?uLightMode:uLightPreset;
+    float mKey  = (((uLightMask==0 && length(uCamPos)==0.?7:uLightMask) & 1) != 0) ? 1.0 : 0.0;
+    float mFill = (((uLightMask==0 && length(uCamPos)==0.?7:uLightMask) & 2) != 0) ? 1.0 : 0.0;
+    float mRim  = (((uLightMask==0 && length(uCamPos)==0.?7:uLightMask) & 4) != 0) ? 1.0 : 0.0;
     float rimBoost = clamp(uInternalLight, 0.0, 2.0);
 
-    if (uLightPreset == 1) {
+    if (preset == 1) {
         // Front / Key
         rig.keyDir  = normalize(vec3(0.42, 0.55, 0.72));
         rig.keyCol  = vec3(1.00, 0.94, 0.84) * 3.1 * mKey;
@@ -276,7 +180,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.48, 0.60, 0.82) * 0.48 * mFill;
         rig.rimDir  = normalize(vec3(0.0, 0.2, -1.0));
         rig.rimCol  = vec3(0.0);
-    } else if (uLightPreset == 2) {
+    } else if (preset == 2) {
         // Grazing / Raking: strong golden-white grazing highlight along stiff awns & chaff ribs
         rig.keyDir  = normalize(vec3(0.95, 0.18, 0.24));
         rig.keyCol  = vec3(1.00, 0.88, 0.68) * 3.8 * mKey;
@@ -284,7 +188,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.40, 0.54, 0.76) * 0.28 * mFill;
         rig.rimDir  = normalize(vec3(-0.88, 0.18, -0.44));
         rig.rimCol  = vec3(1.00, 0.92, 0.76) * 0.85 * mRim;
-    } else if (uLightPreset == 3) {
+    } else if (preset == 3) {
         // Backlit: late-afternoon golden-hour glow through awns and papery glume margins
         rig.keyDir  = normalize(vec3(-0.22, 0.34, -0.91));
         rig.keyCol  = vec3(1.00, 0.88, 0.66) * (3.4 + 1.4 * rimBoost) * mKey;
@@ -292,7 +196,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.45, 0.56, 0.78) * 0.28 * mFill;
         rig.rimDir  = normalize(vec3(0.38, 0.22, -0.90));
         rig.rimCol  = vec3(1.00, 0.94, 0.80) * (1.6 + 0.9 * rimBoost) * mRim;
-    } else if (uLightPreset == 4) {
+    } else if (preset == 4) {
         vec3 ld = length(uLightDir) > 0.01 ? normalize(uLightDir) : normalize(vec3(0.45, 0.5, 0.7));
         rig.keyDir  = ld;
         rig.keyCol  = vec3(1.00, 0.94, 0.84) * 3.3 * mKey;
@@ -312,226 +216,192 @@ LightRig getLightRig() {
     return rig;
 }
 
-float softShadowCluster(vec3 p, vec3 L) {
-    float t = 0.015;
-    float res = 1.0;
-    for (int i = 0; i < 16; i++) {
-        float d = clusterSDFOnly(p + L * t);
-        if (d < 0.001) return 0.08;
-        res = min(res, 10.0 * d / t);
-        t += clamp(d, 0.014, 0.12);
-        if (t > 1.0) break;
-    }
-    return clamp(res, 0.08, 1.0);
-}
-
-float gaussLobe(float x, float b) {
-    return exp(-0.5 * x * x / (b * b)) / (b * 2.5066283);
-}
-
-vec3 shadeAwn(vec3 p, vec3 T, vec3 V, float strawVar, float sAlong, LightRig rig) {
-    // Dry straw-gold cellulose with bleached pale tips
-    vec3 baseCol = mix(vec3(0.42, 0.29, 0.13), vec3(0.66, 0.52, 0.28), strawVar);
-    vec3 albedo = mix(baseCol, vec3(0.76, 0.66, 0.44), smoothstep(0.45, 1.0, sAlong) * 0.55);
-
-    vec3 col = vec3(0.0);
-    for (int i = 0; i < 3; i++) {
-        vec3 L = (i == 0) ? rig.keyDir : (i == 1 ? rig.fillDir : rig.rimDir);
-        vec3 lc = (i == 0) ? rig.keyCol : (i == 1 ? rig.fillCol : rig.rimCol);
-        if (dot(lc, lc) < 1e-6) continue;
-
-        float sh = (i == 0) ? softShadowCluster(p, L) : 1.0;
-        float sI = clamp(dot(L, T), -1.0, 1.0);
-        float sR = clamp(dot(V, T), -1.0, 1.0);
-        float th = 0.5 * (asin(sI) + asin(sR));
-        float td = 0.5 * (asin(sI) - asin(sR));
-        vec3 Lp = L - T * sI;
-        vec3 Vp = V - T * sR;
-        float cphi = clamp(dot(Lp, Vp) * inversesqrt(max(dot(Lp, Lp) * dot(Vp, Vp), 1e-8)), -1.0, 1.0);
-        float chalf = sqrt(0.5 + 0.5 * cphi);
-        float shalf = sqrt(0.5 - 0.5 * cphi);
-        float cd = max(cos(td), 0.26);
-        float cI = sqrt(max(1.0 - sI * sI, 0.0));
-        float norm = cI / (cd * cd);
-
-        // Waxy silica cuticle: crisp uncolored R grazing glint + warm translucent TT
-        float F = 0.045 + 0.955 * pow(1.0 - cd * chalf, 5.0);
-        float beta = 0.125;
-        vec3 R = vec3(F * 0.36 * chalf * gaussLobe(th, beta)) * norm;
-        vec3 TT = (1.0 - F) * (1.0 - F) * albedo * 0.72 * (exp(-5.0 * chalf * chalf) + pow(shalf, 10.0)) * gaussLobe(th, 0.8 * beta + 0.03) * norm;
-        vec3 diff = albedo * 0.28 * cI;
-
-        col += ((R + diff) * sh + TT * mix(0.25, 1.0, sh)) * lc;
-    }
-    return col;
-}
-
-vec3 shadeCluster(vec3 p, vec3 N, vec3 V, int hitPart, float huskU, LightRig rig) {
-    float n1 = vnoise3(p * 28.0);
-    vec3 stemCol = mix(vec3(0.24, 0.19, 0.10), vec3(0.38, 0.30, 0.15), n1);
-    vec3 huskBase = mix(vec3(0.32, 0.22, 0.10), vec3(0.58, 0.44, 0.22), smoothstep(0.0, 0.85, huskU));
-    huskBase *= 0.85 + 0.30 * hash11(float(hitPart) * 3.71 + uSeed * 5.1);
-    vec3 albedo = (hitPart == 0) ? stemCol : huskBase;
-    float rough = (hitPart == 0) ? 0.55 : 0.46;
-
-    vec3 col = vec3(0.0);
-    for (int i = 0; i < 3; i++) {
-        vec3 L = (i == 0) ? rig.keyDir : (i == 1 ? rig.fillDir : rig.rimDir);
-        vec3 lc = (i == 0) ? rig.keyCol : (i == 1 ? rig.fillCol : rig.rimCol);
-        if (dot(lc, lc) < 1e-6) continue;
-
-        float sh = (i == 0) ? softShadowCluster(p + N * 0.005, L) : 1.0;
-        float nl = max(dot(N, L), 0.0);
-        float wrapNL = clamp((dot(N, L) + 0.25) / 1.25, 0.0, 1.0);
-        vec3 H = normalize(L + V);
-        float nh = max(dot(N, H), 0.0);
-        float nv = max(dot(N, V), 0.02);
-        float F = 0.04 + 0.96 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-        float a2 = rough * rough * rough * rough;
-        float denom = nh * nh * (a2 - 1.0) + 1.0;
-        float D = a2 / max(PI * denom * denom, 1e-5);
-        float spec = F * D / max(4.0 * nl * nv + 0.1, 0.1) * nl;
-
-        // Papery chaff rim translucency under grazing/backlight
-        float trans = (hitPart > 0 ? 1.0 : 0.15) * pow(max(dot(-V, L), 0.0), 3.0) * (0.35 + 0.65 * huskU) * 0.55;
-        float grazingRim = pow(1.0 - nv, 3.0) * max(dot(L, -V) * 0.5 + 0.5, 0.0) * 0.22;
-
-        col += ((albedo * (wrapNL / PI) + vec3(spec)) * sh + albedo * (trans + grazingRim)) * lc;
-    }
-    return col;
-}
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / max(uResolution.y, 1.0);
-    vec3 ro = uCamPos;
-    vec3 fw = normalize(uCamTarget - ro);
-    vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(rt, fw);
-    float fovRad = radians(uCamFov > 1.0 ? uCamFov : 35.0);
-    float fLen = 0.5 / tan(0.5 * fovRad);
-    vec3 rd = normalize(fw * fLen + rt * uv.x + up * uv.y);
-    float pxScale = (2.0 * tan(0.5 * fovRad)) / max(uResolution.y, 1.0);
-
-    LightRig rig = getLightRig();
-
-    // Deep charcoal-umber studio backdrop (highlights golden grazing awns cleanly)
-    vec3 bg = mix(vec3(0.015, 0.014, 0.016), vec3(0.032, 0.030, 0.034), clamp(uv.y + 0.5, 0.0, 1.0));
-    bg *= clamp(1.0 - 0.24 * dot(uv, uv), 0.6, 1.0);
-
-    // 1. Raymarch culm & irregular spikelet seed clusters
-    float tClus = 1e5;
-    bool hitClus = false;
-    vec3 clusCol = bg;
-    vec3 bestTan = vec3(0.0);
-    float bestId = 0.0;
-
-    {
-        vec3 oc = ro - vec3(0.0, -0.22, 0.0);
-        float b = dot(oc, rd);
-        float c = dot(oc, oc) - 0.85 * 0.85;
-        float disc = b * b - c;
-        if (disc > 0.0) {
-            float t = max(0.01, -b - sqrt(disc));
-            float tMax = -b + sqrt(disc);
-            for (int i = 0; i < 80; i++) {
-                vec3 p = ro + rd * t;
-                float d = clusterSDFOnly(p);
-                if (d < 0.0006) {
-                    tClus = t;
-                    hitClus = true;
-                    break;
+vec3 ro,rd;
+float px;
+LightRig rig;
+float shadow(vec3 p,vec3 l){
+    float sh=1.;
+    for(int i=0;i<12;i++){
+        vec3 a,b,d;float w;spikeletPose(i,uSeed,a,b,d,w);
+        vec3 h=raySegClosest(p,l,a,b);
+        float r=w*sin(PI*h.z);
+        sh=min(sh,mix(1.,smoothstep(-.008,.008+.13*h.y,h.x-r),smoothstep(.008,.038,h.y)));
+    }
+    return .17+.83*sh;
+}
+vec3 shadeAwn(vec3 p,vec3 T,vec3 V,float strawVar,float sAlong,LightRig lights){
+    vec3 pigment=mix(vec3(.16,.067,.023),vec3(.78,.54,.26),.28*strawVar+.72*sAlong);
+    float glint=dot(T,lights.rimDir+V);
+    float sh=shadow(p,lights.rimDir);
+    return pigment*(lights.keyCol*.19+lights.fillCol*.4+lights.rimCol*sh*(.24+.56*exp(-12.*glint*glint)));
+}
+vec4 front,behind;vec3 solid;float solidZ;
+float z1,z2;
+void layer(float t,float cov,vec3 c,vec3 n,float id,bool hair){
+    if(uDebugMode==1)c=.5+.5*n;
+    if(uDebugMode==2)c=.5+.45*cos(id*4.1+vec3(0.,2.,4.));
+    if(uDebugMode==3)c=vec3(hair?cov:0.,hair?0.:.4,.15);
+    if(cov>.995 && t<solidZ){solid=c;solidZ=t;}
+    if(t<z1){behind=front;z2=z1;front=vec4(c,cov);z1=t;}
+    else if(t<z2){behind=vec4(c,cov);z2=t;}
+}
+void straw(vec3 a,vec3 b,float w,float endW,float id,int kind,float start,float stop){
+    vec3 h=raySegClosest(ro,rd,a,b);
+    float u=h.z,pix=px*h.y;
+    if(h.x>w+pix || h.y<.001 || h.y>z2+w)return;
+    float r=mix(w,endW,u);
+    if(kind==1)r=w*(.085*(1.-u)+sin(PI*(u+.12*sin(PI*u)))*(1.-.32*u));
+    float filterW=(kind==2?1.02:.78)*pix;
+    float cov=smoothstep(-filterW,filterW,h.x+r)-smoothstep(-filterW,filterW,h.x-r);
+    if(cov<.001)return;
+    vec3 T=normalize(b-a),V=-rd;
+    float depth=sqrt(max(0.,r*r-h.x*h.x));
+    float t=h.y-depth;
+    vec3 p=ro+t*rd;
+    float rand=hash11(id*3.19+2.);
+    if(kind==2){
+        float along=mix(start,stop,u);
+        vec3 c=shadeAwn(p,T,V,rand,along,rig);
+        float x=dot(p-a,normalize(cross(T,V)+vec3(1.e-7)))/max(r,.0001);
+        float torsion=sin(54.*along+rand*17.+x*3.);
+        float core=1.-smoothstep(.24,.56,along);
+        float edge=mix(.25,smoothstep(.35,1.,abs(x)),smoothstep(.65,1.8,r/pix));
+        c*=mix(vec3(1.),vec3(.38,.25,.17),core)*(.75+.22*torsion*core+.58*edge);
+        c+=rig.rimCol*vec3(.32,.22,.105)*edge*(.35+.65*along);
+        if(id<40.)c*=.45+.35*along;
+        layer(t,cov,c,T,id,true);return;
+    }
+    vec3 q=p-mix(a,b,u);
+    vec3 N=normalize(q-T*dot(q,T)+V*.00001);
+    vec3 side=flank(T),across=cross(T,side);
+    float ang=atan(dot(N,across),dot(N,side)+.00001);
+    float v=kind==1?u:p.y;
+    float ribs=ang*8.+rand*17.+v*(rand-.5)*4.;
+    float crease=pow(.5+.5*cos(ribs+.4*sin(ang*4.)),4.);
+    float stain=vnoise3(vec3(9.*cos(ang),9.*sin(ang),v*7.+id));
+    float frost=smoothstep(.64,.91,stain);
+    float specks=vnoise3(vec3(66.*cos(ang),66.*sin(ang),v*164.+id));
+    float micro=vnoise3(vec3(42.*cos(ang),42.*sin(ang),v*21.+id));
+    float grain=.13*sin(ribs)+.22*(micro-.5)+.078*cos(ribs*3.);
+    N=normalize(N+.17*cos(ribs)*cross(T,N)+T*(kind==1?.28*(u-.5):0.));
+    vec3 base=mix(vec3(.19,.076,.024),vec3(.75,.5,.23),clamp(rand*.31+.78*v,0.,1.));
+    if(kind==0)base=vec3(.41,.277,.097);
+    float scale=kind==1?1.:.3;
+    base*=1.+grain+scale*(.24*crease-.24+.44*(stain-.5)+.42*(specks-.5));
+    base*=mix(vec3(1.),vec3(.35,.19,.125),scale*frost);
+    if(kind==1 && int(id)%3==2)base*=vec3(.56,.41,.36);
+    if(kind==0){
+        float collar=exp(-abs(v+.505)*98.);
+        base*=vec3(.77,.8,.68)*(1.-.8*collar);
+        base*=.35+.65*smoothstep(.40,.53,-v);
+    }
+    float sh=shadow(p,rig.keyDir);
+    float rim=1.-max(0.,dot(N,V));
+    vec3 c=base*(rig.keyCol*(.04+.34*max(0.,dot(N,rig.keyDir)))*sh+rig.fillCol*.26+
+       rig.rimCol*(.055+.39*rim*rim+.16*max(0.,dot(rig.rimDir,N)))*shadow(p,rig.rimDir));
+    c*=.54+.64*max(0.,dot(N,rig.keyDir))+.17*sh;
+    float flash=max(0.,dot(N,normalize(V+rig.keyDir+vec3(.0001))));
+    c+=rig.keyCol*.11*sh*pow(flash,27.)*(.5+specks);
+    if(kind==0){
+        float shade=1.;
+        for(int rootIdx=0;rootIdx<12;rootIdx++){
+            vec3 root,tip,axis;float width;spikeletPose(rootIdx,uSeed,root,tip,axis,width);
+            vec3 off=p-root;
+            shade=min(shade,smoothstep(.006,.033,length(off-axis*clamp(dot(off,axis),0.,.052))));
+        }
+        c*=.34+.66*shade;
+    }
+    if(kind==1){
+        c+=base*rig.keyCol*(.08+.55*u+.35*rim)*max(0.,-dot(V,rig.keyDir))*sh;
+        c+=base*rig.rimCol*(.19*crease+.68*pow(rim,3.))*(.12+u);
+        c*=.17+.83*smoothstep(0.,.48,u);
+    }
+    layer(t,cov,c,N,id,false);
+}
+vec3 meadow(vec2 uv){
+    vec3 p=vec3(uv*3.,8.12);
+    float m=vnoise3(p)+.47*vnoise3(2.36*p)+.21*vnoise3(5.4*p);
+    vec3 fog=mix(vec3(.006,.014,.018),vec3(.112,.117,.051),smoothstep(.44,1.66,m))*(.68+.52*uv.y);
+    for(int i=0;i<38;i++){
+        vec3 r=hash31(7.4*float(i)+3.1);
+        float y=uv.y+.65, h=r.z*1.15+.12;
+        float x=uv.x+1.-2.*r.x-y*(.75*r.y-.16+.025*gust(phase-3.*r.z))-.16*y*y;
+        float blur=.022+.052*r.x;
+        float stalk=exp(-x*x/(blur*blur))*(1.-smoothstep(h-blur,h+blur,y));
+        float spray=0.;
+        for(int j=0;j<6;j++){
+            vec3 g=hash31(float(i*6+j)+12.);
+            vec2 q=vec2(x-.12*(g.x-.5),y-h+.23*g.y);
+            spray+=1.-smoothstep(.34*blur,1.3*blur,length(q));
+        }
+        fog+=vec3(1.,.68,.27)*(.032*stalk+.024*spray)*r.y*r.y;
+    }
+    return fog;
+}
+void main(){
+    phase=TAU*fract(uTime/3.);
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    ro=length(uCamPos)>.001?uCamPos:vec3(.15,.25,2.55);
+    vec3 target=length(uCamPos)>.001?uCamTarget:vec3(0,.1,0);
+    float f=2.*tan(radians(uCamFov>1.?uCamFov:35.)*.5);
+    if(uCamMode==1){target+=vec3(-.176,-.16,0.);f*=.403;}
+    vec3 fw=normalize(target-ro);
+    vec3 rt=normalize(cross(fw,abs(fw.y)>.999?vec3(0,0,1):vec3(0,1,0)));
+    rd=normalize(fw+f*(rt*uv.x+cross(rt,fw)*uv.y));px=f/uResolution.y;
+    mat2 inv=turn(.79+.060*gust(phase));
+    ro.xy=inv*(ro.xy-vec2(-.995,-.815))+vec2(0.,-1.18);
+    rd.xy=inv*rd.xy;
+    rig=getLightRig();
+    if(uLightMode==2 || uLightPreset==2)rig.fillCol*=2.6;
+    rig.keyDir.xy=inv*rig.keyDir.xy;rig.rimDir.xy=inv*rig.rimDir.xy;
+    vec3 bg=meadow(uv);
+    solid=bg;solidZ=102.;z1=100.;z2=101.;front=behind=vec4(bg,0.);
+    for(int i=0;i<20;i++){
+        float y=-1.78+.1*float(i);
+        float collar=.0023*exp(-abs(y+.48)*49.);
+        straw(culmCenter(y),culmCenter(y+.1),.009-.005*y+collar,.009-.005*(y+.1)+.0023*exp(-abs(y+.58)*49.),0.,0,0.,1.);
+    }
+    for(int i=0;i<12;i++){
+        vec3 a,b,d;float w;spikeletPose(i,uSeed,a,b,d,w);
+        vec3 side=flank(d);
+        for(int j=-1;j<=1;j++){
+            float l=float(j);
+            float id=float(3*i+j+2);
+            vec3 r=hash31(id+19.);
+            vec3 tip=b+(side*(.58+1.52*r.x)+cross(d,side)*(r.z-.5)*2.)*l*w+d*abs(l)*(.116*r.y-.061);
+            straw(a,tip,w*(1.-(.25+.26*r.z)*abs(l)),0.,id,1,0.,1.);
+            vec3 test=raySegClosest(ro,rd,a,tip);
+            if(test.x<.132){
+                for(int k=0;k<15;k++){
+                    vec3 g=hash31(17.31*id+float(k)*5.4);
+                    float az=g.x*TAU;
+                    vec3 outDir=side*cos(az)+cross(d,side)*sin(az);
+                    float u=.10+.68*g.y;
+                    vec3 foot=mix(a,tip,u)+outDir*w*(.31-.13*abs(l))*sin(PI*u);
+                    vec3 end=foot+(tip-a)*(.13+.41*g.z)+outDir*w*(.48+.97*g.y);
+                    straw(foot,end,.00084,.000066,id+g.x,2,.56,1.);
                 }
-                t += d * 0.88;
-                if (t > tMax) break;
+            }
+        }
+        for(int j=0;j<4;j++){
+            int id=i+12*j;if(id>=44)break;
+            vec3 prev=awnNode(id,0,uSeed,a,b,d,w);
+            float s=0.,r=.00265-.00032*float(j);
+            for(int k=1;k<=5;k++){
+                vec3 point=awnNode(id,k,uSeed,a,b,d,w);
+                float t=.42+.145*float(k-1);
+                straw(prev,point,r*(1.-.93*s),r*(1.-.93*t),float(id+40),2,s,t);
+                prev=point;s=t;
             }
         }
     }
-
-    if (hitClus) {
-        vec3 pHit = ro + rd * tClus;
-        int hp; float hu;
-        clusterSDF(pHit, hp, hu);
-        vec3 N = clusterNormal(pHit);
-        clusCol = shadeCluster(pHit, N, -rd, hp, hu, rig);
-        bestTan = N;
-        bestId = 0.08 + 0.03 * float(hp);
-    }
-
-    // 2. Analytic stiff bent awns (5 segments each for crisp geniculate knee)
-    vec3 accumCol = vec3(0.0);
-    float accumAlpha = 0.0;
-    float bestT = tClus;
-
-    {
-        vec3 oc = ro - vec3(0.0, 0.16, 0.0);
-        float b = dot(oc, rd);
-        float c = dot(oc, oc) - 1.35 * 1.35;
-        if (b * b - c > 0.0) {
-            vec3 V = -rd;
-            for (int i = 0; i < NUM_AWNS; i++) {
-                vec3 tPrev; float rPrev;
-                vec3 pPrev = evalAwn(i, 0.0, uSeed, tPrev, rPrev);
-
-                float bestD = 1e5, bestTSeg = 1e5, bestS = 0.0, bestRad = rPrev;
-                vec3 bestTDir = tPrev;
-                for (int seg = 1; seg <= 5; seg++) {
-                    float s1 = float(seg) * 0.20;
-                    vec3 tCur; float rCur;
-                    vec3 pCur = evalAwn(i, s1, uSeed, tCur, rCur);
-                    vec3 res = raySegClosest(ro, rd, pPrev, pCur);
-                    if (res.x < bestD) {
-                        bestD = res.x;
-                        bestTSeg = res.y;
-                        bestS = mix(s1 - 0.20, s1, res.z);
-                        bestTDir = normalize(mix(tPrev, tCur, res.z));
-                        bestRad = mix(rPrev, rCur, res.z);
-                    }
-                    pPrev = pCur; tPrev = tCur; rPrev = rCur;
-                }
-
-                if (bestTSeg < tClus + 0.005) {
-                    float pxW = bestTSeg * pxScale;
-                    float cov = awnCoverage(bestD, bestRad, pxW);
-                    if (cov > 0.005) {
-                        vec3 pF = ro + rd * bestTSeg;
-                        float sVar = hash11(float(i) * 5.17 + uSeed * 7.3);
-                        vec3 fCol = shadeAwn(pF, bestTDir, V, sVar, bestS, rig);
-                        float w = cov * (1.0 - accumAlpha);
-                        accumCol += fCol * w;
-                        accumAlpha = clamp(accumAlpha + w, 0.0, 1.0);
-                        if (bestTSeg < bestT && cov > 0.20) {
-                            bestT = bestTSeg;
-                            bestTan = bestTDir;
-                            bestId = 0.45 + 0.52 * sVar;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    vec3 col = clusCol * (1.0 - accumAlpha) + accumCol;
-
-    if (uDebugMode == 1) {
-        vec3 nVis = (bestT < 1e4) ? bestTan * 0.5 + 0.5 : vec3(0.05);
-        fragColor = vec4(nVis, 1.0);
-        return;
-    } else if (uDebugMode == 2) {
-        vec3 idCol = bestId > 0.0 ? 0.5 + 0.45 * cos(TAU * (bestId + vec3(0.0, 0.33, 0.67))) : vec3(0.04);
-        fragColor = vec4(idCol, 1.0);
-        return;
-    } else if (uDebugMode == 3) {
-        fragColor = vec4(vec3(accumAlpha, hitClus ? 0.4 : 0.0, 0.15), 1.0);
-        return;
-    }
-
-    float expScale = uExposure > 0.05 ? uExposure : 1.0;
-    col = acesToneMap(max(col * expScale, 0.0));
-    col = pow(col, vec3(1.0 / 2.2));
-    fragColor = vec4(col, 1.0);
+    vec3 c=mix(mix(solid,behind.rgb,behind.a),front.rgb,front.a);
+    if(uDebugMode==0)c=pow(acesToneMap(max(c,vec3(.003))*(uExposure>.05?uExposure:1.)),vec3(1./2.2));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

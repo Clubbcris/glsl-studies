@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-39-aspen-clone-mosaic
 // Credits:
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT):
 //   https://www.shadertoy.com/view/4djSRW
@@ -38,7 +39,7 @@ const float TAU = 6.28318530718;
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
-float band(float a, float b, float x) { return smoothstep(a, b, x); }
+float band(float a, float b, float x) { return a<b?smoothstep(a,b,x):1.-smoothstep(b,a,x); }
 
 // David Hoskins, Hash without Sine (MIT)
 float hash12(vec2 p) {
@@ -65,6 +66,11 @@ float vnoise(vec2 p) {
              mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
+// Interpolate between decorrelated slices in local branch coordinates.
+float foliageField(vec3 p) {
+  vec2 offset=vec2(37.,71.)*floor(p.z);
+  return mix(vnoise(p.xy+offset),vnoise(p.xy+offset+vec2(37.,71.)),smoothstep(0.,1.,fract(p.z)));
+}
 const mat2 ROT = mat2(0.8, 0.6, -0.6, 0.8);
 float fbm4(vec2 p) {
   return 0.52 * vnoise(p) + 0.26 * vnoise(ROT * p * 2.03 + 17.1) +
@@ -86,26 +92,31 @@ const float UNIT = 6.0;
 const float FAR = 980.0;
 const float SLOPE = 2.6;
 const float HAZE = 720.0;
-const float CLONE_CELL = 25.0;
-const float TREE_CELL = 4.6;
+const float CLONE_CELL = 29.0;
+const float TREE_CELL = 3.25;
 
-const vec3 EYE_HERO = vec3(-20.0, 9.2, -46.0);
-const vec3 LOOK_HERO = vec3(5.0, 14.5, 58.0);
-const vec3 EYE_CLOSE = vec3(-2.5, 3.2, -25.0);
-const vec3 LOOK_CLOSE = vec3(9.5, 6.2, 6.0);
+const vec3 EYE_HERO = vec3(-55.0, 23.0, -33.0);
+const vec3 LOOK_HERO = vec3(32.0, 1.0, 38.0);
+const vec3 EYE_CLOSE = vec3(-2.5, 1.58, -25.0);
+const vec3 LOOK_CLOSE = vec3(17.4, 5.35, 6.0);
 const vec3 EYE_REV = vec3(18.0, 14.5, 76.0);
 const vec3 LOOK_REV = vec3(-12.0, 5.5, -26.0);
-const vec3 SUN_HERO = vec3(-0.76, 0.34, 0.55);
+const vec3 SUN_HERO = vec3(-0.27, 0.34, 0.92);
 
 // Winding grassy meadow swale / wind-scoured understory corridor through the moraine
+float mergeHollow(float a,float b){
+  float overlap=max(.0,.64-abs(a-b));
+  return min(a,b)-overlap*overlap/2.56;
+}
 float meadowSwale(vec2 p) {
   float axis = -8.0 + 16.0 * sin(p.y * 0.024 + 0.55) + 6.5 * sin(p.y * 0.058 - 1.1) +
                4.2 * (fbm3(p * 0.03) - 0.5);
   float d = abs(p.x - axis);
-  float w = 6.8 + 3.2 * sin(p.y * 0.042 + 1.4) + 2.5 * band(15.0, -45.0, p.y);
+  float w = 6.2 + 2.5 * sin(p.y * 0.042 + 1.4) + 2.5 * band(15.0, -45.0, p.y);
   // Secondary small grassy glade on right midground flank
   float glade2 = length((p - vec2(26.0, 18.0)) * vec2(0.85, 1.15)) / 10.5;
-  return min(d / max(w, 2.5), glade2);
+  float clearing=length((p-vec2(14.,13.))*vec2(.070,.145));
+  return mergeHollow(d/max(w,2.5),mergeHollow(glade2,clearing));
 }
 
 // True 3D heightfield glacial erratic boulders protruding from moraine till & meadow swales
@@ -116,17 +127,18 @@ float moraineErratics(vec2 p) {
     for (int i = -1; i <= 1; i++) {
       vec2 id = cell + vec2(float(i), float(j));
       vec3 rnd = hash32(id + vec2(43.7, 91.3));
-      if (rnd.z < 0.76) continue;
+      if (rnd.z < .58) continue;
       vec2 ctr = (id + 0.20 + 0.60 * rnd.xy) * 6.2;
       vec2 d = p - ctr;
-      float r = 0.52 + 0.88 * fract(rnd.z * 6.7);
+      if(dot(d,d)>3.56 || rnd.z < .58+.36*vnoise(id*.47)) continue;
+      float r = 0.26 + 1.21 * sq(fract(rnd.z * 6.7));
       float ang = rnd.x * TAU;
       vec2 dr = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * d;
       float dist2 = dot(dr / vec2(r * 1.28, r * 0.84), dr / vec2(r * 1.28, r * 0.84));
       if (dist2 < 1.0) {
-        float dome = sqrt(max(0.0, 1.0 - dist2));
-        float facet = 0.82 + 0.18 * vnoise(p * 3.4 + rnd.xy * 13.0);
-        h = max(h, r * 0.52 * dome * facet);
+        vec2 z=dr/r;
+        float slab=min(.74+.21*z.x-.24*z.y, min(1.6-1.47*abs(z.y+.39*z.x),1.9-1.46*abs(z.x-.25*z.y)));
+        h=max(h,r*max(0.,min(slab,2.4*(1.-dist2)))*(.72+.38*fbm3(p*4.1)));
       }
     }
   }
@@ -137,9 +149,9 @@ float moraineErratics(vec2 p) {
 float height(vec2 p) {
   // Primary sweeping lateral moraine ridge climbing diagonally into the middle distance (+Z)
   float moraineRidge = 22.0 * band(-48.0, 135.0, p.y + 0.22 * p.x) +
-                       9.5 * sin(p.x * 0.021 - 0.45) * band(-35.0, 95.0, p.y);
+                       14.0 * sin(p.x * 0.021 - 0.45) * band(-35.0, 95.0, p.y);
   // Amphitheater rim curvature framing left and right flanks
-  float bowl = 0.00072 * sq(p.x - 4.0) * band(-25.0, 120.0, p.y);
+  float bowl = 0.00072 * min(32000.,sq(p.x - 4.0)) * band(-25.0, 120.0, p.y);
 
   // Characteristic glacial till knob-and-kettle hummocks (multi-scale swells + depressions)
   float hummocks = 6.8 * fbm4(p * 0.019 + vec2(3.2, -1.7)) +
@@ -147,20 +159,34 @@ float height(vec2 p) {
                    0.48 * fbm3(p * 0.16);
   // Gentle kettle depression along the winding meadow swale
   float sw = meadowSwale(p);
-  float swaleDip = (1.0 - band(0.35, 1.35, sw)) * 2.1;
+  float swaleDip = (1.0 - band(0.08, 1.47, sw)) * 1.64;
 
   // Exposed gravelly till boulder mounds (local dry understory gaps)
   float knob = band(0.68, 0.90, fbm3(p * 0.048 + 9.2)) * 2.2;
 
   // Rolling distant forested foothills & hazy alpine mountain range (+Z hero & -Z reverse horizon!)
-  float foothills = band(120.0, 320.0, p.y) * (58.0 * sq(fbm3(p * 0.0068 + 1.8)) + 24.0 * fbm3(p * 0.015));
-  float farRange = band(270.0, 580.0, p.y) * (112.0 * ridgeFbm(p * vec2(0.0042, 0.0048) + 4.3) + 34.0 * fbm3(p * 0.008));
-  float southHorizon = band(-130.0, -480.0, p.y) * (72.0 * ridgeFbm(p * 0.0045 + vec2(6.4, 1.9)) +
+  float foothills = p.y<=120.?0.:band(120.0, 320.0, p.y) * (58.0 * sq(fbm3(p * 0.0068 + 1.8)) + 24.0 * fbm3(p * 0.015));
+  float farRange = p.y<=270.?0.:band(270.0, 580.0, p.y) * (112.0 * ridgeFbm(p * vec2(0.0042, 0.0048) + 4.3) + 34.0 * fbm3(p * 0.008));
+  float southHorizon = p.y>=-130.?0.:band(-130.0, -480.0, p.y) * (72.0 * ridgeFbm(p * 0.0045 + vec2(6.4, 1.9)) +
                                                     28.0 * fbm3(p * 0.010));
 
+  // Fault-bounded headwall beyond the moraine, snow retained on benches.
+  if(p.y>215.) {
+    vec2 d = p-vec2(302.,472.);
+    float apron=max(0.,1.-length(d*vec2(.0031,.005)));
+    float rib=abs(fbm4(p*vec2(.039,.012)+.003*p.y)-.49);
+    farRange=farRange*.63 + apron*(67.+31.*rib)
+      +band(215.,370.,p.y)*(9.*fbm4(p*.053)+2.*fbm3(p*.18));
+  }
   float erratics = abs(p.y) < 160.0 ? moraineErratics(p) * band(160.0, 95.0, abs(p.y)) : 0.0;
 
-  return 3.0 + moraineRidge + bowl + hummocks + knob + erratics - swaleDip + foothills + farRange + southHorizon;
+  // Rooted bunchgrass relief, stunted under timber and absent on exposed stone.
+  float turf=0.;
+  if(abs(p.y)<165. && erratics<.04){
+    float tuft = vnoise(p*4.7)+.42*vnoise(ROT*p*14.);
+    turf=(.012+.036*(1.-band(.6,1.8,sw)))*band(.46,1.29,tuft)*band(0.,.03,.04-erratics);
+  }
+  return 3.0 + turf + moraineRidge + bowl + hummocks + knob + erratics - swaleDip + foothills + farRange + southHorizon;
 }
 
 // ============================================================================
@@ -184,13 +210,13 @@ struct CloneInfo {
 // Natural autumn quaking-aspen genetic color phenotypes (distinct across neighboring clones!)
 vec3 cloneGeneticPalette(float h) {
   int k = int(floor(h * 7.0));
-  if (k == 0) return vec3(0.76, 0.56, 0.032); // radiant canary-gold
+  if (k == 0) return vec3(0.92, 0.54, 0.024); // radiant canary-gold
   if (k == 1) return vec3(0.74, 0.24, 0.025); // fiery tangerine-orange
-  if (k == 2) return vec3(0.62, 0.58, 0.055); // luminous butter-yellow
-  if (k == 3) return vec3(0.54, 0.075, 0.032); // deep autumn scarlet-crimson
-  if (k == 4) return vec3(0.26, 0.44, 0.045); // late-turning chartreuse-olive
+  if (k == 2) return vec3(0.68, 0.48, 0.035); // luminous butter-yellow
+  if (k == 3) return vec3(0.43, 0.096, 0.019); // deep autumn scarlet-crimson
+  if (k == 4) return vec3(0.166, 0.193, 0.061); // late-turning chartreuse-olive
   if (k == 5) return vec3(0.72, 0.38, 0.028); // warm saffron-amber
-  return vec3(0.66, 0.14, 0.035);             // burnt vermilion-red
+  return vec3(0.48, 0.117, 0.034);             // burnt vermilion-red
 }
 
 // High-contrast categorical diagnostic palette (for both clone IDs and stem instance IDs)
@@ -238,7 +264,7 @@ CloneInfo queryClone(vec2 worldXZ) {
   ci.parentPos = bestParent - pWarp;
   ci.distParent = d1;
   ci.seamDist = d2 - d1;
-  ci.maxRadius = 15.5 + 8.5 * hash12(bestId + vec2(83.1, 19.4));
+  ci.maxRadius = 17.5 + 10.5 * hash12(bestId + vec2(83.1, 19.4));
   ci.senescence = hash12(bestId + vec2(41.9, 107.2));
   ci.autumnCol = cloneGeneticPalette(ci.cloneHash);
   ci.barkTint = mix(vec3(0.68, 0.68, 0.64), vec3(0.58, 0.64, 0.56), hash12(bestId + 211.0));
@@ -296,7 +322,7 @@ AspenInst getAspen(vec2 id) {
   AspenInst tr;
   tr.valid = false;
   vec3 rnd = hash32(id + vec2(29.1, 53.7));
-  vec2 root = (id + 0.14 + 0.72 * rnd.xy) * TREE_CELL;
+  vec2 root = (id + 0.08 + 0.84 * rnd.xy) * TREE_CELL;
 
   // Keep camera lenses unobstructed while keeping close trunks nicely framed nearby
   float camClear = band(6.5, 13.5, length(root - EYE_HERO.xz)) *
@@ -309,16 +335,29 @@ AspenInst getAspen(vec2 id) {
   float hab = recruitmentHabitat(root, ci, gapReason);
   if (hab <= 0.04) return tr;
 
+  float coreBoost = 0.52 + 0.48 * (1.0 - band(0.0, ci.maxRadius * 0.85, ci.distParent));
+  // Open scars on convex till shoulders interrupt the expanding parent patches.
+  float scarField=fbm3(root*vec2(.055,.025)+vec2(19.,7.));
+  float damage=band(.54,.78,scarField)*band(.78,1.75,meadowSwale(root));
+  // Windthrow follows an exposed diagonal shoulder. Suckers recover in
+  // groups, with the highest mortality on the flank facing the wind.
+  float shoulder=band(.31,.83,fbm3(root*vec2(.033,.068)+5.2));
+  float windward=0.;
+  if(shoulder>.12){
+    float slope=(height(root+vec2(1.3,0.))-height(root-vec2(1.3,0.)))/2.6;
+    windward=band(.02,.45,slope);
+  }
+  float opening=shoulder*(.32+.68*windward)*band(.12,.67,shoulder);
+  damage=max(damage,opening);
+  float chance=hab*camClear*(.88+.74*coreBoost)*(1.-.89*damage);
+  if(rnd.z>=chance)return tr;
+  if(abs(root.y)<160. && moraineErratics(root)>.03)return tr;
   float base = height(root);
   // Aspen belt climbs the moraine slopes but stops below rocky alpine treeline
   float altOk = 1.0 - band(54.0, 82.0, base + 8.0 * (fbm3(root * 0.02) - 0.5));
   if (altOk <= 0.02) return tr;
 
-  // Parent-centered recruitment probability: dense clustered cores, sparser outer sucker ring
-  float coreBoost = 0.52 + 0.48 * (1.0 - band(0.0, ci.maxRadius * 0.85, ci.distParent));
-  float prob = sat(hab * altOk * camClear * (0.68 + 0.42 * coreBoost));
-  if (rnd.z >= prob) return tr;
-
+  if(rnd.z>=chance*altOk)return tr;
   tr.valid = true;
   tr.cellId = id;
   tr.instHash = hash12(id * 1.37 + vec2(173.1, 97.4));
@@ -331,15 +370,15 @@ AspenInst getAspen(vec2 id) {
 
   // Age-by-radius dome gradient: oldest tallest trees near clone parent, younger suckers at perimeter
   float coreNorm = 1.0 - sat(ci.distParent / max(ci.maxRadius, 1.0));
-  tr.ageRank = sat(0.24 + 0.62 * pow(coreNorm, 0.75) + 0.24 * (tr.instHash - 0.35));
+  tr.ageRank = sat(0.24 + 0.62 * pow(coreNorm, 0.75) + 0.32 * (tr.instHash - 0.35));
 
-  tr.h = (5.0 + 11.4 * tr.ageRank) * ci.cloneVigor * (0.82 + 0.36 * hash12(id + 88.3));
-  tr.crownR = (1.25 + 1.65 * tr.ageRank) * ci.cloneAspect * (0.76 + 0.48 * hash12(id + 141.7));
-  tr.archType = hash12(id + 701.0);
-  tr.crownBase = clamp(ci.cloneCrownBase + (hash12(id + 743.0) - 0.5) * 0.18, 0.24, 0.56);
+  tr.h = (1.-.56*damage)*(3.4 + 13.2 * tr.ageRank) * ci.cloneVigor * (0.82 + 0.36 * hash12(id + 88.3));
+  tr.crownR = (1.-.42*damage)*(1.08 + 1.84 * tr.ageRank) * ci.cloneAspect * (0.76 + 0.48 * hash12(id + 141.7));
+  tr.archType = mix(hash12(id + 701.0),.94,damage);
+  tr.crownBase = clamp(ci.cloneCrownBase + (hash12(id + 743.0) - 0.5) * 0.27 - .12*damage, 0.20, 0.62);
   // Subtle phototropic lean slightly outward from dense clonal core + random micro-tilt
   vec2 outDir = ci.distParent > 0.5 ? normalize(root - ci.parentPos) : vec2(0.0);
-  tr.lean = outDir * (0.048 * (1.0 - coreNorm)) + (hash22(id + 223.0) - 0.5) * 0.075;
+  tr.lean = outDir * (0.061 * (1.0 - coreNorm)) + (hash22(id + 223.0) - 0.5) * 0.108+vec2(-.062,.024)*damage;
 
   // Shared genetic clone color + subtle local per-stem micro-variation (+/-12%)
   float microVar = hash12(id + 317.0) - 0.5;
@@ -379,10 +418,11 @@ void intersectAspenLimb(vec3 o, vec3 v, vec3 foot, vec3 tip, float r0, float r1,
   float u = sat(y / L);
 
   // Characteristic aspen chalk-white smooth bark with dark horizontal lenticel scars & basal fissure
-  float lenticel = band(0.76, 0.90, vnoise(vec2(angle * 2.4 + seed * 9.0, y * 4.8 + seed * 13.0))) *
-                   band(0.62, 0.85, vnoise(vec2(angle * 0.9, y * 1.4 + seed * 5.0)));
-  float eyeKnot = band(0.84, 0.94, vnoise(vec2(angle * 3.5 + 2.1, y * 2.1 + seed * 17.0)));
-  float basalDark = isMainTrunk ? (1.0 - band(0.05, 0.24, u)) * band(0.32, 0.72, vnoise(vec2(angle * 8.0, y * 3.5))) : 0.0;
+  float lenticel = band(0.61, 0.82, vnoise(vec2(angle * 1.6 + seed * 9.0, pos.y * 22.8 + seed * 13.0))) *
+                   band(0.38, 0.70, vnoise(vec2(angle * 0.9, y * 1.4 + seed * 5.0)));
+  float eyeKnot = band(0.75, 0.90, vnoise(vec2(angle * 1.3 + 2.1, pos.y * 5.1 + seed * 17.0)));
+  float aboveSoil=pos.y-(foot.y+(L<1.55?.45:-.24));
+  float basalDark = isMainTrunk ? (1.0 - band(.32, 1.74, aboveSoil+.38*vnoise(az.xz*4.))) * band(0.25, 0.63, vnoise(vec2(angle * 6.0, pos.y * 2.5))) : 0.0;
   float scar = sat(lenticel * 0.75 + eyeKnot * 0.85 + basalDark * 0.85);
 
   vec3 tang = normalize(cross(axis, az));
@@ -390,6 +430,11 @@ void intersectAspenLimb(vec3 o, vec3 v, vec3 foot, vec3 tip, float r0, float r1,
   norm = normalize(az - k * axis + tang * bump * (0.4 + 1.2 * scar));
   vec3 darkBark = vec3(0.055, 0.052, 0.048);
   albedo = mix(barkBase * (0.88 + 0.16 * vnoise(vec2(angle * 3.0, y * 1.8))), darkBark, scar * 0.86);
+  if(isMainTrunk){
+    float flake=foliageField(pos*vec3(16.,6.,16.));
+    albedo*=.76+.44*flake;
+    albedo*=.46+.54*band(.02,.58,aboveSoil+.14*flake);
+  }
   occl = 0.62 + 0.38 * (1.0 - scar * 0.55);
   matId = 1; // aspen chalk bark
   t = at;
@@ -399,24 +444,6 @@ void intersectAspenLimb(vec3 o, vec3 v, vec3 foot, vec3 tip, float r0, float r1,
 bool intersectAspenLamina(vec3 o, vec3 v, vec3 c, vec3 r, vec3 leafBase, float seed, float nearT, float farT,
                           float quake, inout float t, inout vec3 norm, inout vec3 albedo, inout float shimmer) {
   bool hit = false;
-  // Terminal fine dark branchlet inside spray
-  vec3 twigDir = normalize(vec3(0.45 * cos(seed * 19.0), 0.78, 0.45 * sin(seed * 19.0)));
-  vec3 q = o - c;
-  vec3 crossRay = cross(v, twigDir);
-  float rr = dot(crossRay, crossRay);
-  if (rr > 1e-4) {
-    float at = dot(cross(twigDir, q), crossRay) / rr;
-    vec3 nearP = q + v * at;
-    float axial = dot(nearP, twigDir);
-    vec3 delta = nearP - twigDir * axial;
-    if (at >= nearT && at < min(farT, t) && abs(axial) < 0.85 * r.x && dot(delta, delta) < 0.015 * 0.015) {
-      t = at;
-      norm = normalize(delta + vec3(1e-4));
-      albedo = vec3(0.18, 0.17, 0.15);
-      shimmer = 0.0;
-      hit = true;
-    }
-  }
   // 26 dainty, true-scale fluttering diamond/coin quaking-aspen leaves distributed around the twiglet
   for (int j = 0; j < 26; j++) {
     float fj = float(j);
@@ -424,19 +451,20 @@ bool intersectAspenLamina(vec3 o, vec3 v, vec3 c, vec3 r, vec3 leafBase, float s
     float elev = 0.82 * (hash12(vec2(fj, seed * 7.1)) - 0.5);
     vec3 dir = normalize(vec3(cos(a), elev, sin(a)));
     // Petiole flutter tilts each individual coin leaf smoothly in the 3-second loop
-    float fl = sin(3.0 * (quake + fj * 0.73)) * 0.46;
+    float fl = sin(3.0 * (quake + fj * 0.73)) * 0.54;
     vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), dir + vec3(0.01, 0.0, 0.01)));
     vec3 up = normalize(cross(side, dir) + side * fl);
+    side=normalize(cross(dir,up));
     vec3 lc = c + dir * (0.18 + 0.76 * hash12(vec2(seed * 11.0, fj))) * r;
     float denom = dot(v, up);
     if (abs(denom) < 0.04) continue;
     float at = dot(lc - o, up) / denom;
     if (at < nearT || at >= min(farT, t)) continue;
     vec3 rel = o + v * at - lc;
-    float sz = 0.072 + 0.052 * hash12(vec2(fj + 3.0, seed * 5.0));
+    float sz = 0.021 + 0.020 * hash12(vec2(fj + 3.0, seed * 5.0));
     float lx = dot(rel, dir) / (sz * 1.18);
     float ly = dot(rel, side) / sz;
-    if (lx * lx + ly * ly < 1.0) {
+    if (abs(lx)<1. && lx * lx + ly * ly*(1.+.57*lx) < 1.0) {
       t = at;
       norm = denom < 0.0 ? up : -up;
       float vVar = 0.72 + 0.54 * hash12(vec2(fj * 2.1, seed * 17.0));
@@ -469,7 +497,7 @@ void intersectAspenCluster(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leafBas
   float quake = sin(3.0 * tauP + seed * TAU + center.x * 0.4 + center.z * 0.3);
 
   // Explicit individual leaf-blade & twiglet lamina pass for close foreground & macro inspection!
-  float lamRange = refDetail ? 48.0 : 25.0;
+  float lamRange = refDetail ? 34.0 : 19.0;
   if (!shadowPass && nearT < lamRange) {
     float lt = t;
     vec3 ln, la;
@@ -484,8 +512,8 @@ void intersectAspenCluster(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leafBas
       matId = 2;
       return;
     }
-    // Very close sprays remain genuinely lacy (transparent sky gaps between leaf blades!)
-    if (nearT < lamRange * 0.68) return;
+
+
   }
 
   float at = nearT;
@@ -501,12 +529,13 @@ void intersectAspenCluster(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leafBas
     if (j >= steps || at >= farT) break;
     radial = b + at * a;
     pos = o + v * at;
+    pos -= center;
     vec2 field = pos.xz * 2.0 + pos.y * vec2(0.66, -0.78);
-    float clump = 0.50 * vnoise(field * 2.3 + seed * 13.0) +
+    float clump = 0.50 * vnoise(field * 3.9 + seed * 13.0) +
                   0.32 * vnoise((pos.xy + pos.z * 0.48) * 6.2 + seed * 7.0) +
                   0.18 * vnoise((pos.zy - pos.x * 0.42) * 12.8 + seed * 3.0);
     // Airy coin-like quaking aspen leaf texture with crisp sky gaps between twigs
-    float leafCoin = vnoise(pos.xz * 13.0 + pos.y * 10.5 + vec2(quake * 0.32, -quake * 0.24));
+    float leafCoin = foliageField(pos*vec3(25.,30.,26.)+seed*5.);
     float micro = (1.0 - band(28.0, 125.0, at)) * (leafCoin - 0.5);
     float r2 = dot(radial, radial);
     // Feathery multi-lobed branchlet silhouette breaks up spherical puffball contours!
@@ -514,8 +543,9 @@ void intersectAspenCluster(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leafBas
     float lobe = 0.22 * sin(ang * 5.0 + seed * 17.0 + radial.y * 2.8) +
                  0.14 * cos(ang * 3.0 - seed * 9.0) +
                  0.10 * sin(ang * 7.0 + seed * 23.0);
-    float fill = 1.0 - r2 + lobe * length(radial);
-    if (fill > 0.44 + (clump - 0.44) * 1.68 + micro * 0.78) {
+    float tuft = foliageField(pos*4.9+seed*4.);
+    float fill = .845 - r2 + .69*lobe * length(radial) + .83*(tuft-.5);
+    if (fill > 0.47 + (clump - 0.44) * 1.30 + micro * .91) {
       found = true;
       leaves = clump + 0.48 * micro;
       coin = leafCoin;
@@ -526,16 +556,16 @@ void intersectAspenCluster(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leafBas
   if (!found) return;
 
   vec3 gN = normalize(radial / radii);
-  vec2 f = pos.xz + pos.y * vec2(0.55, -0.70);
+
   // Quaking leaf normal perturbation makes sunlit leaves flutter & glint in the 3-second loop
-  vec3 leafPerturb = vec3(vnoise(f * 9.0 + 8.0 + quake * 0.42) - 0.5,
-                          vnoise(pos.xy * 9.4 - quake * 0.34) - 0.42,
-                          vnoise(f * 8.6 + 19.0 + quake * 0.38) - 0.5);
-  norm = normalize(gN + 2.45 * leafPerturb);
+  vec3 leafPerturb = vec3(foliageField(pos*21.+seed+quake*.10) - 0.5,
+                          foliageField(pos.yzx*23.+seed*6.-quake*.08) - 0.42,
+                          foliageField(pos.zxy*19.+19.+quake*.1) - 0.5);
+  norm = normalize(gN + mix(2.61,.68,band(.035,.15,at/uResolution.y)) * leafPerturb);
   float outer = sat(0.48 * length(radial) + 0.52 * (radial.y * 0.5 + 0.5));
   // Rich sunlit leaf-coin value variation (bright luminous gold tips, darker shadowed inner twigs)
-  vec3 tint = mix(leafBase * 0.55, leafBase * vec3(1.30, 1.24, 0.88), sat(leaves * 0.65 + outer * 0.52));
-  albedo = tint * (0.50 + 0.80 * sat(leaves) + 0.30 * coin);
+  vec3 tint = mix(leafBase * 0.41, leafBase * vec3(1.30, 1.24, 0.88), sat(leaves * 0.65 + outer * 0.52));
+  albedo = tint * (0.44 + 0.67 * sat(leaves) + 0.56 * coin);
   occl = sat(0.24 + 0.76 * outer) * (0.58 + 0.42 * crownU);
   shimmer = band(0.52, 0.88, coin) * (0.5 + 0.5 * quake);
   matId = 2; // trembling aspen foliage
@@ -545,6 +575,9 @@ void intersectAspenCluster(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leafBas
 void visitAspenCell(vec3 o, vec3 v, vec2 id, float maxRange, float tauP, bool shadowPass, bool refDetail,
                     inout float t, inout vec3 norm, inout vec3 albedo, inout int matId,
                     inout float occl, inout float shimmer, inout vec3 diag1, inout vec3 diag2) {
+  vec2 cp=(id+.5)*TREE_CELL-o.xz;
+  float lambda=clamp(dot(cp,v.xz)/max(dot(v.xz,v.xz),1e-6),0.,min(t,maxRange));
+  if(length(cp-lambda*v.xz)>8.5 || o.y+lambda*v.y>105.)return;
   AspenInst tr = getAspen(id);
   if (!tr.valid) return;
 
@@ -567,65 +600,52 @@ void visitAspenCell(vec3 o, vec3 v, vec2 id, float maxRange, float tauP, bool sh
 
   vec3 origin = vec3(tr.root.x, tr.base, tr.root.y);
   // Seamless 3-second wind sway (integer harmonics of tauP)
-  float wPhase = tauP - dot(tr.root, vec2(0.055, 0.042)) + tr.instHash * TAU;
+  float wPhase = tauP - dot(tr.root, vec2(0.26, 0.094)) + tr.instHash * .74;
   vec2 sway = vec2(sin(wPhase) + 0.30 * sin(2.0 * wPhase + 0.8),
-                   0.55 * cos(wPhase + 0.5)) * (0.022 * tr.h);
+                   0.55 * cos(wPhase + 0.5)) * ((0.012+.006*tr.instHash) * tr.h);
   // Organic trunk crook in lower half so trunks look wild rather than rigid poles
-  vec2 crook = (hash22(id + 511.0) - 0.5) * 0.56;
+  vec2 crook = (hash22(id + 511.0) - 0.5) * 0.85;
   vec3 midTrunk = origin + vec3(tr.lean.x * tr.h * 0.45 + crook.x, tr.h * 0.48, tr.lean.y * tr.h * 0.45 + crook.y);
   vec3 crownTop = origin + vec3(tr.lean.x * tr.h + sway.x, tr.h, tr.lean.y * tr.h + sway.y);
 
   float prevT = t;
-  float rTrunk = 0.078 + 0.115 * tr.ageRank;
+  float rTrunk = (0.044 + 0.105 * tr.ageRank)*mix(.85,1.19,hash12(id+49.82));
   // Dark fissured root-collar flare anchoring chalk-white trunk firmly into moraine leaf litter
-  intersectAspenLimb(o, v, origin - vec3(0.0, 0.45, 0.0), origin + vec3(crook.x * 0.12, 0.55, crook.y * 0.12),
-                     rTrunk * 1.48, rTrunk * 1.06, vec3(0.11, 0.10, 0.09), tr.instHash, true,
+  intersectAspenLimb(o, v, origin - vec3(0.0, 0.45, 0.0), origin + vec3(crook.x * 0.12, 0.38 + .48*tr.instHash, crook.y * 0.12),
+                     rTrunk * 1.48, rTrunk * 1.06, tr.barkCol, tr.instHash, true,
                      t, norm, albedo, matId, occl);
   // Two-segment gently curved chalk-white trunk
-  intersectAspenLimb(o, v, origin + vec3(crook.x * 0.08, 0.35, crook.y * 0.08), midTrunk,
+  intersectAspenLimb(o, v, origin + vec3(crook.x * 0.08, 0.24, crook.y * 0.08), midTrunk,
                      rTrunk * 1.08, rTrunk * 0.68, tr.barkCol, tr.instHash, true,
                      t, norm, albedo, matId, occl);
-  intersectAspenLimb(o, v, midTrunk - vec3(0.0, 0.08, 0.0), mix(midTrunk, crownTop, 0.78),
+  intersectAspenLimb(o, v, midTrunk - vec3(0.0, 0.08, 0.0), mix(midTrunk, crownTop, 0.92),
                      rTrunk * 0.68, rTrunk * 0.18, tr.barkCol, tr.instHash + 0.5, false,
                      t, norm, albedo, matId, occl);
 
-  // Clonal twin sucker stem sprouting from the same rootstock (~32% of stems — authentic aspen habit!)
-  if (!shadowPass && startT < 75.0 && tr.instHash > 0.68) {
+  // Clonal twin sucker stem sprouting from the same rootstock (~9% of stems — authentic aspen habit!)
+  if (!shadowPass && startT < 75.0 && tr.instHash > 0.91) {
     float twAng = tr.instHash * 27.3;
     vec2 twDir = vec2(cos(twAng), sin(twAng));
     vec3 twBase = origin + vec3(twDir.x * 0.24, -0.35, twDir.y * 0.24);
-    vec3 twTop = origin + vec3(twDir.x * (0.95 + 0.4 * tr.ageRank) + sway.x * 0.7,
+    vec3 twTop = origin + vec3(twDir.x * (0.55 + 0.34 * tr.ageRank) + sway.x * 0.7,
                                tr.h * (0.64 + 0.16 * hash12(id + 77.0)),
-                               twDir.y * (0.95 + 0.4 * tr.ageRank) + sway.y * 0.7);
-    intersectAspenLimb(o, v, twBase, twTop, rTrunk * 0.68, rTrunk * 0.14, tr.barkCol,
+                               twDir.y * (0.55 + 0.34 * tr.ageRank) + sway.y * 0.7);
+    intersectAspenLimb(o, v, twBase, twTop, rTrunk * 0.54, rTrunk * 0.08, tr.barkCol*.73,
                        tr.instHash + 0.83, true, t, norm, albedo, matId, occl);
   }
 
-  // Upward-reaching secondary V-forks visible through the airy autumn aspen canopy
-  float forkDist = refDetail ? 145.0 : 68.0;
-  int nForks = (!shadowPass && startT < forkDist) ? 4 : 0;
-  for (int f = 0; f < 4; f++) {
-    if (f >= nForks) break;
-    float fa = float(f) * 1.72 + tr.instHash * TAU;
-    vec2 fDir = vec2(cos(fa), sin(fa));
-    vec3 fStart = mix(midTrunk, crownTop, 0.08 + 0.20 * float(f));
-    float fLen = tr.crownR * (0.60 + 0.22 * hash12(id + float(f) * 7.3));
-    vec3 fEnd = fStart + vec3(fDir.x * fLen * 0.54 + sway.x * 0.45, fLen * 0.86, fDir.y * fLen * 0.54 + sway.y * 0.45);
-    intersectAspenLimb(o, v, fStart, fEnd, rTrunk * 0.40, rTrunk * 0.12, tr.barkCol,
-                       tr.instHash + float(f) * 0.31, false, t, norm, albedo, matId, occl);
-  }
-
   // Individualized lacy aspen crown architecture: distinct archetype + off-center sunlight bias per stem
-  // so cohesive clone groups NEVER look like identical repeated crowns!
+  // with an inherited clear-bole height and individual lean.
   vec2 crownBias = (hash22(id + 613.0) - 0.5) * tr.crownR * 0.48;
   float bifAng = tr.instHash * TAU;
   vec2 bifAxis = vec2(cos(bifAng), sin(bifAng));
   int baseCount = 9 + int(floor(hash12(id + 811.0) * 7.0)); // 9..15 sprays per stem
-  int nClusters = shadowPass ? 4 : (startT < (refDetail ? 135.0 : 80.0) ? baseCount : min(baseCount, 7));
+  int nClusters = shadowPass ? 7 : (startT < (refDetail ? 135.0 : 80.0) ? baseCount : min(baseCount, 7));
   for (int k = 0; k < 15; k++) {
     if (k >= nClusters) break;
-    float u = (float(k) + 0.25) / float(nClusters);
-    float ang = float(k) * 2.39996 + tr.instHash * TAU;
+    float u = (float(k) + 0.13+.61*hash12(id+float(k)*.93)) / float(nClusters);
+    u=mix(u,u*u*(3.-2.*u),.52*tr.archType);
+    float ang = float(k) * (2.09+.72*tr.archType) + tr.instHash * TAU + 1.47*(hash12(id+float(k)*8.8)-.5);
     float rk = hash12(id + float(k) * 5.7);
 
     // Three distinct silhouette envelopes driven by per-stem archType:
@@ -644,18 +664,41 @@ void visitAspenCell(vec3 o, vec3 v, vec2 id, float maxRange, float tauP, bool sh
       lobeShift = bifAxis * (sideSign * tr.crownR * 0.32 * band(0.25, 0.85, u));
     }
 
-    float spread = tr.crownR * envProfile * (0.50 + 0.52 * rk);
+    float spread = tr.crownR * envProfile * (0.30 + 0.68 * rk)*(1.-.80*band(.76,1.,u));
     float cy = tr.crownBase + (0.94 - tr.crownBase) * u;
     vec3 spine = cy < 0.48 ? mix(origin, midTrunk, cy / 0.48) : mix(midTrunk, crownTop, (cy - 0.48) / 0.52);
-    vec3 cPos = spine + vec3(cos(ang) * spread + crownBias.x * u + lobeShift.x,
+    vec3 cPos = spine + vec3(cos(ang) * spread + (crownBias.x * u + lobeShift.x)*(1.-band(.8,1.,u)),
                              (hash12(id + float(k) * 11.1) - 0.42) * 0.82,
-                             sin(ang) * spread + crownBias.y * u + lobeShift.y);
+                             sin(ang) * spread + (crownBias.y * u + lobeShift.y)*(1.-band(.8,1.,u)));
+    if (!shadowPass && startT < (refDetail ? 165. : 115.) && length(perp)<tr.crownR*1.2+1.) {
+      float h0 = max(.19,cy-.081-.097*rk);
+      vec3 fork = h0<.48 ? mix(origin,midTrunk,h0/.48) : mix(midTrunk,crownTop,(h0-.48)/.52);
+      vec3 crossShoot=vec3(-sin(ang),.3,cos(ang));
+      vec3 elbow=mix(fork,cPos,.37+.28*rk)+crossShoot*(rk-.5)*.42-vec3(0,.32*rk,0);
+      vec3 spur=mix(elbow,cPos,.68)+crossShoot*(.21+.22*rk);
+      spur.y+=.18;
+      intersectAspenLimb(o,v,elbow,spur,rTrunk*.102,.005,tr.barkCol*.22,rk,false,t,norm,albedo,matId,occl);
+      vec3 wood=tr.barkCol*mix(.10,.39,rk);
+      intersectAspenLimb(o,v,fork,elbow,rTrunk*.23,rTrunk*.12,wood,rk,false,t,norm,albedo,matId,occl);
+      intersectAspenLimb(o,v,elbow,cPos,rTrunk*.13,.007,wood*.6,rk,false,t,norm,albedo,matId,occl);
+    }
     float rScale = (0.44 + 0.44 * (1.0 - 0.42 * u)) * (0.70 + 0.44 * hash12(id + float(k) * 19.3));
     float ellip = 0.72 + 0.54 * hash12(id + float(k) * 29.1);
-    float vFlat = tr.archType < 0.32 ? 0.125 : 0.095;
+    float vFlat = mix(.076,.144,hash12(id+float(k)*.83))*(1.13-.28*tr.archType);
     vec3 rad = vec3(tr.crownR * 0.48 * ellip, tr.h * vFlat, tr.crownR * 0.48 / ellip) * rScale;
     // Subtle sunlit top-crown warmth shift while strictly preserving the clone's genetic color family
     vec3 sprayCol = mix(tr.leafCol * vec3(0.92, 0.98, 0.95), tr.leafCol * vec3(1.10, 1.04, 0.92), u);
+    // Split the larger masses into diverging sun shoots and shaded laterals.
+    if(!shadowPass && startT < (refDetail?70.:45.)){
+      float side = (rk>.5?1.:-1.);
+      vec3 lateral=vec3(-sin(ang)*side,.24+rk,cos(ang)*side);
+      vec3 tip=cPos+rad*lateral*(.38+.52*rk);
+      vec3 inner=mix(spine,cPos,.61)-vec3(0,.29*rad.y,0);
+      intersectAspenLimb(o,v,cPos,tip,.019,.005,tr.barkCol*.24,rk,false,t,norm,albedo,matId,occl);
+      intersectAspenCluster(o,v,tip,rad*vec3(.62,.63,.56),sprayCol*1.09,tr.instHash+float(k)*.33+.5,u,tauP,false,refDetail,t,norm,albedo,matId,occl,shimmer);
+      intersectAspenCluster(o,v,inner,rad*vec3(.78,.71,.75),sprayCol*.78,tr.instHash+float(k)*.42+.12,u,tauP,false,refDetail,t,norm,albedo,matId,occl,shimmer);
+      rad*=vec3(.82,.62+.36*rk,.80);
+    }
     intersectAspenCluster(o, v, cPos, rad, sprayCol, tr.instHash + float(k) * 0.27, u, tauP, shadowPass, refDetail,
                           t, norm, albedo, matId, occl, shimmer);
   }
@@ -728,20 +771,22 @@ bool traceAspenForest(vec3 o, vec3 v, float limit, float maxRange, float tauP, b
 vec3 skyColor(vec3 v, vec3 sun, float tauP) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = vec3(0.055, 0.175, 0.44);
+  vec3 zenith = vec3(0.043, 0.16, 0.34);
   vec3 horizon = mix(vec3(0.66, 0.74, 0.82), vec3(0.98, 0.78, 0.54), pow(s, 2.4));
   vec3 c = mix(horizon, zenith, pow(sat(y), 0.48));
   c += vec3(0.56, 0.34, 0.14) * pow(s, 5.2) * (1.0 - 0.55 * sat(y));
 
   vec2 q = v.xz / (y + 0.07);
   q = ROT * q * vec2(0.65, 1.38) + vec2(41.0, 9.0);
-  vec2 drift = vec2(0.022 * sin(tauP), 0.014 * cos(tauP));
-  float cl = 0.62 * fbm4(q * 0.72 + drift) + 0.26 * fbm3(q * 2.4 + 3.2) + 0.12 * vnoise(q * 8.0);
-  float clLit = 0.62 * fbm4((q + sun.xz * 0.10) * 0.72 + drift) + 0.26 * fbm3((q + sun.xz * 0.10) * 2.4 + 3.2);
-  float vapor = band(0.50, 0.72, cl) * band(0.015, 0.18, y);
-  float lit = sat(0.48 + 1.85 * (cl - clLit) + 0.42 * pow(s, 2.0));
-  vec3 cShadow = vec3(0.40, 0.48, 0.60);
-  vec3 cLit = vec3(1.26, 1.08, 0.86);
+  vec2 drift = vec2(0.011 * sin(tauP), 0.003 * cos(tauP));
+  q+=drift;
+  q+=.19*vec2(fbm4(q*2.3),fbm3(q*2.9+7.));
+  float cl = 0.55 * fbm4(q * 0.72) + 0.27 * fbm3(q * 2.4 + 3.2) + 0.18 * fbm4(q * 8.0);
+  float clLit = 0.62 * fbm4((q + sun.xz * 0.10) * 0.72) + 0.26 * fbm3((q + sun.xz * 0.10) * 2.4 + 3.2);
+  float vapor = band(0.526, 0.63, cl + .10*(fbm4(q*13.)-.5)) * band(0.015, 0.18, y);
+  float lit = sat(0.34 + 2.65 * (cl - clLit) + 0.42 * pow(s, 2.0));
+  vec3 cShadow = vec3(0.375, 0.429, 0.54);
+  vec3 cLit = vec3(1.45, 1.19, .94);
   c = mix(c, mix(cShadow, cLit, lit), vapor * 0.82);
   c += vec3(0.58, 0.36, 0.15) * pow(s, 28.0) + vec3(2.0, 1.6, 1.05) * band(0.9995, 0.99992, s);
   return c;
@@ -756,7 +801,7 @@ float aspenGroundAO(vec2 q) {
       AspenInst tr = getAspen(cid + vec2(float(i), float(j)));
       if (!tr.valid) continue;
       float d = length(q - tr.root);
-      ao = max(ao, (1.0 - band(0.18, 1.45, d)) * 0.65);
+      ao = max(ao, (1.0 - band(0.12, 1.35, d)) * 0.94);
     }
   }
   return ao;
@@ -770,7 +815,7 @@ vec3 moraineMaterial(vec3 p, vec3 N, float px, CloneInfo ci, float hab) {
 
   // Cured golden-ochre mountain meadow grass, russet bracken, & sagebrush in understory gaps
   vec3 grassGreen = vec3(0.082, 0.122, 0.038);
-  vec3 grassGold = vec3(0.285, 0.210, 0.064);
+  vec3 grassGold = vec3(0.245, 0.162, 0.062);
   vec3 bracken = vec3(0.24, 0.095, 0.035);
   vec3 sage = vec3(0.145, 0.168, 0.118);
   vec3 meadow = mix(grassGreen, grassGold, band(0.26, 0.76, fbm3(q * 0.24)));
@@ -778,13 +823,32 @@ vec3 moraineMaterial(vec3 p, vec3 N, float px, CloneInfo ci, float hab) {
   meadow = mix(meadow, sage, band(0.60, 0.86, fbm3(q * 0.11 + 5.7)) * 0.42);
   // Crisp grass tussocks & wind-combed meadow micro-texture
   float tussock = vnoise(q * vec2(12.5, 6.2)) * 0.6 + vnoise(q * 2.8) * 0.4;
-  meadow *= 0.80 + 0.36 * tussock * detailFade;
+  meadow *= 0.72 + (0.56*tussock+.28*vnoise(q*4.7)) * detailFade;
 
   // Clone-matched fallen aspen leaf litter concentrated underneath clonal canopies!
   vec3 humus = vec3(0.068, 0.048, 0.028);
   float leafFlakes = band(0.30, 0.72, vnoise(ROT * q * vec2(8.5, 12.2))) * detailFade;
-  vec3 litter = mix(humus, ci.autumnCol * 0.64, 0.38 + 0.56 * leafFlakes);
+  vec3 litter = mix(humus, ci.autumnCol * 0.42, 0.22 + 0.61 * leafFlakes);
   vec3 groundCol = mix(meadow, litter, band(0.18, 0.78, hab) * (0.55 + 0.40 * f));
+
+  // Windrows of senescent leaves accumulate in pockets on the lee side.
+  if(px<.03 && N.y>.64){
+    float bed=band(.25,.8,fbm3(q*1.12+.24))*(.33+.67*hab);
+    for(int j=0;j<3;j++){
+      vec2 cellQ=ROT*q*7.2+float(j)*27.13;
+      vec2 index=floor(cellQ);
+      vec3 fleck=hash32(index+2.36);
+      if(fleck.z>bed)continue;
+      vec2 offset=fract(cellQ)-(.27+.46*fleck.xy);
+      float phi=TAU*hash12(index+8.);
+      vec2 uv=mat2(cos(phi),sin(phi),-sin(phi),cos(phi))*offset/(.128+.11*fleck.y);
+      float r=length(uv*vec2(.76,1.+.21*uv.x));
+      float coverage=1.-band(.74,1.12,r);
+      vec3 fallen=mix(vec3(.19,.064,.015),vec3(.71,.39,.044),fleck.x);
+      fallen*=.68+.45*band(-.1,.09,uv.y);
+      groundCol=mix(groundCol,fallen,coverage*(1.-band(.009,.028,px)));
+    }
+  }
 
   // True 3D displaced weathered granite moraine erratic boulders (matches height()!) + dry till scree
   float knobRock = band(0.68, 0.86, fbm3(q * 0.048 + 9.2));
@@ -795,23 +859,29 @@ vec3 moraineMaterial(vec3 p, vec3 N, float px, CloneInfo ci, float hab) {
     float lichen = band(0.54, 0.82, vnoise(q * 3.6 + 5.1)) * band(0.45, 0.88, N.y);
     vec3 boulderCol = mix(vec3(0.18, 0.185, 0.195), vec3(0.38, 0.36, 0.33), fbm3(q * 2.8));
     boulderCol = mix(boulderCol, vec3(0.24, 0.26, 0.11), lichen * 0.62);
+    vec3 face=p*vec3(1.03,1.14,.97);
+    float rind=(.62*foliageField(face*8.2+2.)+.38*foliageField(face.yzx*27.));
+    float fissure=1.-band(.014,.064,abs(foliageField(face*3.8)-.42));
+    boulderCol*=(.49+1.24*rind)*(1.-.44*fissure)*(.49+.51*band(.02,.34,bH));
+    boulderCol+=vec3(.12,.097,.048)*band(.54,.74,rind);
     groundCol = mix(groundCol, boulderCol, band(0.03, 0.16, bH));
   }
 
   // Beyond explicit DDA forest range (~220 m), blend continuous clonal mosaic tapestry onto distant foothills
-  float distTapestry = band(160.0, 260.0, length(q - EYE_HERO.xz)) * (1.0 - band(54.0, 82.0, p.y));
-  vec3 canopyPatch = mix(vec3(0.045, 0.078, 0.042), ci.autumnCol * 0.78, sat(hab * 1.15));
-  groundCol = mix(groundCol, canopyPatch, distTapestry * 0.82);
+  float distTapestry = band(148.0, 213.0, length(q - EYE_HERO.xz)) * (1.0 - band(54.0, 82.0, p.y));
+  vec3 canopyPatch = mix(vec3(0.045, 0.078, 0.042), ci.autumnCol * 0.34, sat(hab * .75));
+  groundCol=mix(groundCol,canopyPatch*(.54+.62*f),distTapestry);
 
   // High rocky alpine ridges & thin early-October snow dusting on far horizon peaks
-  float highRock = band(62.0, 96.0, p.y + 10.0 * (f - 0.5));
+  float highRock = band(52.0, 88.0, p.y + 10.0 * (f - 0.5));
   float cliff = 1.0 - band(0.55, 0.84, N.y);
-  vec3 granite = mix(vec3(0.14, 0.15, 0.175), vec3(0.28, 0.29, 0.31), fbm3(q * 0.08));
+  vec3 granite = mix(vec3(0.060, 0.078, 0.115), vec3(0.205, 0.198, 0.20), fbm3(q * 0.08));
   groundCol = mix(groundCol, granite, sat(max(highRock * 0.86, cliff * band(28.0, 62.0, p.y))));
 
-  float snow = band(92.0, 140.0, p.y + 14.0 * (f - 0.4)) * band(0.50, 0.80, N.y);
+  float snow = band(135., 195., p.y + 43. * (f - 0.4)-18.*N.x) * band(0.68, 0.93, N.y);
   groundCol = mix(groundCol, vec3(0.84, 0.88, 0.93), snow * 0.85);
-  return groundCol;
+  float subalpine=band(152.,236.,length(q-EYE_HERO.xz))*(1.-band(60.,100.,p.y));
+  return mix(groundCol, mix(vec3(.036,.054,.044),vec3(.098,.097,.062),f),subalpine*.78);
 }
 
 // Stephen Hill ACES fitted transform (MIT)
@@ -824,7 +894,7 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
 
-void main() {
+vec3 sampleGrove(vec2 coord) {
   float phase = fract(uTime / 3.0);
   float tauP = TAU * phase;
 
@@ -854,14 +924,14 @@ void main() {
   eye += uSlide * right;
   eye.y = max(eye.y, height(eye.xz) + 1.2);
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(uResolution.y, 1.0);
-  vec3 v = normalize(fwd + 0.52 * (uv.x * right + uv.y * up));
+  vec2 uv = (2.0 * coord - uResolution) / max(uResolution.y, 1.0);
+  vec3 v = normalize(fwd + (effView==1?.43:.44) * (uv.x * right + uv.y * up));
 
   // Lighting modes
   vec3 sunDir = SUN_HERO;
   vec3 sunCol = vec3(2.25, 1.78, 1.22);
-  vec3 skyAmb = vec3(0.24, 0.35, 0.55);
-  vec3 bounceCol = vec3(0.18, 0.15, 0.09);
+  vec3 skyAmb = vec3(0.19, 0.271, 0.42);
+  vec3 bounceCol = vec3(0.146, 0.115, 0.082);
   if (uLight == 1) {
     sunDir = vec3(0.26, 0.90, 0.35);
     sunCol = vec3(1.78, 1.74, 1.66);
@@ -880,7 +950,7 @@ void main() {
   // Primary terrain raymarch
   float t = 0.0, lo = 0.0;
   bool hit = false;
-  float ceiling = 220.0;
+  float ceiling = 310.0;
   if (eye.y > ceiling) {
     t = v.y < 0.0 ? (eye.y - ceiling) / -v.y : FAR + 1.0;
   }
@@ -900,14 +970,20 @@ void main() {
     lo = t;
     float stepScale = uReference ? 0.48 : 1.0;
     float minS = stepScale * max(UNIT * 0.0018, t * (i < (uReference ? 520 : 280) ? 0.0018 : 0.0055));
-    float safeS = min(gap / (0.20 + max(0.0, -v.y) + (uReference ? SLOPE * 1.6 : SLOPE) * length(v.xz)), FAR * 0.015);
+    float safeS = min(gap / (0.14 + max(0.0, -v.y) + (uReference ? SLOPE * 1.6 : (abs(p.z)<140.?1.65:SLOPE)) * length(v.xz)), FAR * 0.015);
     t += max(minS, safeS);
   }
 
   vec3 color = skyColor(v, sun, tauP);
-  float maxForestRange = uReference ? 265.0 : 225.0;
+  float maxForestRange = uReference ? 265.0 : 229.0;
 
-  if (hit) {
+  // Primary aspen forest intersection
+  float fT, fOccl, fShim;
+  vec3 fNorm, fAlb, fDiag1, fDiag2;
+  int fMat;
+  bool treeHit=traceAspenForest(eye, v, hit ? t : FAR, maxForestRange, tauP, false, uReference,
+                       fT, fNorm, fAlb, fMat, fOccl, fShim, fDiag1, fDiag2);
+  if (hit && !treeHit) {
     for (int i = 0; i < 6; i++) {
       float m = 0.5 * (t + lo);
       vec3 pm = eye + m * v;
@@ -918,7 +994,7 @@ void main() {
     vec2 q = p.xz;
     float groundY = height(q);
     float footprint = max(0.0001, t / max(uResolution.y, 1.0));
-    float e = max(UNIT * 0.0015, footprint * 0.78);
+    float e = max(t<35. && moraineErratics(q)>.03?.018:.062, footprint * 1.27);
     vec2 dx = vec2(e, 0.0);
     float hx = height(q + dx) - height(q - dx);
     float hz = height(q + dx.yx) - height(q - dx.yx);
@@ -942,7 +1018,7 @@ void main() {
     float reach = UNIT * 0.025;
     for (int i = 0; i < 40; i++) {
       vec3 a = p + sun * reach;
-      float g = a.y - height(a.xz);
+      float g = a.y - height(a.xz) + .035;
       vis = min(vis, sat(0.5 + g / (UNIT * 0.005 + reach * 0.06)));
       if (vis < 0.01) break;
       reach += clamp(g * 0.58, reach * 0.11 + UNIT * 0.008, reach * 0.28 + UNIT * 0.05);
@@ -956,19 +1032,57 @@ void main() {
       if (traceAspenForest(p + normal * max(0.08, e * 0.7), sun, 38.0, 38.0, tauP, true, false,
                            st, sn, sa, sm, socc, ssh, sd1, sd2)) {
         float penumbra = band(2.0, 24.0, st);
-        vis *= sat(0.28 + 0.26 * penumbra + 0.18 * vnoise(q * 1.8 + st * 0.15));
+        vis *= sat(0.08 + 0.16 * penumbra + 0.10 * vnoise(q * 1.8 + st * 0.15));
       }
     }
 
     float nd = max(dot(normal, sun), 0.0);
     // Warm golden ambient bounce under autumn canopies + trunk-base contact darkening
     vec3 localBounce = mix(bounceCol, ci.autumnCol * 0.24, band(0.25, 0.85, hab) * 0.55);
-    vec3 illum = skyAmb * (0.48 + 0.52 * normal.y) * (1.0 - 0.30 * hab) * (1.0 - 0.55 * rootAO) +
-                 localBounce * (0.6 - 0.4 * normal.y) + sunCol * nd * vis * (1.0 - 0.45 * rootAO);
+    vec3 illum = skyAmb * (0.48 + 0.52 * normal.y) * (1.0 - 0.30 * hab) * (1.0 - 0.83 * rootAO) +
+                 localBounce * (0.6 - 0.4 * normal.y) + sunCol * nd * vis * (1.0 - 0.81 * rootAO);
+    if(t<230.) illum*=.58+.42*band(.29,.69,fbm3((q-p.y*sun.xz/sun.y)*.018+13.));
     color = albedo * illum;
+    // Short bunchgrass and dry seed stems rooted on the local tangent plane.
+    // Trace successively higher sections of stems between the eye and the soil.
+    if (t<46. && normal.y>.62 && moraineErratics(q)<.035 && uDebug==0) {
+      float pitch=max(.17,-v.y*.92-.20*dot(v,normal));
+      float dry=band(.45,1.8,meadowSwale(q));
+      float reachGrass=min(1.55,.36*normal.y/pitch);
+      vec2 along=normalize(v.xz+vec2(.00001));
+      vec2 across=vec2(-along.y,along.x);
+      // Intersect leaning blades on vertical planes through individual tuft roots.
+      for(int k=0;k<22;k++){
+        float stepD=(float(k)+.5)*reachGrass/22.;
+        vec2 foot=q-v.xz*stepD;
+        vec2 lattice=ROT*foot*16.;
+        vec2 id=floor(lattice);
+        vec2 root=(id+.06+.88*hash22(id))*ROT/16.;
+        float seed=hash12(id+13.);
+        float clump=band(.27,.75,fbm3(root*1.33+1.3));
+        float tuftNoise=vnoise(root*5.5+13.);
+        clump*=.32+.88*band(.19,.73,tuftNoise);
+        float H=(.016+.29*clump)*(.43+.73*seed)*(1.-.46*hab);
+        float dh=dot(q-root,along)*pitch/max(.1,length(v.xz)*normal.y);
+        float h=dh/H;
+        if(h<=0.||h>=1.) continue;
+        float sway=.09*sin(tauP-dot(root,vec2(.26,.094)));
+        vec3 straw=mix(vec3(.047,.068,.016),vec3(.48,.28,.085),.04+.32*dry+.35*seed+.28*clump);
+        float x=dot(q-root,across)-dh*h*(sway+.98*(seed-.44)+.50*(tuftNoise-.38));
+        float w=.003*(1.-h*h)+.001;
+        float d=min(abs(x),min(abs(x+.16*dh+.004),abs(x-.23*dh-.006)));
+        float blade=1.-band(.0,w+.52*footprint,d);
+        if(seed>.82 && h>.68){
+          float awn=1.-band(.0,.009+.52*footprint,abs(x)+.0015*sin(h*90.+seed));
+          blade=max(blade,awn*band(.68,.8,h));
+          straw=mix(straw,vec3(.63,.41,.16),.60);
+        }
+        color=mix(color,straw*(illum+vec3(.24,.16,.07)*h)*(.28+.72*h+.29*seed),blade*.79*(1.-band(7.,21.,t)));
+      }
+    }
 
-    float haze = 1.0 - exp(-t / HAZE);
-    vec3 fogCol = mix(vec3(0.52, 0.60, 0.74), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.88, 0.60);
+    float haze = 1.0 - exp(-t / HAZE*(1.+.59*band(175.,550.,t)));
+    vec3 fogCol = mix(vec3(.354,.46,.61), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.86, 0.26);
     color = mix(color, fogCol, haze);
 
     // Terrain diagnostic views
@@ -998,17 +1112,12 @@ void main() {
     color = vec3(0.12, 0.14, 0.18);
   }
 
-  // Primary aspen forest intersection
-  float fT, fOccl, fShim;
-  vec3 fNorm, fAlb, fDiag1, fDiag2;
-  int fMat;
-  if (traceAspenForest(eye, v, hit ? t : FAR, maxForestRange, tauP, false, uReference,
-                       fT, fNorm, fAlb, fMat, fOccl, fShim, fDiag1, fDiag2)) {
+  if(treeHit) {
     vec3 pos = eye + v * fT;
     float diffuse = max(0.0, dot(fNorm, sun));
     float wrapDiff = sat((dot(fNorm, sun) + 0.38) / 1.38);
     // Radiant golden subsurface leaf translucency (signature backlit autumn aspen glow!)
-    float backTrans = fMat == 2 ? (0.18 + 0.82 * pow(sat(dot(v, sun)), 2.6)) * (0.35 + 0.65 * fOccl) : 0.0;
+    float backTrans = fMat == 2 ? (0.09 + 0.91 * pow(sat(dot(v, sun)), 2.6)) * (0.35 + 0.65 * fOccl) : 0.0;
 
     float shadow = 1.0;
     for (int j = 1; j <= 5; j++) {
@@ -1025,21 +1134,30 @@ void main() {
       int sm;
       if (traceAspenForest(pos + fNorm * 0.10 + sun * 0.14, sun, 24.0, 24.0, tauP, true, false,
                            st, sn, sa, sm, socc, ssh, sd1, sd2)) {
-        shadow *= 0.44;
+        shadow *= 0.12;
       }
     }
 
-    vec3 amb = skyAmb * (0.52 + 0.48 * fNorm.y) * fOccl + bounceCol * (0.65 - 0.35 * fNorm.y);
+    vec3 amb = skyAmb * (0.60 + 0.40 * fNorm.y) * fOccl + bounceCol * (0.65 - 0.35 * fNorm.y);
     float dTerm = fMat == 2 ? wrapDiff : diffuse;
+    if(fMat==2){
+      // Subpixel shoots receive a mixture of beam and skylight.
+      float footprint=band(.035,.17,fT/uResolution.y);
+      shadow=mix(shadow,.43+.22*fOccl,footprint*.43);
+      dTerm=mix(dTerm,.53,footprint*.26);
+    }
     // Trembling leaf specular glint
     vec3 hv = normalize(sun - v);
     float leafSpec = fMat == 2 ? pow(max(dot(fNorm, hv), 0.0), 22.0) * fShim * shadow * 0.42 : 0.0;
+    // Broken cloud shadow crosses the near shoulder.
+    float skyWindow=band(.29,.69,fbm3((pos.xz-pos.y*sun.xz/sun.y)*.018+13.));
+    shadow*=.24+.76*skyWindow;
     vec3 treeCol = fAlb * (amb + shadow * sunCol * (0.14 + 0.86 * dTerm) * fOccl) +
                    fAlb * sunCol * vec3(1.45, 1.15, 0.45) * backTrans * shadow * 0.68 +
                    sunCol * leafSpec;
 
     float haze = 1.0 - exp(-fT / HAZE);
-    vec3 fogCol = mix(vec3(0.52, 0.60, 0.74), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.88, 0.60);
+    vec3 fogCol = mix(vec3(.354,.46,.61), skyColor(vec3(v.x, 0.045, v.z), sun, tauP) * 0.86, 0.26);
     color = mix(treeCol, fogCol, haze);
 
     if (uDebug == 1) {
@@ -1061,5 +1179,13 @@ void main() {
     float g = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
     srgb = vec3(g);
   }
-  fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
+  return clamp(srgb,0.,1.);
+}
+void main(){
+  vec3 sum=vec3(0.);
+  for(int i=0;i<3;i++){
+    vec2 tap=i==0?vec2(-.31,-.20):i==1?vec2(.32,-.16):vec2(-.01,.36);
+    sum+=sampleGrove(gl_FragCoord.xy+tap);
+  }
+  fragColor=vec4(sum/3.,1.);
 }

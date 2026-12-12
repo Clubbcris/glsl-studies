@@ -4,6 +4,9 @@
 // A split billet on a hearth: fissured charcoal, a narrow pyrolysis zone and exposed oak.
 // uResolution in framebuffer pixels. Optional uTime in seconds; zero shows an intermediate stage.
 precision highp float;
+precision highp int;
+uniform int uLightMode, uCamMode;
+// ACES fit by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
 uniform vec2 uResolution;
 uniform float uTime;
 out vec4 fragColor;
@@ -38,29 +41,11 @@ float gauss(float v) { return exp(-v*v); }
 
 mat2 rot(float a) { return mat2(cos(a),sin(a),-sin(a),cos(a)); }
 
-float pixel() { return 2.0/min(uResolution.x,uResolution.y); }
+float pixel() { return (uCamMode==1?.82:2.0)/min(uResolution.x,uResolution.y); }
 
 vec2 screen() { return (gl_FragCoord.xy-.5*uResolution)*pixel(); }
 
 float inside(float d) { return 1.0-smoothstep(-.65*pixel(),.65*pixel(),d); }
-
-float bump(float h) {
-    vec2 g=vec2(dFdx(h),dFdy(h))/pixel();
-    return dot(normalize(vec3(-g,1)),normalize(vec3(-.52,.69,.74)));
-}
-
-vec3 stone(vec2 p) {
-    float fleck=fbm(p*42.0), strata=fbm(p*vec2(3.3,15.0));
-    float vein=abs(sin(3.2*p.y+1.8*p.x+3.8*fbm(p*2.1)+.8*strata));
-    vec3 c=mix(vec3(.185,.215,.223),vec3(.39,.404,.393),strata);
-    c*=.73+.45*fleck;
-    c+=vec3(.18,.157,.128)*exp(-vein*40.0);
-    return c;
-}
-
-vec4 finish(vec3 color) {
-    return vec4(clamp(color,0.0,1.0),1.0);
-}
 
 vec3 charCells(vec2 p) {
     vec2 k=floor(p);
@@ -72,44 +57,102 @@ vec3 charCells(vec2 p) {
     }
     return vec3(sqrt(second)-sqrt(first),sqrt(first),seed);
 }
-void main() {
-    vec2 p=screen(), q=rot(-.23)*(p-vec2(.01,-.017));
-    float fibers=fbm(q*vec2(3.2,36.0)), grit=fbm(q*73.0);
-    // The upper face drops onto a split sidewall with a ragged lower edge.
-    float top=.48+.078*sin(q.x*2.8)+.045*(fbm(vec2(q.x*8.0,3))-.5);
-    float edge=-.36+.043*sin(q.x*4.0)+.059*(fbm(vec2(q.x*6.0,7))-.5);
-    float base=edge-.185-.028*noise2(vec2(q.x*21.0,3.7));
-    vec3 col=stone(p*1.8)*vec3(.66,.60,.54);
-    col*=1.0-.46*gauss((q.y-base+.029)/.057);
-    float face=inside(q.y-top)*inside(edge-q.y);
-    float side=inside(q.y-edge)*inside(base-q.y);
-    float knot=length((q-vec2(.56,.035))*vec2(.86,2.8));
-    float grainCoord=q.y+.061*sin(q.x*2.8+q.y)+.098*exp(-knot*3.5)+.019*(fibers-.5);
-    float annual=119.0*grainCoord+.91*sin(34.0*grainCoord)+2.5*exp(-knot*2.9)*sin(knot*15.0);
-    float grain=smoothstep(-.40,.94,sin(annual));
-    vec3 oak=mix(vec3(.50,.267,.136),vec3(.80,.559,.32),.39+.37*fibers+.22*grain);
-    float vessels=fbm(q*vec2(19.0,225.0));
-    oak*=.87+.19*vessels+.09*grit;
-    oak-=vec3(.12,.093,.060)*smoothstep(.56,.79,vessels)*(.32+.68*grain);
-    oak*=1.0-.33*gauss((knot-.142)/.022)-.46*gauss(knot/.073);
-    float f=q.x+.31*q.y+.15*sin(5.1*q.y)+.29*(fbm(q*5.1)-.5)-.19*(1.0-exp(-.20*max(uTime,0.0)));
-    oak*=.48+.52*smoothstep(-.02,.25,f);
-    vec3 cells=charCells(q*vec2(6.5,12.0)+.54*vec2(fibers,fbm(q*9.0)));
-    float gap=cells.x, crack=exp(-gap*17.0);
-    float edgeLift=smoothstep(.012,.22,gap);
-    float h=.021*edgeLift+.010*grit+.004*grain;
-    float ash=fbm(q*7.2);
-    vec3 coal=mix(vec3(.093,.087,.083),vec3(.32,.304,.273),smoothstep(.32,.74,ash+.14*(cells.z-.5)));
-    coal*=.54+.56*bump(h)+.14*grain;
-    coal*=1.0-.83*crack;
-    float ember=exp(-abs(f+.10)*6.8)*(.24+.76*smoothstep(.23,.73,ash));
-    coal+=vec3(1.03,.257,.038)*pow(crack,.89)*ember;
-    coal+=vec3(.64,.107,.011)*exp(-gap*5.0)*ember*.33;
-    vec3 surface=mix(oak,coal,inside(f));
-    surface+=vec3(.61,.167,.034)*exp(-abs(f)*104.0)*(.20+.80*grit);
-    vec3 sidewall=surface*(.54+.10*fbm(q*vec2(4,95)));
-    col=mix(col,sidewall,side);
-    col=mix(col,surface,face);
-    col+=vec3(.11,.094,.068)*gauss((q.y-edge)/.006)*(.37+.63*fibers);
-    fragColor=finish(col);
+float sat(float x){return clamp(x,0.,1.);}
+vec3 develop(vec3 c){
+    c=max(c,vec3(.002));
+    c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
+    c=pow(min(c,vec3(1)),vec3(.45455));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    return c;
+}
+struct Sample {
+    float height,face,base,top,mask,carbon,dust,grit,wood,seed,open,f,ash,vein;
+    vec3 oak;
+};
+Sample billet(vec2 q){
+    float x=q.x,y=q.y;
+    float worn=1.-smoothstep(-.72,.03,x);
+    float flake=fbm(vec2(23.*x,6.));
+    float edge=-.365+.082*worn+.054*(fbm(vec2(x*4.,.8))-.5)+(.027+.067*worn)*(flake-.5);
+    float top=.565-.095*worn+.16*(fbm(vec2(x*4.,7.))-.5)+(.028+.063*worn)*(fbm(vec2(x*26.,3.))-.5);
+    float base=edge-.241+.038*(fbm(vec2(x*14.,2.))-.5);
+    float face=smoothstep(-.009,.012,y-edge);
+    float mask=inside(y-top)*inside(base-y);
+    // Deflect the split fibres around the embedded branch.
+    vec2 k=rot(.09)*(q-vec2(.74,.164))*vec2(5.65,11.);
+    k.y+=.16*k.x*k.x/(1.+dot(k,k));
+    float r=length(k)+.36*(fbm(k*2.)-.5)+.08*(fbm(k*8.)-.5);
+    float g=y+.042*sin(3.2*x+2.*y)+.073*(fbm(q*vec2(1.9,5.))-.5);
+    g-=.084*k.y*exp(-.65*r*r);
+    g=mix(y-.15*(edge+.4),g,face);
+    vec2 uv=vec2(x,g);
+    float wood=fbm(uv*vec2(4,65));
+    float ring=14.*g+1.75*noise2(vec2(5.*g,1.3))+.23*wood;
+    float late=gauss((fract(ring)-.5)*6.);
+    float fibre=fbm(uv*vec2(17,283));
+    float pore=smoothstep(.56,.83,fibre+.09*late);
+    float burl=1.-smoothstep(.77,1.13,r);
+    float scar=gauss((k.y+.084*sin(5.*k.x)+.14*(wood-.5))/(.013+.072*gauss(k.x*2.1)))*gauss(k.x*.85);
+    float tint=.25+.75*wood+.35*fibre-.19*late-.35*pore;
+    tint=mix(tint,.08+.37*r+.25*noise2(vec2(r*12.,k.y))+.17*fibre,burl);
+    tint*=1.-.54*gauss((r-.84)*11.);
+    tint*=1.-.87*scar;
+    vec3 oak=vec3(.49,.229,.084)*tint*tint;
+    float grit=fbm(q*145.);
+    float ash=fbm(q*vec2(5.2,8.4));
+    float vein=fbm(q*vec2(3.,44.));
+    float f=x+.29*y+.32*(ash-.5)+.33*(vein-.5)+.16*sin(6.*y)+.065*(grit-.5);
+    float carbon=1.-smoothstep(-.045,.026,f);
+    oak*=mix(vec3(.064,.022,.014),vec3(1),smoothstep(-.04,.38,f));
+    // Shrinkage breaks the shell in two scales.
+    vec2 a=vec2(x,y+.034*sin(4.*x)+.024*(vein-.5));
+    vec3 cell=charCells(a*vec2(4.35,8.1)+vec2(ash*1.21+.24*grit,.15*wood+.49*fbm(q*11.)));
+    vec3 sub=charCells(a*vec2(8.,23.)+.39*vec2(vein,ash)+.083*vec2(grit,wood));
+    float gap=cell.x;
+    float split=exp(-gap*(12.+8.*wood));
+    float check=exp(-sub.x*12.)*smoothstep(.26,.66,vein);
+    float open=sat(1.49*split+.87*check);
+    float dust=smoothstep(.43,.72,ash+.23*(cell.z-.5)+.22*(grit-.5))*smoothstep(.02,.58,-f);
+    float h=.022*smoothstep(.0,.32,gap)+.009*cell.z+.003*grit+.006*vein-.007*check+.001*fibre;
+    h=mix(.008*wood+.0014*fibre-.0011*pore-.001*late-.008*scar,h,carbon);
+    return Sample(h,face,base,top,mask,carbon,dust,grit,wood,cell.z,open,f,ash,vein,oak);
+}
+vec3 render(vec2 offset){
+    vec2 p=screen()+offset*pixel(), q=rot(-.243)*p;
+    if(uCamMode==1) q+=vec2(-.08,-.12);
+    float t=6.2831853*fract(uTime/3.);
+    vec3 L=normalize(uLightMode==2?vec3(-1,.22,.19):uLightMode==3?vec3(.2,1,.33):vec3(-.42,.75,.77));
+    Sample m=billet(q);
+    float x=q.x,y=q.y,face=m.face,base=m.base,top=m.top,mask=m.mask,carbon=m.carbon;
+    float dust=m.dust,grit=m.grit,wood=m.wood,open=m.open,f=m.f,ash=m.ash,vein=m.vein;
+    vec3 oak=m.oak;
+    float e=max(.0016,pixel()*.94);
+    vec2 grad=vec2(billet(q+vec2(e,0)).height,billet(q+vec2(0,e)).height)-m.height;
+    vec3 n=normalize(vec3(-grad,e));
+    n.yz=rot(1.24*(1.-face))*n.yz;
+    float light=max(0.,dot(n,L));
+    float gloss=pow(max(dot(n,normalize(L+vec3(0,0,1))),0.),18.);
+    vec3 coal=mix(vec3(.024,.026,.031)*(.54+m.seed),vec3(.19,.18,.16),dust);
+    coal*=.5+.95*grit+.24*wood;
+    vec3 c=mix(oak,coal,carbon)*(vec3(.25,.29,.36)+light*1.04);
+    c+=vec3(.73,.83,1)*gloss*mix(.026,.061,carbon)*(.25+grit);
+    c*=(.46+.54*face)*(1.-.92*carbon*open);
+    // A draft reaches successive pockets along the front.
+    float wave=.5+.5*cos(t-5.7*y+3.*ash-4.4*x-3.6);
+    float heat=exp(-abs(f+.16)*4.6)*(.093+1.24*wave*wave)*(.12+1.35*vein)*(.34+1.23*grit);
+    float hot=heat*carbon*(open*open+.06*open+.01);
+    float emit=uLightMode==1?0.:1.;
+    c+=emit*(vec3(3.18,.295,.01)*hot+vec3(.9,.55,.09)*hot*hot+
+        vec3(.11,.011,.002)*heat*(.36+open));
+    float d=max(base-y,y-top);
+    float stone=fbm(p*6.)+.44*fbm(p*63.)+.24*(fbm(p*172.)-.5);
+    vec3 hearth=vec3(.038,.045,.054)*stone*stone*(.09+.91*smoothstep(.0,.31,d));
+    hearth+=emit*vec3(.064,.008,.001)*exp(-max(0.,d)*8.-abs(x+.18)*4.)*(.61+.39*cos(t-5.7*clamp(y,base,top)-1.4));
+    c=mix(hearth,c,mask);
+    c*=1.-.45*smoothstep(.46,1.74,length(p));
+    return develop(c);
+}
+void main(){
+    vec2 jitter=vec2(.17,.27);
+    fragColor=vec4(.5*(render(-jitter)+render(jitter)),1.);
 }

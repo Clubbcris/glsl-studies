@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-granular-lib-07-coarse-sea-salt-hopper-flakes
 precision highp float;
 precision highp int;
 
@@ -9,29 +10,15 @@ uniform int uLightMode;
 uniform int uCamMode;
 
 out vec4 fragColor;
-
-// -----------------------------------------------------------------------------
-// Math & Procedural Noise Utilities
-// -----------------------------------------------------------------------------
-float hash11(float p) {
-    p = fract(p * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
-}
-
+// Coarse sea salt hopper flakes | granular/07 | original study 1c02d7a
+// David Hoskins hash and Krzysztof Narkowicz ACES fit, see THIRD_PARTY_NOTICES.md.
+// Static deposition parameters: rim centre and radii, local axes, depth and seed ratio.
+// The shell and all growth details are constructed procedurally along the viewing ray.
 float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
 }
-
-float hash13(vec3 p3) {
-    p3 = fract(p3 * 0.1031);
-    p3 += dot(p3, p3.zyx + 31.32);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
 float noise2D(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
@@ -42,28 +29,6 @@ float noise2D(vec2 p) {
     float d = hash12(i + vec2(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
-
-float noise3D(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    vec3 u = f * f * (3.0 - 2.0 * f);
-    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
-    float nx00 = mix(n000, n100, u.x);
-    float nx10 = mix(n010, n110, u.x);
-    float nx01 = mix(n001, n101, u.x);
-    float nx11 = mix(n011, n111, u.x);
-    float nxy0 = mix(nx00, nx10, u.y);
-    float nxy1 = mix(nx01, nx11, u.y);
-    return mix(nxy0, nxy1, u.z);
-}
-
 float fbm2(vec2 p) {
     float v = 0.0;
     float a = 0.5;
@@ -75,567 +40,6 @@ float fbm2(vec2 p) {
     }
     return v;
 }
-
-float fbm3(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 3; i++) {
-        v += a * noise3D(p);
-        p = p * 2.07 + vec3(13.7, 29.3, 7.1);
-        a *= 0.5;
-    }
-    return v;
-}
-
-mat2 rot2(float a) {
-    float s = sin(a), c = cos(a);
-    return mat2(c, -s, s, c);
-}
-
-vec3 rotEuler(vec3 p, vec3 r) {
-    p.xz = rot2(r.y) * p.xz;
-    p.yz = rot2(r.x) * p.yz;
-    p.xy = rot2(r.z) * p.xy;
-    return p;
-}
-
-// -----------------------------------------------------------------------------
-// Maldon Hollow Stepped Pyramidal Hopper Crystal SDF
-// Exact thin-walled open-bottom 4-step cubic pyramid with crisp 90-deg edges
-// -----------------------------------------------------------------------------
-float sdOpenStep(float r, float y, float ro, float topY) {
-    vec2 d = vec2(r - ro, y - topY);
-    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
-}
-
-float sdHopperCrystal(vec3 p, float w, float h, float wall, float aspect) {
-    // Slightly rectangular natural halite aspect while preserving crisp 90-deg corners
-    float r = max(abs(p.x), abs(p.z) * aspect);
-
-    // 4 concentric cubic stepped terraces (open at bottom y=0)
-    float d0 = sdOpenStep(r, p.y, w * 1.00, h * 0.27);
-    float d1 = sdOpenStep(r, p.y, w * 0.76, h * 0.52);
-    float d2 = sdOpenStep(r, p.y, w * 0.52, h * 0.77);
-    float d3 = sdOpenStep(r, p.y, w * 0.27, h * 1.00);
-    float dSteps = min(min(d0, d1), min(d2, d3));
-
-    // Thin hollow shell around the stepped pyramid, clipped cleanly at y = 0
-    float bev = 0.0028 * w;
-    float dShell = abs(dSteps) - (wall - bev);
-    vec2 q = vec2(dShell, -p.y + bev);
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - bev;
-    return d;
-}
-
-// Smaller secondary cubic/stepped flake for dense mound texture
-float sdMiniHopper(vec3 p, float w, float h, float wall) {
-    float r = max(abs(p.x), abs(p.z));
-    float d0 = sdOpenStep(r, p.y, w * 1.00, h * 0.36);
-    float d1 = sdOpenStep(r, p.y, w * 0.64, h * 0.70);
-    float d2 = sdOpenStep(r, p.y, w * 0.32, h * 1.00);
-    float dSteps = min(d0, min(d1, d2));
-    float bev = 0.003 * w;
-    vec2 q = vec2(abs(dSteps) - (wall - bev), -p.y + bev);
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - bev;
-}
-
-// -----------------------------------------------------------------------------
-// Scene Layout: Mound Core + Hero Hopper Flakes + Scattered Rim Flakes
-// -----------------------------------------------------------------------------
-float evalFlake(vec3 p, vec3 pos, vec3 ang, float w, float h, float wall, float aspect, float curD) {
-    float boundR = length(vec2(w * 1.45, h)) + wall + 0.02;
-    vec3 q = p - pos;
-    float lb = length(q) - boundR;
-    if (lb >= curD) return curD;
-    q = rotEuler(q, ang);
-    q.y += h * 0.38;
-    return min(curD, sdHopperCrystal(q, w, h, wall, aspect));
-}
-
-float evalMiniFlake(vec3 p, vec3 pos, vec3 ang, float w, float h, float wall, float curD) {
-    float boundR = length(vec2(w * 1.45, h)) + wall + 0.015;
-    vec3 q = p - pos;
-    float lb = length(q) - boundR;
-    if (lb >= curD) return curD;
-    q = rotEuler(q, ang);
-    q.y += h * 0.38;
-    return min(curD, sdMiniHopper(q, w, h, wall));
-}
-
-// Faceted crystalline inner mound core so gaps between flakes reveal dense halite crystals
-float sdMoundCore(vec3 p, float openT) {
-    float rad = mix(0.86, 0.74, openT);
-    float hgt = mix(0.46, 0.28, openT);
-
-    float r = length(p.xz);
-    float lb = length(p - vec3(0.0, hgt * 0.35, 0.0)) - (rad + 0.18);
-    if (lb > 0.25) return lb;
-
-    // Conical mound profile with subtle natural slump
-    float profile = hgt * exp(-1.65 * (r * r) / (rad * rad)) - 0.04;
-
-    // Crystalline stepped cubic facets carved into the core
-    vec3 fp = p * 7.5;
-    vec3 fp1 = rotEuler(fp, vec3(0.35, 0.65, 0.22));
-    vec3 fp2 = rotEuler(fp * 1.45 + vec3(2.3, 1.1, 4.7), vec3(-0.42, 1.15, -0.30));
-    float c1 = max(abs(fract(fp1.x) - 0.5), max(abs(fract(fp1.y) - 0.5), abs(fract(fp1.z) - 0.5)));
-    float c2 = max(abs(fract(fp2.x) - 0.5), max(abs(fract(fp2.y) - 0.5), abs(fract(fp2.z) - 0.5)));
-    float facet = (0.5 - min(c1, c2 * 0.92)) * 0.085;
-
-    float dCone = (p.y - (profile + facet)) * 0.72;
-    float dClip = max(dCone, r - (rad + 0.06));
-    return max(dClip, -p.y);
-}
-
-float mapHero(vec3 p) {
-    float openT = clamp(uOpen, 0.0, 1.0);
-    float easeOpen = openT * openT * (3.0 - 2.0 * openT);
-
-    // Global bounding sphere for entire salt mound + scattered rim flakes
-    float globalBound = length(p - vec3(0.0, 0.32, 0.0)) - 2.45;
-    if (globalBound > 0.35) return globalBound;
-
-    float d = 1e5;
-
-    // 1. Crystalline mound core
-    d = min(d, sdMoundCore(p, easeOpen));
-
-    // 2. Hero Crown & Upper-Slope Hollow Hopper Crystals (8 prominent crystals)
-    // These enlarge and fan outward dramatically with uOpen to display hollow stepped interiors
-    float heroScale = mix(1.0, 1.42, easeOpen);
-    float fanOut = mix(1.0, 1.85, easeOpen);
-    float crownDrop = mix(0.0, -0.10, easeOpen);
-
-    // Central-front hero crystal (inverted / tilted cup-up toward camera to showcase hollow stepped interior)
-    d = evalFlake(p,
-        vec3(0.04, 0.45 + crownDrop, 0.24) * vec3(fanOut, 1.0, fanOut),
-        vec3(mix(2.35, 2.18, easeOpen), 0.38, 0.14),
-        0.185 * heroScale, 0.135 * heroScale, 0.015 * heroScale, 0.96, d);
-
-    // Apex hero crystal (apex-up stepped Mayan pyramid silhouette at mound summit)
-    d = evalFlake(p,
-        vec3(-0.08, 0.52 + crownDrop * 0.8, -0.04) * vec3(fanOut * 0.75, 1.0, fanOut * 0.75),
-        vec3(0.24, 0.82, -0.18),
-        0.195 * heroScale, 0.150 * heroScale, 0.015 * heroScale, 1.04, d);
-
-    // Upper-left hero hopper (tilted open face catching key softbox)
-    d = evalFlake(p,
-        vec3(-0.34, 0.36 + crownDrop * 0.6, 0.16) * vec3(fanOut, 1.0, fanOut),
-        vec3(2.45, -0.75, 0.42),
-        0.175 * heroScale, 0.128 * heroScale, 0.014 * heroScale, 0.94, d);
-
-    // Upper-right hero hopper (crisp exterior steps catching rim light)
-    d = evalFlake(p,
-        vec3(0.36, 0.34 + crownDrop * 0.6, 0.12) * vec3(fanOut, 1.0, fanOut),
-        vec3(0.55, 0.48, -0.52),
-        0.180 * heroScale, 0.132 * heroScale, 0.014 * heroScale, 1.05, d);
-
-    // Front-left lower-crown crystal (hollow side facing front-right)
-    d = evalFlake(p,
-        vec3(-0.26, 0.25 + crownDrop * 0.3, 0.44) * vec3(fanOut * 0.92, 1.0, fanOut * 0.92),
-        vec3(2.10, 0.52, -0.35),
-        0.170 * heroScale, 0.122 * heroScale, 0.014 * heroScale, 0.98, d);
-
-    // Front-right lower-crown crystal (apex tilted forward-right)
-    d = evalFlake(p,
-        vec3(0.28, 0.24 + crownDrop * 0.3, 0.42) * vec3(fanOut * 0.92, 1.0, fanOut * 0.92),
-        vec3(0.68, -0.45, 0.32),
-        0.168 * heroScale, 0.124 * heroScale, 0.014 * heroScale, 1.03, d);
-
-    // Back-left crown hopper (backlit translucent showcase)
-    d = evalFlake(p,
-        vec3(-0.28, 0.35 + crownDrop * 0.5, -0.30) * vec3(fanOut * 0.95, 1.0, fanOut * 0.95),
-        vec3(-0.52, 1.15, 0.38),
-        0.182 * heroScale, 0.138 * heroScale, 0.014 * heroScale, 0.97, d);
-
-    // Back-right crown hopper (inverted hollow cup catching backlight)
-    d = evalFlake(p,
-        vec3(0.30, 0.32 + crownDrop * 0.5, -0.28) * vec3(fanOut * 0.95, 1.0, fanOut * 0.95),
-        vec3(2.58, -1.05, -0.28),
-        0.176 * heroScale, 0.130 * heroScale, 0.014 * heroScale, 1.02, d);
-
-    // 3. Mid-Slope & Apron Packed Flakes (12 deterministic golden-angle flakes)
-    if (length(p - vec3(0.0, 0.18, 0.0)) - 1.55 < d) {
-        for (int i = 0; i < 12; i++) {
-            float fi = float(i);
-            float angY = fi * 2.399963 + 0.42;
-            float ringR = mix(0.48, 0.84, fract(fi * 0.37 + 0.15));
-            ringR *= mix(1.0, 1.32, easeOpen);
-
-            float hPos = mix(0.22, 0.075, clamp((ringR - 0.42) / 0.55, 0.0, 1.0));
-            hPos = max(hPos, 0.065);
-            vec3 cPos = vec3(cos(angY) * ringR, hPos, sin(angY) * ringR);
-
-            float sz = mix(0.115, 0.155, hash11(fi * 11.7 + 3.1)) * mix(1.0, 1.16, easeOpen);
-            float sh = sz * mix(0.68, 0.80, hash11(fi * 7.3 + 1.9));
-            float invertFlip = (mod(fi, 2.0) < 0.5) ? 0.0 : 3.14159;
-            vec3 cAng = vec3(
-                invertFlip + (hash11(fi * 5.1) - 0.5) * 1.15,
-                angY + hash11(fi * 9.3) * 3.14,
-                (hash11(fi * 13.7) - 0.5) * 0.95
-            );
-            d = evalMiniFlake(p, cPos, cAng, sz, sh, sz * 0.095, d);
-        }
-    }
-
-    // 4. Scattered Individual Pyramidal Flakes Around the Rim on the Dark Slate Bench (10 flakes)
-    if (p.y < 0.42) {
-        // 3 Hero scattered foreground rim flakes (enlarge slightly with uOpen)
-        float rimScale = mix(1.0, 1.28, easeOpen);
-
-        // Foreground-left crisp inverted hollow pyramid resting on bench
-        d = evalFlake(p,
-            vec3(-0.88, 0.072 * rimScale, 0.82),
-            vec3(3.14159 - 0.06, 0.62, 0.04),
-            0.145 * rimScale, 0.105 * rimScale, 0.012 * rimScale, 0.98, d);
-
-        // Foreground-right upright stepped pyramid standing on its square rim
-        d = evalFlake(p,
-            vec3(0.76, 0.044 * rimScale, 0.88),
-            vec3(0.03, -0.45, -0.02),
-            0.135 * rimScale, 0.102 * rimScale, 0.011 * rimScale, 1.04, d);
-
-        // Front-center-right tilted flake showing stepped side wall & hollow interior
-        d = evalFlake(p,
-            vec3(0.22, 0.056 * rimScale, 1.06),
-            vec3(2.22, 0.35, 0.25),
-            0.128 * rimScale, 0.095 * rimScale, 0.011 * rimScale, 0.95, d);
-
-        // 7 additional scattered rim flakes encircling the mound
-        for (int i = 0; i < 7; i++) {
-            float fi = float(i);
-            float a = fi * 0.92 + 0.18;
-            float rr = mix(1.06, 1.56, hash11(fi * 17.3 + 2.1));
-            rr += easeOpen * 0.16;
-            float sz = mix(0.068, 0.115, hash11(fi * 23.1 + 5.7)) * mix(1.0, 1.15, easeOpen);
-            float sh = sz * 0.74;
-            bool flipped = hash11(fi * 31.7) > 0.45;
-            float yRest = flipped ? sh * 0.62 : sh * 0.38;
-            vec3 pos = vec3(cos(a) * rr, yRest, sin(a) * rr);
-            vec3 ang = vec3(
-                flipped ? 3.14159 - 0.08 : 0.05,
-                a * 1.7 + 0.5,
-                (hash11(fi * 41.3) - 0.5) * 0.18
-            );
-            d = evalMiniFlake(p, pos, ang, sz, sh, sz * 0.10, d);
-        }
-    }
-
-    return d;
-}
-
-float map(vec3 p) {
-    return min(p.y, mapHero(p));
-}
-
-// -----------------------------------------------------------------------------
-// Unit-Weight Tetrahedral Normals (Zero-Bug Rule #1)
-// -----------------------------------------------------------------------------
-vec3 calcNormal(vec3 p) {
-    const float e = 0.0012;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * map(p + k.xyy * e) +
-        k.yyx * map(p + k.yyx * e) +
-        k.yxy * map(p + k.yxy * e) +
-        k.xxx * map(p + k.xxx * e)
-    );
-}
-
-// -----------------------------------------------------------------------------
-// Clean Hero-Only Soft Shadow (Zero-Bug Rule #3)
-// -----------------------------------------------------------------------------
-float calcSoftShadow(vec3 p, vec3 N, vec3 L, float tMax, float k) {
-    vec3 ro = p + N * 0.014;
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 48; i++) {
-        float h = mapHero(ro + L * t);
-        if (h < 0.0005) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > tMax) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// Ambient Occlusion & Subsurface Thickness
-// -----------------------------------------------------------------------------
-float calcAO(vec3 p, vec3 N) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.012 + 0.042 * float(i);
-        float d = map(p + N * h);
-        occ += (h - d) * sca;
-        sca *= 0.72;
-    }
-    return clamp(1.0 - 2.35 * occ, 0.08, 1.0);
-}
-
-// Thin-wall halite subsurface transmittance along light direction
-float calcThicknessSSS(vec3 p, vec3 L) {
-    float s1 = clamp(mapHero(p + L * 0.030) / 0.030, -1.0, 1.0);
-    float s2 = clamp(mapHero(p + L * 0.085) / 0.085, -1.0, 1.0);
-    float s3 = clamp(mapHero(p + L * 0.180) / 0.180, -1.0, 1.0);
-    // Higher value when ray exits thin crystal wall quickly
-    float trans = (s1 * 0.45 + s2 * 0.35 + s3 * 0.20) * 0.5 + 0.5;
-    return clamp(trans, 0.0, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// Studio Sky with Softboxes + Negative-Fill Flags (Zero-Bug Rule #4)
-// -----------------------------------------------------------------------------
-vec3 sampleStudioEnv(vec3 rd, int lightMode) {
-    float y = clamp(rd.y, -1.0, 1.0);
-
-    // Base studio cyclorama gradient (charcoal floor to soft dark-neutral dome)
-    vec3 baseCol = mix(vec3(0.032, 0.034, 0.038), vec3(0.11, 0.118, 0.132), smoothstep(-0.1, 0.75, y));
-    if (lightMode == 1) {
-        baseCol = vec3(dot(baseCol, vec3(0.299, 0.587, 0.114)));
-    }
-
-    // Softbox 1: Main overhead diffused scrim
-    float sbTop = smoothstep(0.55, 0.88, rd.y) * smoothstep(0.65, 0.15, abs(rd.x)) * smoothstep(0.65, 0.15, abs(rd.z));
-    // Softbox 2: Left key softbox
-    vec3 keyBoxDir = (lightMode == 2) ? normalize(vec3(-0.88, 0.24, 0.41)) :
-                     (lightMode == 3) ? normalize(vec3(0.18, 0.44, -0.88)) :
-                                        normalize(vec3(-0.62, 0.68, 0.39));
-    float sbKey = smoothstep(0.78, 0.96, dot(rd, keyBoxDir));
-
-    // Softbox 3: Rim strip-box on opposite side for crisp edge highlights
-    vec3 rimBoxDir = (lightMode == 3) ? normalize(vec3(-0.35, 0.55, -0.76)) :
-                                        normalize(vec3(0.72, 0.42, -0.55));
-    float sbRim = smoothstep(0.82, 0.97, dot(rd, rimBoxDir));
-
-    // Negative-fill flags (black studio gobos on right-front & low-left to carve crystal contrast)
-    float negFlagR = smoothstep(0.60, 0.85, dot(rd, normalize(vec3(0.88, 0.12, 0.46))));
-    float negFlagL = smoothstep(0.68, 0.90, dot(rd, normalize(vec3(-0.82, 0.06, -0.56))));
-    float negMask = 1.0 - 0.78 * max(negFlagR, negFlagL);
-
-    vec3 keyTint = vec3(1.04, 1.00, 0.95);
-    vec3 rimTint = vec3(0.92, 0.97, 1.06);
-    vec3 topTint = vec3(0.98, 0.99, 1.02);
-
-    if (lightMode == 1) {
-        keyTint = vec3(1.0);
-        rimTint = vec3(1.0);
-        topTint = vec3(1.0);
-    } else if (lightMode == 2) {
-        keyTint = vec3(1.08, 0.98, 0.86);
-        rimTint = vec3(0.85, 0.92, 1.05);
-    } else if (lightMode == 3) {
-        keyTint = vec3(1.10, 1.03, 0.94);
-        rimTint = vec3(0.96, 1.00, 1.06);
-    }
-
-    vec3 col = baseCol * negMask;
-    col += topTint * sbTop * ((lightMode == 2) ? 0.42 : 0.85);
-    col += keyTint * sbKey * ((lightMode == 3) ? 2.40 : 1.95);
-    col += rimTint * sbRim * 1.35;
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// GGX Microfacet PBR Helpers
-// -----------------------------------------------------------------------------
-float D_GGX(float NoH, float a) {
-    float a2 = a * a;
-    float d = (NoH * a2 - NoH) * NoH + 1.0;
-    return a2 / (3.14159265 * d * d + 1e-6);
-}
-
-float G_Smith(float NoV, float NoL, float a) {
-    float k = (a + 1.0);
-    k = (k * k) * 0.125;
-    float gV = NoV / (NoV * (1.0 - k) + k + 1e-6);
-    float gL = NoL / (NoL * (1.0 - k) + k + 1e-6);
-    return gV * gL;
-}
-
-vec3 F_Schlick(float cosTheta, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
-// -----------------------------------------------------------------------------
-// Dark Slate Studio Bench Shading
-// -----------------------------------------------------------------------------
-vec3 shadeSlateBench(vec3 p, vec3 V, vec3 Lkey, vec3 keyCol, vec3 Lrim, vec3 rimCol, int lightMode) {
-    // Cleaved dark slate layered strata & fine mineral grain
-    vec2 uv = p.xz;
-    float strata = fbm2(uv * vec2(2.6, 5.2) + vec2(0.0, fbm2(uv * 1.4) * 1.1));
-    float cleave = smoothstep(0.35, 0.72, strata);
-    float grain = noise2D(uv * 42.0) * 0.5 + noise2D(uv * 115.0) * 0.5;
-
-    // Subtle procedural slate normal perturbation
-    float eps = 0.004;
-    float h0 = strata * 0.65 + grain * 0.18;
-    float hx = fbm2((uv + vec2(eps, 0.0)) * vec2(2.6, 5.2) + vec2(0.0, fbm2((uv + vec2(eps, 0.0)) * 1.4) * 1.1)) * 0.65
-             + (noise2D((uv + vec2(eps, 0.0)) * 42.0) * 0.5 + noise2D((uv + vec2(eps, 0.0)) * 115.0) * 0.5) * 0.18;
-    float hz = fbm2((uv + vec2(0.0, eps)) * vec2(2.6, 5.2) + vec2(0.0, fbm2((uv + vec2(0.0, eps)) * 1.4) * 1.1)) * 0.65
-             + (noise2D((uv + vec2(0.0, eps)) * 42.0) * 0.5 + noise2D((uv + vec2(0.0, eps)) * 115.0) * 0.5) * 0.18;
-    vec3 N = normalize(vec3((h0 - hx) * 1.85, 1.0, (h0 - hz) * 1.85));
-
-    // Dark blue-charcoal slate albedo (strictly neutral in mode 1)
-    vec3 slateDark = (lightMode == 1) ? vec3(0.042) : vec3(0.036, 0.040, 0.048);
-    vec3 slateMid  = (lightMode == 1) ? vec3(0.072) : vec3(0.064, 0.070, 0.082);
-    vec3 albedo = mix(slateDark, slateMid, cleave * 0.75 + grain * 0.25);
-
-    // Subtle fine salt dust micro-speckles around the mound base
-    float rBase = length(p.xz);
-    float dustZone = smoothstep(1.75, 0.65, rBase);
-    float dustSpeck = smoothstep(0.84, 0.96, noise2D(uv * 58.0)) * dustZone * 0.35;
-    albedo = mix(albedo, vec3(0.42), dustSpeck);
-
-    float rough = mix(0.56, 0.34, cleave) + (grain - 0.5) * 0.08;
-    rough = clamp(rough, 0.28, 0.72);
-    vec3 F0 = vec3(0.038);
-
-    // Hero-only soft shadow & AO
-    float shKey = calcSoftShadow(p, vec3(0.0, 1.0, 0.0), Lkey, 4.0, (lightMode == 2) ? 14.0 : 10.0);
-    float ao = calcAO(p, vec3(0.0, 1.0, 0.0));
-
-    float NoV = max(dot(N, V), 0.001);
-
-    // Key light
-    float NoL = max(dot(N, Lkey), 0.0);
-    vec3 H = normalize(V + Lkey);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    vec3 F = F_Schlick(VoH, F0);
-    float D = D_GGX(NoH, rough * rough);
-    float G = G_Smith(NoV, NoL, rough * rough);
-    vec3 specKey = (D * G * F) / (4.0 * NoV * NoL + 1e-4);
-    vec3 diffKey = (1.0 - F) * albedo / 3.14159265;
-    vec3 col = (diffKey + specKey) * keyCol * NoL * shKey;
-
-    // Rim light
-    float NoLr = max(dot(N, Lrim), 0.0);
-    vec3 Hr = normalize(V + Lrim);
-    vec3 Fr = F_Schlick(max(dot(V, Hr), 0.0), F0);
-    float Dr = D_GGX(max(dot(N, Hr), 0.0), rough * rough);
-    float Gr = G_Smith(NoV, NoLr, rough * rough);
-    vec3 specRim = (Dr * Gr * Fr) / (4.0 * NoV * NoLr + 1e-4);
-    col += ((1.0 - Fr) * albedo / 3.14159265 + specRim) * rimCol * NoLr * mix(0.35, 1.0, ao);
-
-    // Studio environment ambient + specular reflection
-    vec3 R = reflect(-V, N);
-    vec3 envSpec = sampleStudioEnv(R, lightMode);
-    vec3 envDiff = sampleStudioEnv(N, lightMode);
-    vec3 Fenv = F_Schlick(NoV, F0);
-    col += albedo * envDiff * 0.48 * ao;
-    col += envSpec * Fenv * (1.0 - rough * 0.65) * ao * 0.85;
-
-    // Gentle tabletop studio vignette falloff
-    float vig = smoothstep(4.8, 1.2, rBase);
-    col *= mix(0.45, 1.0, vig);
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// Frosted-White Halite Hopper Crystal Shading (SSS + Crisp 90-deg Edge Specular)
-// -----------------------------------------------------------------------------
-vec3 shadeSaltCrystal(vec3 p, vec3 Ngeom, vec3 V, vec3 Lkey, vec3 keyCol, vec3 Lrim, vec3 rimCol, int lightMode) {
-    // Subtle halite cleavage micro-striations & frosted brine micro-texture
-    float micro1 = fbm3(p * 34.0);
-    float micro2 = noise3D(p * 120.0);
-    vec3 gN = vec3(
-        fbm3(p * 34.0 + vec3(0.08, 0.0, 0.0)) - micro1,
-        fbm3(p * 34.0 + vec3(0.0, 0.08, 0.0)) - micro1,
-        fbm3(p * 34.0 + vec3(0.0, 0.0, 0.08)) - micro1
-    );
-    vec3 N = normalize(Ngeom + gN * 0.14);
-
-    // Edge / ridge detection for bright crisp 90-degree cubic step highlights
-    float dCenter = mapHero(p);
-    float dLap = (
-        mapHero(p + vec3(0.008, 0.0, 0.0)) + mapHero(p - vec3(0.008, 0.0, 0.0)) +
-        mapHero(p + vec3(0.0, 0.008, 0.0)) + mapHero(p - vec3(0.0, 0.008, 0.0)) +
-        mapHero(p + vec3(0.0, 0.0, 0.008)) + mapHero(p - vec3(0.0, 0.0, 0.008))
-    ) / 6.0 - dCenter;
-    float edgeHighlight = clamp(dLap * 48.0, 0.0, 1.0);
-
-    // Frosted-white halite base albedo (pure mineral white with subtle micro-frost variation)
-    vec3 baseWhite = (lightMode == 1) ? vec3(0.84) : vec3(0.86, 0.87, 0.89);
-    vec3 frostTint = (lightMode == 1) ? vec3(0.76) : vec3(0.78, 0.81, 0.84);
-    vec3 albedo = mix(frostTint, baseWhite, 0.55 + 0.35 * micro1 + 0.10 * micro2);
-    albedo = mix(albedo, vec3(0.95), edgeHighlight * 0.28);
-
-    // Halite NaCl IOR = 1.544 -> F0 = 0.046
-    vec3 F0 = vec3(0.046);
-    float roughSharp = mix(0.16, 0.09, edgeHighlight); // Crisp specular edge glints
-    float roughFrost = mix(0.46, 0.34, micro1);        // Satin frosted crystal face
-
-    float ao = calcAO(p, Ngeom);
-    float shKey = calcSoftShadow(p, Ngeom, Lkey, 2.8, 12.0);
-    float sssKey = calcThicknessSSS(p, Lkey);
-    float sssRim = calcThicknessSSS(p, Lrim);
-
-    float NoV = max(dot(N, V), 0.001);
-    float NoL = max(dot(N, Lkey), 0.0);
-
-    // Wrapped translucent diffuse for frosted halite
-    float wrapDiff = clamp((dot(N, Lkey) + 0.42) / 1.42, 0.0, 1.0);
-    vec3 sssTint = (lightMode == 1) ? vec3(0.92) : vec3(0.98, 0.96, 0.92);
-
-    // Forward-scattering backlit halite translucency (strongest when backlit or on thin edges)
-    vec3 Hback = normalize(Lkey + N * 0.35);
-    float backScatter = pow(clamp(dot(V, -Hback), 0.0, 1.0), 3.0);
-    float sssBoost = (lightMode == 3) ? 1.55 : 0.72;
-    vec3 sssTerm = sssTint * keyCol * (backScatter * 0.65 + sssKey * 0.45) * sssBoost * mix(0.45, 1.0, shKey * 0.5 + 0.5);
-
-    // Rim / secondary translucency
-    vec3 HbackRim = normalize(Lrim + N * 0.35);
-    float backRim = pow(clamp(dot(V, -HbackRim), 0.0, 1.0), 2.5);
-    sssTerm += sssTint * rimCol * (backRim * 0.45 + sssRim * 0.30) * 0.48;
-
-    // Dual-lobe GGX specular (key light)
-    vec3 H = normalize(V + Lkey);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    vec3 F = F_Schlick(VoH, F0);
-    float specSharp = (D_GGX(NoH, roughSharp * roughSharp) * G_Smith(NoV, NoL, roughSharp * roughSharp)) / (4.0 * NoV * NoL + 1e-4);
-    float specBroad = (D_GGX(NoH, roughFrost * roughFrost) * G_Smith(NoV, NoL, roughFrost * roughFrost)) / (4.0 * NoV * NoL + 1e-4);
-    vec3 specKey = F * (specSharp * (0.62 + 0.55 * edgeHighlight) + specBroad * 0.38);
-
-    // Rim light specular + diffuse
-    float NoLr = max(dot(N, Lrim), 0.0);
-    vec3 Hr = normalize(V + Lrim);
-    float NoHr = max(dot(N, Hr), 0.0);
-    vec3 Fr = F_Schlick(max(dot(V, Hr), 0.0), F0);
-    float specRimSharp = (D_GGX(NoHr, roughSharp * roughSharp) * G_Smith(NoV, NoLr, roughSharp * roughSharp)) / (4.0 * NoV * NoLr + 1e-4);
-    vec3 specRim = Fr * specRimSharp * (0.55 + 0.45 * edgeHighlight);
-
-    // Combine direct lighting
-    vec3 col = vec3(0.0);
-    col += (albedo / 3.14159265) * keyCol * wrapDiff * mix(0.28, 1.0, shKey) * 0.92;
-    col += specKey * keyCol * NoL * mix(0.18, 1.0, shKey);
-    col += (albedo / 3.14159265) * rimCol * max(dot(N, Lrim) * 0.7 + 0.3, 0.0) * 0.36 * ao;
-    col += specRim * rimCol * NoLr;
-    col += sssTerm * albedo * 0.46;
-
-    // Studio environment reflection & softbox glints
-    vec3 R = reflect(-V, N);
-    vec3 envSpec = sampleStudioEnv(R, lightMode);
-    vec3 envDiff = sampleStudioEnv(N, lightMode);
-    vec3 Fenv = F_Schlick(NoV, F0);
-
-    // Deep hollow terraces get richer AO contrast; outer rims gleam with studio softboxes
-    col += albedo * envDiff * 0.42 * ao;
-    col += envSpec * Fenv * (0.75 + 0.65 * edgeHighlight) * mix(0.45, 1.0, ao);
-
-    // Subtle internal crystal sparkle on sharp edges facing studio softboxes
-    float glint = pow(max(dot(R, Lkey), 0.0), 48.0) * edgeHighlight * shKey;
-    col += keyCol * glint * 0.24;
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping
-// -----------------------------------------------------------------------------
 vec3 acesFilm(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -644,111 +48,457 @@ vec3 acesFilm(vec3 x) {
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
-
-// -----------------------------------------------------------------------------
-// Main Raymarcher
-// -----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera setup: uCamMode 0 = Hero 3/4 view, 1 = ~2.5x Macro close-up
-    vec3 ro, ta;
-    float fl;
-    if (uCamMode == 1) {
-        ro = vec3(0.26, 0.78, 1.12);
-        ta = vec3(0.03, 0.28, 0.16);
-        fl = 3.05;
-    } else {
-        ro = vec3(0.0, 2.18, 3.88);
-        ta = vec3(0.0, 0.16, 0.04);
-        fl = 1.95;
-    }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + fl * cw);
-
-    // Lighting rig by uLightMode (0=hero, 1=neutral grayscale, 2=grazing, 3=backlit)
-    vec3 Lkey, keyCol, Lrim, rimCol;
-    if (uLightMode == 1) {
-        // Pure neutral grayscale studio rig
-        Lkey   = normalize(vec3(-0.62, 0.68, 0.39));
-        keyCol = vec3(1.55);
-        Lrim   = normalize(vec3(0.70, 0.45, -0.55));
-        rimCol = vec3(0.72);
-    } else if (uLightMode == 2) {
-        // Grazing raking light across slate bench & stepped crystal facets
-        Lkey   = normalize(vec3(-0.88, 0.24, 0.41));
-        keyCol = vec3(1.95, 1.82, 1.66);
-        Lrim   = normalize(vec3(0.76, 0.36, -0.53));
-        rimCol = vec3(0.58, 0.65, 0.76);
-    } else if (uLightMode == 3) {
-        // Strong backlit translucent halite showcase
-        Lkey   = normalize(vec3(0.18, 0.44, -0.88));
-        keyCol = vec3(2.05, 1.96, 1.84);
-        Lrim   = normalize(vec3(-0.62, 0.56, 0.55));
-        rimCol = vec3(0.62, 0.66, 0.72);
-    } else {
-        // Mode 0: Hero museum studio softbox rig
-        Lkey   = normalize(vec3(-0.62, 0.68, 0.39));
-        keyCol = vec3(1.62, 1.58, 1.52);
-        Lrim   = normalize(vec3(0.70, 0.45, -0.55));
-        rimCol = vec3(0.68, 0.74, 0.84);
-    }
-
-    // Sphere-trace primary ray
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    for (int i = 0; i < 128; i++) {
-        vec3 p = ro + rd * t;
-        float d = map(p);
-        if (d < 0.00045 * (1.0 + t * 0.25)) {
-            hit = true;
-            break;
+const int count=241;
+const vec4 flakes[]=vec4[](
+vec4(-0.5735520,0.4004280,0.0000000,0.1001226),vec4(-0.3773901,0.9260544,-0.0000000,0.0857991),vec4(0.9260544,0.3773901,-0.0000000,0.0638429),vec4(-0.0000000,-0.0000000,-1.0000000,0.2626863),
+vec4(-0.4204068,-0.0119554,0.0000000,0.0494482),vec4(-0.3797957,-0.9250704,-0.0000000,0.0392023),vec4(-0.9250704,0.3797957,-0.0000000,0.0158129),vec4(0.0000000,0.0000000,-1.0000000,0.8300733),
+vec4(-0.0345824,-0.2701119,0.0000000,0.1237313),vec4(-0.6778984,0.7351556,0.0000000,0.1139149),vec4(0.7351556,0.6778984,0.0000000,0.0655131),vec4(0.0000000,0.0000000,-1.0000000,0.0973102),
+vec4(-0.7653510,0.4124507,0.0190637,0.0552101),vec4(0.7777366,0.6285903,0.0000000,0.0348637),vec4(-0.6285903,0.7777366,-0.0000000,0.0190637),vec4(-0.0000000,0.0000000,1.0000000,0.3938545),
+vec4(0.0483286,0.1297707,0.0567660,0.1151427),vec4(-0.0988964,0.9950977,0.0000000,0.0878491),vec4(-0.9950977,-0.0988964,-0.0000000,0.0567660),vec4(0.0000000,-0.0000000,1.0000000,0.1929625),
+vec4(0.4364413,-0.3454289,0.0000000,0.0777150),vec4(0.2330659,-0.9724609,-0.0000000,0.0514837),vec4(-0.9724609,-0.2330659,0.0000000,0.0214580),vec4(-0.0000000,-0.0000000,-1.0000000,0.5358509),
+vec4(0.2985698,0.1177563,0.0767013,0.1006611),vec4(-0.8906485,0.4546925,0.0000000,0.0767591),vec4(-0.4546925,-0.8906485,-0.0000000,0.0767013),vec4(0.0000000,-0.0000000,1.0000000,0.1899295),
+vec4(0.2113595,-0.5772420,0.0000000,0.1000878),vec4(0.2227353,0.9748790,0.0000000,0.0637090),vec4(0.9748790,-0.2227353,-0.0000000,0.0766368),vec4(-0.0000000,0.0000000,-1.0000000,0.1254789),
+vec4(0.1305223,0.0707738,0.1075381,0.1045800),vec4(-0.2466404,0.9691071,0.0000000,0.0746594),vec4(-0.9691071,-0.2466404,-0.0000000,0.0507721),vec4(0.0000000,-0.0000000,1.0000000,0.2407272),
+vec4(0.8221289,0.0979006,0.0000000,0.1112531),vec4(0.4765530,0.8791457,-0.0000000,0.0929670),vec4(0.8791457,-0.4765530,-0.0000000,0.0573805),vec4(-0.0000000,0.0000000,-1.0000000,0.1710327),
+vec4(0.3167115,0.1140242,0.1385182,0.1123477),vec4(-0.4656673,-0.8846995,0.0214666,0.1109098),vec4(0.8843193,-0.4661161,-0.0267444,0.0605110),vec4(0.0336666,0.0065293,0.9994118,0.2494466),
+vec4(-0.6951015,-0.3308802,0.0000000,0.0964248),vec4(-0.8950504,-0.4459651,0.0000000,0.0755310),vec4(-0.4459651,0.8950504,-0.0000000,0.0643320),vec4(-0.0000000,-0.0000000,-1.0000000,0.2493611),
+vec4(0.4568555,-0.4509745,0.0014527,0.0599717),vec4(-0.8969308,-0.4421709,-0.0000000,0.0193514),vec4(-0.4421709,0.8969308,0.0000000,0.0213996),vec4(0.0000000,0.0000000,-1.0000000,0.5021273),
+vec4(0.3471442,0.4709876,0.0000000,0.1230196),vec4(-0.9999991,0.0013191,0.0000000,0.0982456),vec4(0.0013191,0.9999991,-0.0000000,0.0627974),vec4(-0.0000000,-0.0000000,-1.0000000,0.2801095),
+vec4(-0.2711145,-0.1379076,0.0000000,0.0631561),vec4(-0.3494419,0.9369580,-0.0000000,0.0392833),vec4(0.9369580,0.3494419,0.0000000,0.0219404),vec4(0.0000000,0.0000000,-1.0000000,0.7863009),
+vec4(0.3166553,-0.1724246,0.0000000,0.0517378),vec4(0.0251085,-0.9996847,0.0000000,0.0339748),vec4(-0.9996847,-0.0251085,-0.0000000,0.0208689),vec4(0.0000000,-0.0000000,-1.0000000,0.4705382),
+vec4(0.8029357,0.4721898,0.0000000,0.0953052),vec4(-0.8139062,0.5809962,-0.0000000,0.0380649),vec4(0.5809962,0.8139062,-0.0000000,0.0248688),vec4(0.0000000,-0.0000000,-1.0000000,0.8562048),
+vec4(0.6927717,-0.5200697,0.0169330,0.0612631),vec4(-0.9987581,-0.0498231,0.0000000,0.0411127),vec4(0.0498231,-0.9987581,0.0000000,0.0169330),vec4(0.0000000,0.0000000,1.0000000,0.6459332),
+vec4(0.6780332,-0.1878796,0.0000000,0.1133205),vec4(-0.6665619,-0.7454497,-0.0000000,0.1110642),vec4(-0.7454497,0.6665619,0.0000000,0.0678754),vec4(-0.0000000,0.0000000,-1.0000000,0.1101469),
+vec4(0.1246764,-0.1451330,0.1018253,0.1162178),vec4(0.9447795,0.3212131,-0.0649136,0.0987754),vec4(-0.3064795,0.9362059,0.1720141,0.0881110),vec4(0.1160257,-0.1426207,0.9829534,0.1540652),
+vec4(-0.7568366,-0.3395617,0.0803038,0.0605021),vec4(-0.2930940,-0.8578148,-0.4221963,0.0385815),vec4(0.9388600,-0.3416734,0.0424406,0.0272643),vec4(-0.1806594,-0.3839442,0.9055104,0.5578990),
+vec4(0.3550174,-0.2806212,0.0214580,0.1022507),vec4(0.9412593,0.3376846,-0.0000000,0.0874839),vec4(0.3376846,-0.9412593,0.0000000,0.0754000),vec4(-0.0000000,-0.0000000,-1.0000000,0.2837955),
+vec4(-0.0271485,0.0168345,0.1562475,0.1088563),vec4(-0.7319683,0.6813386,-0.0000000,0.1035503),vec4(-0.6813386,-0.7319683,0.0000000,0.0853883),vec4(0.0000000,0.0000000,1.0000000,0.2790126),
+vec4(-0.7006503,-0.2837618,0.0982309,0.0887066),vec4(-0.5047023,0.8319153,-0.2306351,0.0672687),vec4(0.8072051,0.3600333,-0.4677563,0.0232961),vec4(-0.3060973,-0.4222475,-0.8532359,0.7856545),
+vec4(-0.4177582,0.0499245,0.0328232,0.0497232),vec4(-0.9631390,0.2690041,0.0000000,0.0306973),vec4(-0.2690041,-0.9631390,0.0000000,0.0170103),vec4(0.0000000,0.0000000,1.0000000,0.6384604),
+vec4(0.7651827,-0.3951266,0.0395211,0.1236392),vec4(0.8991779,-0.4375832,-0.0000000,0.1122136),vec4(-0.4375832,-0.8991779,0.0000000,0.0778040),vec4(-0.0000000,0.0000000,-1.0000000,0.2629870),
+vec4(-0.4163738,-0.1437912,0.0158129,0.1075803),vec4(-0.2086310,-0.9779944,0.0000000,0.0789025),vec4(-0.9779944,0.2086310,0.0000000,0.0779665),vec4(-0.0000000,-0.0000000,-1.0000000,0.2920992),
+vec4(0.8161891,0.3343264,0.0878257,0.1188158),vec4(-0.8352155,0.5499227,0.0000000,0.1058370),vec4(-0.5499227,-0.8352155,0.0000000,0.0878257),vec4(0.0000000,0.0000000,1.0000000,0.1249946),
+vec4(-0.3265383,-0.3651998,0.0773515,0.1153171),vec4(0.9999986,-0.0016492,0.0000000,0.0888532),vec4(0.0016492,0.9999986,0.0000000,0.0773515),vec4(-0.0000000,0.0000000,1.0000000,0.1418927),
+vec4(0.3718853,0.0299665,0.1399192,0.0787661),vec4(0.9838958,0.1787429,0.0000000,0.0419990),vec4(0.1787429,-0.9838958,-0.0000000,0.0318109),vec4(0.0000000,0.0000000,-1.0000000,0.6328718),
+vec4(-0.0622508,0.5584244,0.0000000,0.0485360),vec4(-0.9999170,0.0128807,0.0000000,0.0273130),vec4(0.0128807,0.9999170,0.0000000,0.0205079),vec4(-0.0000000,0.0000000,-1.0000000,0.3754637),
+vec4(0.4642687,-0.1383799,0.0729743,0.1053218),vec4(0.9993941,-0.0348065,0.0000000,0.0851257),vec4(0.0348065,0.9993941,-0.0000000,0.0655717),vec4(0.0000000,0.0000000,1.0000000,0.0922453),
+vec4(0.2969322,-0.1239149,0.0941226,0.0808640),vec4(0.0865088,-0.9962511,-0.0000000,0.0447760),vec4(0.9962511,0.0865088,0.0000000,0.0368895),vec4(0.0000000,-0.0000000,1.0000000,0.7216643),
+vec4(0.1125520,-0.0920963,0.1428224,0.0999043),vec4(0.0039987,0.9441894,0.3293789,0.0745657),vec4(0.9964760,0.0238345,-0.0804208,0.0724481),vec4(-0.0837831,0.3285398,-0.9407667,0.1710999),
+vec4(0.8291729,0.4826713,0.0881036,0.0784947),vec4(0.1976661,0.9722848,-0.1248610,0.0342338),vec4(0.9797762,-0.1919177,0.0566226,0.0298010),vec4(0.0310902,-0.1335282,-0.9905572,0.3580487),
+vec4(-0.8265906,0.2302899,0.0000000,0.0528489),vec4(-0.3772695,-0.9261035,-0.0000000,0.0261785),vec4(-0.9261035,0.3772695,-0.0000000,0.0144304),vec4(0.0000000,0.0000000,-1.0000000,0.8022730),
+vec4(-0.4203608,-0.5791781,0.0867146,0.1127657),vec4(0.8925328,-0.4509826,-0.0000000,0.0816821),vec4(0.4509826,0.8925328,0.0000000,0.0867146),vec4(0.0000000,-0.0000000,1.0000000,0.2017207),
+vec4(0.5057308,0.2801502,0.0000000,0.0558764),vec4(0.7296986,0.6837690,0.0000000,0.0334623),vec4(0.6837690,-0.7296986,-0.0000000,0.0244069),vec4(0.0000000,0.0000000,-1.0000000,0.5718902),
+vec4(0.3531597,-0.4855228,0.0626157,0.0996592),vec4(0.4355547,0.9001623,-0.0000000,0.0725850),vec4(-0.9001623,0.4355547,0.0000000,0.0626157),vec4(0.0000000,0.0000000,1.0000000,0.1960732),
+vec4(0.5726076,0.3146492,0.0244069,0.0710538),vec4(0.5583637,0.8295962,0.0000000,0.0351906),vec4(0.8295962,-0.5583637,-0.0000000,0.0273854),vec4(0.0000000,0.0000000,-1.0000000,0.9395192),
+vec4(0.1315286,0.4307688,0.0466309,0.0996417),vec4(-0.2491871,-0.9684554,0.0000000,0.0986147),vec4(0.9684554,-0.2491871,0.0000000,0.0466309),vec4(0.0000000,0.0000000,1.0000000,0.1591455),
+vec4(-0.5426702,0.2727009,0.0832224,0.1084034),vec4(-0.9683465,-0.2496098,-0.0000000,0.0731640),vec4(0.2496098,-0.9683465,0.0000000,0.0832224),vec4(-0.0000000,0.0000000,1.0000000,0.1656882),
+vec4(0.2914525,0.4127678,0.1143653,0.1042450),vec4(-0.9867047,0.1444237,0.0745358,0.0843762),vec4(-0.1299279,-0.9764774,0.1720773,0.0727441),vec4(0.0976345,0.1601052,0.9822595,0.1563231),
+vec4(0.2587778,0.5613358,0.0316458,0.0548622),vec4(-0.8848637,-0.4658393,-0.0031695,0.0289520),vec4(-0.4658487,0.8848572,0.0035637,0.0168137),vec4(0.0011445,0.0046299,-0.9999886,0.4315881),
+vec4(0.4299509,0.0812404,0.1717301,0.0893221),vec4(0.7004053,0.7137454,-0.0000000,0.0446442),vec4(0.7137454,-0.7004053,0.0000000,0.0249223),vec4(0.0000000,-0.0000000,-1.0000000,0.6449680),
+vec4(-0.5098173,0.5960900,0.0214563,0.1094157),vec4(0.9962404,0.0866317,-0.0000000,0.0983744),vec4(0.0866317,-0.9962404,-0.0000000,0.0804301),vec4(-0.0000000,0.0000000,-1.0000000,0.2366613),
+vec4(-0.1973091,0.0604739,0.1406326,0.0906132),vec4(0.7378911,0.1226232,0.6636869,0.0476767),vec4(-0.6040570,-0.3186429,0.7304669,0.0278787),vec4(0.3010514,-0.9399097,-0.1610524,0.6336892),
+vec4(0.5783147,-0.3313935,0.0000000,0.0460846),vec4(-0.9838275,0.1791184,-0.0000000,0.0199501),vec4(0.1791184,0.9838275,0.0000000,0.0175743),vec4(0.0000000,0.0000000,-1.0000000,0.7407358),
+vec4(-0.6392268,-0.2961574,0.2120248,0.1112292),vec4(0.0782376,0.9969347,0.0000000,0.0960075),vec4(-0.9969347,0.0782376,0.0000000,0.0837652),vec4(0.0000000,-0.0000000,1.0000000,0.2101929),
+vec4(-0.1978206,-0.4769149,0.0773515,0.1166974),vec4(0.9883815,-0.1519936,-0.0000000,0.0762255),vec4(-0.1519936,-0.9883815,-0.0000000,0.0922168),vec4(-0.0000000,0.0000000,-1.0000000,0.2966737),
+vec4(0.2638903,-0.1243470,0.0967495,0.0680936),vec4(0.9355325,0.3532405,-0.0000000,0.0242977),vec4(0.3532405,-0.9355325,0.0000000,0.0308630),vec4(-0.0000000,-0.0000000,-1.0000000,0.5556145),
+vec4(0.3467753,-0.3907413,0.1363650,0.1166242),vec4(-0.6187888,-0.7855574,0.0000000,0.0965556),vec4(0.7855574,-0.6187888,0.0000000,0.0704734),vec4(0.0000000,0.0000000,1.0000000,0.1600121),
+vec4(0.2560272,-0.2051176,0.1877371,0.1189745),vec4(-0.7731907,-0.6341736,0.0000000,0.0927215),vec4(0.6341736,-0.7731907,-0.0000000,0.0936145),vec4(0.0000000,0.0000000,1.0000000,0.1696559),
+vec4(0.6157533,0.3973741,0.1194801,0.1123306),vec4(-0.5567971,0.4893310,-0.6712170,0.1089517),vec4(-0.7951564,-0.5476752,0.2603425,0.0755450),vec4(-0.2402152,0.6786804,0.6940386,0.1851999),
+vec4(-0.8881131,0.4641282,0.0190637,0.1229907),vec4(0.4823960,0.8759532,-0.0000000,0.1151345),vec4(0.8759532,-0.4823960,0.0000000,0.0654117),vec4(-0.0000000,-0.0000000,-1.0000000,0.2490897),
+vec4(-0.2346897,0.0431892,0.1967519,0.1158058),vec4(0.6513007,-0.4609473,0.6027728,0.0838836),vec4(-0.5912714,-0.8061617,0.0223923,0.0912871),vec4(0.4756107,-0.3709864,-0.7975986,0.2104437),
+vec4(-0.1804830,-0.5703016,0.1017627,0.0507600),vec4(-0.8705589,-0.3200448,-0.3737627,0.0305836),vec4(-0.4156115,0.0716038,0.9067193,0.0217578),vec4(-0.2634280,0.9446926,-0.1953497,0.3730372),
+vec4(0.1919135,0.1230225,0.1438962,0.1045010),vec4(-0.4590547,-0.8884080,0.0000000,0.0738516),vec4(-0.8884080,0.4590547,0.0000000,0.0522572),vec4(-0.0000000,-0.0000000,-1.0000000,0.2159504),
+vec4(-0.8840725,-0.1041843,0.0000000,0.0740506),vec4(0.8970087,0.4420129,-0.0000000,0.0395852),vec4(0.4420129,-0.8970087,-0.0000000,0.0281383),vec4(-0.0000000,0.0000000,-1.0000000,0.4403343),
+vec4(0.8771013,-0.6191130,0.0742953,0.1204918),vec4(-0.8689450,0.4949087,0.0000000,0.1172134),vec4(-0.4949087,-0.8689450,-0.0000000,0.0725962),vec4(0.0000000,-0.0000000,1.0000000,0.1147831),
+vec4(0.0775359,-0.5122767,0.0629702,0.1227689),vec4(0.0157184,0.9998742,0.0021394,0.1121228),vec4(-0.9998445,0.0157350,-0.0079677,0.0611316),vec4(-0.0080004,-0.0020138,0.9999660,0.1217287),
+vec4(-0.6721882,-0.0119433,0.0000000,0.1092222),vec4(0.4650823,-0.8852674,0.0000000,0.0963479),vec4(-0.8852674,-0.4650823,0.0000000,0.0573666),vec4(-0.0000000,-0.0000000,-1.0000000,0.1091328),
+vec4(0.4202168,-0.1681314,0.1353361,0.0846202),vec4(0.0719021,-0.9332108,0.3520620,0.0382366),vec4(-0.4378335,0.2876180,0.8518085,0.0260318),vec4(-0.8961763,-0.2153914,-0.3879106,0.3980985),
+vec4(-0.1539347,0.5557891,0.0205079,0.1071320),vec4(0.7881603,-0.6154700,-0.0000000,0.0752743),vec4(-0.6154700,-0.7881603,-0.0000000,0.0780622),vec4(0.0000000,0.0000000,-1.0000000,0.2066768),
+vec4(0.3741572,-0.5246128,0.1363650,0.0835002),vec4(0.9424406,-0.3343735,-0.0000000,0.0330565),vec4(-0.3343735,-0.9424406,0.0000000,0.0309248),vec4(-0.0000000,-0.0000000,-1.0000000,0.3603959),
+vec4(0.5872636,-0.2440064,0.0560013,0.0732539),vec4(-0.9409556,0.2025878,0.2712208,0.0352413),vec4(0.3305935,0.7223610,0.6073734,0.0204196),vec4(-0.0728729,0.6611753,-0.7466839,0.5524682),
+vec4(-0.4569359,0.5151004,0.0809815,0.0845006),vec4(-0.4127407,0.8543919,0.3156889,0.0625629),vec4(0.8590159,0.4803759,-0.1770046,0.0332880),vec4(-0.3028807,0.1981248,-0.9322070,0.4726354),
+vec4(0.2460745,0.1229002,0.1837397,0.0533797),vec4(-0.3988378,0.8649022,0.3047501,0.0432262),vec4(0.8586826,0.4688790,-0.2069219,0.0166260),vec4(-0.3218581,0.1791553,-0.9296831,0.6431741),
+vec4(0.8036072,-0.1357342,0.0457505,0.0847418),vec4(0.7010072,-0.7128666,-0.0202519,0.0388571),vec4(0.7000646,0.6824472,0.2101795,0.0323320),vec4(-0.1360091,-0.1615150,0.9774530,0.6609157),
+vec4(0.4552735,-0.2630896,0.2049592,0.0837381),vec4(0.0920950,0.4479365,0.8893095,0.0569971),vec4(-0.8456204,-0.4363984,0.3073802,0.0259297),vec4(0.5257801,-0.7803264,0.3385942,0.8470741),
+vec4(0.0249802,0.1509984,0.2142100,0.1206583),vec4(0.9810779,0.0125032,-0.1932092,0.0859560),vec4(-0.0425044,0.9874775,-0.1519259,0.0634216),vec4(0.1888902,0.1572633,0.9693239,0.1723535),
+vec4(-0.1825469,0.4662361,0.0798376,0.0787588),vec4(0.8874479,-0.4314635,0.1620972,0.0443872),vec4(0.4123072,0.9003464,0.1392092,0.0220188),vec4(-0.2060073,-0.0567071,0.9769060,0.9370502),
+vec4(0.8057128,-0.0612222,0.0555994,0.0747574),vec4(-0.9745802,0.2240328,0.0016327,0.0399519),vec4(0.2240205,0.9745681,-0.0056478,0.0248123),vec4(-0.0028565,-0.0051384,-0.9999827,0.4177236),
+vec4(-0.1466578,-0.4487300,0.1607139,0.1180604),vec4(-0.8560166,0.4557462,0.2439896,0.1104845),vec4(0.3464674,0.8560815,-0.3835164,0.0735659),vec4(-0.3836611,-0.2437620,-0.8907212,0.2641259),
+vec4(0.2107451,-0.5078888,0.1261631,0.0687190),vec4(0.2125017,0.7835081,0.5839161,0.0487149),vec4(-0.8014436,0.4816217,-0.3545825,0.0279533),vec4(-0.5590449,-0.3926264,0.7302830,0.7302398),
+vec4(-0.5678838,-0.6173202,0.0867146,0.1092180),vec4(-0.5081519,0.8612675,0.0000000,0.0852535),vec4(0.8612675,0.5081519,-0.0000000,0.0643838),vec4(-0.0000000,-0.0000000,-1.0000000,0.1465505),
+vec4(-0.3153142,-0.3695185,0.1015661,0.0464140),vec4(-0.9781766,0.1042322,-0.1797389,0.0383138),vec4(-0.1305914,-0.9812634,0.1416619,0.0197385),vec4(-0.1616055,0.1620427,0.9734607,0.3631069),
+vec4(0.1111532,-0.3798004,0.1398246,0.1004026),vec4(0.7322266,-0.4255076,0.5317776,0.0821929),vec4(0.6466560,0.6793958,-0.3467815,0.0763205),vec4(-0.2137293,0.5977998,0.7726288,0.2016238),
+vec4(0.2563936,0.4081059,0.1327588,0.0949158),vec4(-0.2130117,0.9770497,-0.0000000,0.0415258),vec4(0.9770497,0.2130117,-0.0000000,0.0269706),vec4(-0.0000000,-0.0000000,-1.0000000,0.6758078),
+vec4(0.2736938,-0.4205168,0.2040516,0.0829935),vec4(0.4476562,-0.8942057,0.0000000,0.0538137),vec4(0.8942057,0.4476562,0.0000000,0.0330131),vec4(-0.0000000,0.0000000,1.0000000,0.4017222),
+vec4(-0.4649213,-0.4718724,0.0901484,0.0896129),vec4(0.9327455,-0.3605355,0.0000000,0.0443036),vec4(-0.3605355,-0.9327455,0.0000000,0.0304659),vec4(0.0000000,-0.0000000,-1.0000000,0.7525272),
+vec4(0.5699869,-0.3245964,0.0175743,0.0474439),vec4(0.2542867,0.9671289,0.0000000,0.0205490),vec4(0.9671289,-0.2542867,-0.0000000,0.0139137),vec4(-0.0000000,0.0000000,-1.0000000,0.4430924),
+vec4(0.3350994,0.5073802,0.1658463,0.1110926),vec4(0.6517905,-0.7583991,0.0000000,0.0756273),vec4(0.7583991,0.6517905,-0.0000000,0.0555231),vec4(0.0000000,0.0000000,1.0000000,0.2307789),
+vec4(0.2012805,-0.4753762,0.2713670,0.0986938),vec4(0.5817710,0.8133526,0.0000000,0.0965469),vec4(-0.8133526,0.5817710,0.0000000,0.0778981),vec4(0.0000000,-0.0000000,1.0000000,0.1531529),
+vec4(-0.8561507,-0.2451132,0.0000000,0.0545720),vec4(0.2365876,0.9716102,0.0000000,0.0415287),vec4(0.9716102,-0.2365876,-0.0000000,0.0216548),vec4(-0.0000000,0.0000000,-1.0000000,0.6778640),
+vec4(0.8187199,0.3971849,0.1405345,0.0684858),vec4(-0.2248835,-0.9376993,-0.2648537,0.0538119),vec4(0.9411515,-0.1386497,-0.3082371,0.0296425),vec4(0.2523118,-0.3185849,0.9136971,0.7379150),
+vec4(-0.3546913,-0.2926675,0.0978508,0.0491791),vec4(-0.9388055,0.3444476,0.0000000,0.0245073),vec4(-0.3444476,-0.9388055,0.0000000,0.0204993),vec4(0.0000000,0.0000000,1.0000000,0.5164522),
+vec4(0.1185216,0.1274708,0.2125240,0.0654079),vec4(-0.9384995,0.3438818,0.0310473,0.0339042),vec4(0.3430517,0.9388645,-0.0291362,0.0223716),vec4(-0.0391686,-0.0166935,-0.9990932,0.5906785),
+vec4(-0.1481407,-0.1996763,0.0823342,0.0989952),vec4(0.9817509,0.1901715,0.0000000,0.0639547),vec4(-0.1901715,0.9817509,-0.0000000,0.0709442),vec4(-0.0000000,0.0000000,1.0000000,0.1658895),
+vec4(-0.5549966,0.0983914,0.0864944,0.1152262),vec4(-0.3573461,-0.8799306,-0.3130910,0.0761696),vec4(0.9331788,-0.3501968,-0.0808677,0.0666954),vec4(-0.0384855,-0.3210676,0.9462740,0.2230959),
+vec4(-0.4429793,0.3624540,0.0867333,0.0718749),vec4(0.3239724,0.9460665,0.0000000,0.0405583),vec4(0.9460665,-0.3239724,-0.0000000,0.0217913),vec4(0.0000000,0.0000000,-1.0000000,0.3798243),
+vec4(-0.4981438,0.4269649,0.1050193,0.0605352),vec4(0.2064497,0.7162106,0.6666490,0.0383528),vec4(-0.0483467,0.6879614,-0.7241352,0.0158253),vec4(-0.9772621,0.1172672,0.1766558,0.7263074),
+vec4(-0.7081029,0.1734753,0.0000000,0.0649931),vec4(-0.6486289,-0.7611048,-0.0000000,0.0248839),vec4(-0.7611048,0.6486289,-0.0000000,0.0236937),vec4(0.0000000,-0.0000000,-1.0000000,0.7753808),
+vec4(0.6385994,0.2195044,0.0805201,0.0886430),vec4(0.7888569,-0.6131041,-0.0425224,0.0344854),vec4(0.2267539,0.3546668,-0.9070800,0.0300605),vec4(0.5712157,0.7059142,0.4188051,0.6371860),
+vec4(-0.6965014,0.5905489,0.0927609,0.1064736),vec4(0.2936104,-0.8997260,-0.3229334,0.1048217),vec4(0.9475033,0.2291699,0.2229769,0.0673545),vec4(-0.1266115,-0.3714488,0.9197800,0.2797539),
+vec4(-0.0956611,-0.3156214,0.0533271,0.0627984),vec4(-0.8032788,0.5953715,-0.0166110,0.0316888),vec4(0.2000448,0.2959610,0.9340177,0.0156140),vec4(0.5610038,0.7469537,-0.3568402,0.7521622),
+vec4(0.3635893,-0.0041737,0.2471905,0.1064119),vec4(-0.6442815,0.7647884,0.0000000,0.1051790),vec4(-0.7647884,-0.6442815,0.0000000,0.0754604),vec4(0.0000000,0.0000000,1.0000000,0.1340192),
+vec4(0.3202650,-0.2738764,0.2647131,0.1002835),vec4(-0.0563289,-0.9869933,-0.1505696,0.0769660),vec4(0.8631906,-0.1239281,0.4894321,0.0780777),vec4(-0.5017261,-0.1024011,0.8589441,0.1137430),
+vec4(-0.5304773,0.3175508,0.1506001,0.0930450),vec4(0.4336502,0.8999237,-0.0456597,0.0777401),vec4(-0.9004472,0.4308877,-0.0594186,0.0420837),vec4(-0.0337980,0.0668811,0.9971884,0.6396169),
+vec4(-0.0777729,0.6321756,0.0806039,0.0743515),vec4(-0.4257405,0.9048453,0.0000000,0.0449542),vec4(-0.9048453,-0.4257405,0.0000000,0.0319195),vec4(0.0000000,0.0000000,1.0000000,0.7243975),
+vec4(-0.2610421,0.5317341,0.0770909,0.0931276),vec4(-0.6488016,-0.7421516,0.1681293,0.0444107),vec4(-0.6375314,0.4095034,-0.6525800,0.0238543),vec4(0.4154638,-0.5305826,-0.7388315,0.3508701),
+vec4(0.6019146,0.0865753,0.1550345,0.1157307),vec4(0.2046129,-0.8142982,-0.5431870,0.1074479),vec4(-0.9468724,-0.3053253,0.1010399,0.0618971),vec4(-0.2481254,0.4936547,-0.8335100,0.1888535),
+vec4(-0.2600155,-0.1044731,0.2244813,0.1127836),vec4(-0.9496057,-0.0547671,-0.3086253,0.1094447),vec4(-0.2652367,0.6650795,0.6980822,0.0817328),vec4(0.1670285,0.7447616,-0.6460895,0.2283709),
+vec4(-0.2560288,0.4545925,0.1915615,0.1140959),vec4(0.9671934,-0.2244020,-0.1190823,0.1055919),vec4(0.2500232,0.7578002,0.6026834,0.0935768),vec4(-0.0450028,-0.6126848,0.7890451,0.1154340),
+vec4(-0.1409888,0.4652602,0.2296225,0.1235841),vec4(-0.3198874,0.6397588,0.6988424,0.0856364),vec4(0.9458185,0.2589681,0.1958644,0.1040809),vec4(-0.0556720,0.7236326,-0.6879364,0.1693402),
+vec4(-0.2559125,-0.0023871,0.3472218,0.0827765),vec4(0.1320216,0.9703457,-0.2024835,0.0463222),vec4(-0.8378073,0.0000613,-0.5459660,0.0332255),vec4(-0.5297634,0.2417214,0.8129708,0.6206553),
+vec4(0.5844890,-0.3706955,0.1373158,0.1129782),vec4(-0.1401177,0.9749534,0.1727219,0.0777289),vec4(-0.9537938,-0.0860783,-0.2878678,0.0841749),vec4(-0.2657901,-0.2050764,0.9419657,0.1696560),
+vec4(0.6488323,0.4270743,0.1160742,0.0745866),vec4(-0.9195215,0.1470258,-0.3645046,0.0345778),vec4(0.3220103,0.8135696,-0.4841631,0.0307636),vec4(0.2253654,-0.5625726,-0.7954385,0.5098083),
+vec4(0.8160316,-0.3746589,0.1173251,0.0660836),vec4(-0.5612829,-0.8276240,0.0000000,0.0365924),vec4(-0.8276240,0.5612829,-0.0000000,0.0163483),vec4(0.0000000,-0.0000000,-1.0000000,0.6878588),
+vec4(-0.2691341,-0.4591166,0.2305370,0.0686470),vec4(0.8114285,0.5814405,0.0592513,0.0426882),vec4(0.5591707,-0.8018241,0.2107277,0.0294198),vec4(0.1700347,-0.1378589,-0.9757475,0.4631473),
+vec4(0.5150866,0.2034487,0.2466801,0.0939617),vec4(0.8979908,-0.1585594,0.4104527,0.0461853),vec4(-0.1863668,0.7079582,0.6812214,0.0359573),vec4(-0.3985974,-0.6882253,0.6061898,0.9010146),
+vec4(0.0643652,-0.1887700,0.1915842,0.1025465),vec4(0.5844877,0.1948779,0.7876526,0.0940713),vec4(0.5734436,-0.7859840,-0.2310661,0.0622209),vec4(0.5740527,0.5867297,-0.5711495,0.2178845),
+vec4(-0.2059007,0.1860642,0.2088759,0.1095274),vec4(-0.6016684,-0.2416184,-0.7613249,0.0976519),vec4(0.6857993,0.3323698,-0.6474640,0.0798901),vec4(0.4094807,-0.9116747,-0.0342746,0.2994669),
+vec4(-0.6640578,-0.5352135,0.1369270,0.0932905),vec4(-0.4344059,0.7575396,-0.4872630,0.0613032),vec4(-0.9006611,-0.3592915,0.2443753,0.0375486),vec4(0.0100545,0.5450168,0.8383648,0.4320056),
+vec4(0.6036935,-0.1514990,0.1662275,0.0960306),vec4(-0.9671535,0.2540279,-0.0091658,0.0944413),vec4(-0.0441542,-0.2033988,-0.9780999,0.0672700),vec4(-0.2503289,-0.9455680,0.2079343,0.2367192),
+vec4(-0.8685189,0.2107184,0.0144304,0.0675008),vec4(-0.5829976,-0.8124739,-0.0000000,0.0470796),vec4(-0.8124739,0.5829976,0.0000000,0.0234141),vec4(0.0000000,0.0000000,-1.0000000,0.5065323),
+vec4(0.1952386,0.0414817,0.2162405,0.0566082),vec4(0.4052446,0.9142083,0.0000000,0.0228072),vec4(-0.9142083,0.4052446,0.0000000,0.0215739),vec4(0.0000000,-0.0000000,1.0000000,0.8717360),
+vec4(0.7635850,0.0744224,0.1125106,0.0737949),vec4(-0.0035788,0.8107670,-0.5853580,0.0430400),vec4(-0.6664304,0.4344906,0.6058782,0.0330452),vec4(0.7455586,0.3922687,0.5387648,0.4581571),
+vec4(-0.8841609,0.3040782,0.0603283,0.0850583),vec4(-0.9978525,-0.0569768,0.0323116,0.0764209),vec4(-0.0559281,0.9979063,0.0324809,0.0228303),vec4(-0.0340946,0.0306041,-0.9989499,0.8953186),
+vec4(0.3296237,0.3794709,0.1658463,0.0684153),vec4(-0.6635203,0.7481583,0.0000000,0.0383737),vec4(0.7481583,0.6635203,0.0000000,0.0181096),vec4(0.0000000,0.0000000,-1.0000000,0.5671865),
+vec4(0.3362488,0.5969192,0.1894742,0.0570479),vec4(-0.5971928,-0.8020977,0.0000000,0.0341301),vec4(0.8020977,-0.5971928,-0.0000000,0.0236279),vec4(0.0000000,0.0000000,1.0000000,0.6632236),
+vec4(-0.0445259,-0.2226873,0.2721612,0.1171456),vec4(0.3957960,-0.9183384,0.0000000,0.0996986),vec4(0.9183384,0.3957960,0.0000000,0.0820766),vec4(-0.0000000,0.0000000,1.0000000,0.1215516),
+vec4(-0.2441533,0.6193765,0.0968524,0.0724666),vec4(-0.5966066,-0.8025339,0.0000000,0.0254733),vec4(0.8025339,-0.5966066,0.0000000,0.0229540),vec4(0.0000000,0.0000000,1.0000000,0.4614190),
+vec4(-0.5201983,0.0596310,0.1451031,0.1213413),vec4(0.9165901,0.3998281,-0.0000000,0.0780966),vec4(-0.3998281,0.9165901,0.0000000,0.0654462),vec4(0.0000000,0.0000000,1.0000000,0.1113236),
+vec4(-0.1419232,-0.1580579,0.3507965,0.0993801),vec4(-0.9229324,0.3849620,0.0000000,0.0744120),vec4(-0.3849620,-0.9229324,0.0000000,0.0786353),vec4(0.0000000,0.0000000,1.0000000,0.1373603),
+vec4(-0.6138531,-0.4945704,0.1436723,0.0994839),vec4(-0.9801757,0.0652577,-0.1870751,0.0697070),vec4(0.1583675,0.8254372,-0.5418239,0.0669853),vec4(0.1190605,-0.5607092,-0.8194082,0.1870376),
+vec4(0.0831942,-0.0727185,0.2752160,0.1096882),vec4(-0.7074460,-0.5478275,0.4465481,0.0712723),vec4(-0.7056423,0.5118453,-0.4899829,0.0766903),vec4(0.0398625,-0.6617397,-0.7486732,0.1800243),
+vec4(-0.3504113,-0.2006710,0.1598191,0.0617959),vec4(0.8024408,-0.3794645,-0.4605382,0.0349278),vec4(0.4889181,-0.0243931,0.8719886,0.0251802),vec4(-0.3421227,-0.9248847,0.1659531,0.5819606),
+vec4(-0.2862708,0.5795996,0.1755419,0.0854446),vec4(-0.8864730,-0.1679716,0.4312206,0.0475806),vec4(-0.4196486,-0.1010472,-0.9020446,0.0354259),vec4(0.1950915,-0.9805993,0.0190865,0.8718802),
+vec4(0.6384103,0.0381804,0.2068359,0.1023994),vec4(-0.2495488,-0.4381718,-0.8635571,0.0701724),vec4(-0.8907757,-0.2458847,0.3821771,0.0880342),vec4(-0.3797947,0.8646075,-0.3289525,0.1929937),
+vec4(0.7800504,-0.5422598,0.0742953,0.0925230),vec4(-0.9998782,-0.0156074,0.0000000,0.0319750),vec4(-0.0156074,0.9998782,-0.0000000,0.0245247),vec4(-0.0000000,-0.0000000,-1.0000000,0.4023905),
+vec4(-0.1457106,-0.1580045,0.3507965,0.0917610),vec4(-0.5851682,0.8109119,-0.0000000,0.0375156),vec4(0.8109119,0.5851682,-0.0000000,0.0253364),vec4(-0.0000000,-0.0000000,-1.0000000,0.6440169),
+vec4(0.6867289,0.2737411,0.0868309,0.0567934),vec4(0.0546827,-0.4518176,-0.8904329,0.0285343),vec4(-0.9984886,-0.0198246,-0.0512592,0.0220491),vec4(0.0055073,0.8918900,-0.4522188,0.6505505),
+vec4(-0.5878977,0.5112203,0.0960298,0.0518113),vec4(-0.1775237,-0.0303076,0.9836497,0.0311220),vec4(0.9454577,0.2721452,0.1790162,0.0135680),vec4(-0.2731211,0.9617788,-0.0196576,0.5079270),
+vec4(0.3579011,-0.0049219,0.2786871,0.0772453),vec4(0.9695188,-0.2450171,-0.0000000,0.0350996),vec4(0.2450171,0.9695188,0.0000000,0.0314966),vec4(0.0000000,-0.0000000,1.0000000,0.8961336),
+vec4(0.0215387,-0.0708603,0.4039052,0.1232769),vec4(-0.5152921,0.8570146,0.0000000,0.0908682),vec4(-0.8570146,-0.5152921,0.0000000,0.0681741),vec4(0.0000000,0.0000000,1.0000000,0.1120966),
+vec4(0.7766301,-0.0357766,0.1698790,0.0926629),vec4(-0.8275695,-0.2003212,0.5244045,0.0611900),vec4(-0.4309068,-0.3720363,-0.8221364,0.0287239),vec4(0.3597888,-0.9063445,0.2215661,0.8600502),
+vec4(0.2346319,0.6232389,0.0631381,0.0607871),vec4(0.5678861,0.3925028,-0.7234963,0.0413318),vec4(0.3080085,-0.9164551,-0.2554228,0.0159071),vec4(-0.7633060,-0.0777919,-0.6413364,0.3970285),
+vec4(-0.3575272,0.4390871,0.2110670,0.0571338),vec4(0.5312094,0.3101557,0.7884288,0.0361020),vec4(0.8366858,-0.3384727,-0.4305730,0.0184422),vec4(0.1333169,0.8883916,-0.4393027,0.5938046),
+vec4(-0.0557513,0.3695725,0.2283515,0.0464712),vec4(0.3375376,0.8043052,-0.4890415,0.0407493),vec4(0.5457482,-0.5905149,-0.5945175,0.0122407),vec4(-0.7669598,-0.0662215,-0.6382691,0.5749175),
+vec4(-0.4813250,0.2470699,0.1573900,0.0642155),vec4(0.7623598,-0.6466871,-0.0245634,0.0275533),vec4(-0.6446890,-0.7622187,0.0582992,0.0238718),vec4(-0.0564240,-0.0286092,-0.9979969,0.3794307),
+vec4(0.1606745,0.3292256,0.2267227,0.1208397),vec4(-0.6927368,-0.7211905,0.0000000,0.0855005),vec4(0.7211905,-0.6927368,0.0000000,0.0951977),vec4(0.0000000,0.0000000,1.0000000,0.1480190),
+vec4(-0.1226326,-0.4249202,0.3005165,0.1059614),vec4(0.9045903,-0.4262820,0.0000000,0.1026112),vec4(0.4262820,0.9045903,0.0000000,0.0609249),vec4(-0.0000000,0.0000000,1.0000000,0.1797334),
+vec4(0.2253237,0.0905699,0.3001839,0.1165412),vec4(0.6814342,-0.7079397,0.1856576,0.1102982),vec4(0.6744248,0.7059225,0.2163898,0.0636468),vec4(-0.2842509,-0.0222433,0.9584919,0.2588372),
+vec4(-0.8261493,-0.3842734,0.1036651,0.0843167),vec4(0.0997324,0.9950007,-0.0051997,0.0513879),vec4(-0.5103907,0.0466710,-0.8586752,0.0357044),vec4(-0.8541398,0.0882916,0.5124938,0.7887116),
+vec4(-0.5719376,0.4841010,0.2070480,0.1102390),vec4(-0.9849257,-0.1729781,-0.0000000,0.0845995),vec4(0.1729781,-0.9849257,0.0000000,0.0766687),vec4(-0.0000000,0.0000000,1.0000000,0.1378419),
+vec4(-0.3127189,-0.5875149,0.1740349,0.1080959),vec4(-0.1318897,-0.6542926,-0.7446518,0.0794889),vec4(-0.9616637,-0.0977530,0.2562173,0.0912539),vec4(-0.2404331,0.7498970,-0.6163169,0.1107936),
+vec4(0.2804518,-0.1921263,0.3273615,0.1140203),vec4(0.5332024,0.7109414,0.4585385,0.0880579),vec4(-0.0846840,0.5841470,-0.8072180,0.0730401),vec4(-0.8417386,0.3915797,0.3716740,0.1227679),
+vec4(-0.1980568,0.2335161,0.2918926,0.0470528),vec4(0.6648480,0.3637118,-0.6524499,0.0411215),vec4(0.6996320,-0.6092236,0.3733117,0.0173774),vec4(-0.2617100,-0.7046704,-0.6595055,0.6916570),
+vec4(-0.4683953,0.3174063,0.2235216,0.1049890),vec4(0.8426635,-0.5317168,-0.0848259,0.0841582),vec4(0.5290309,0.8469222,-0.0533769,0.0640010),vec4(0.1002224,0.0001032,0.9949651,0.1326702),
+vec4(-0.6973843,0.0278381,0.1197125,0.0883856),vec4(0.3953360,-0.9181026,0.0282324,0.0710059),vec4(0.3263711,0.1116724,-0.9386219,0.0243850),vec4(0.8585985,0.3802853,0.3437903,0.6438228),
+vec4(0.0899083,0.1608632,0.2758384,0.0582813),vec4(-0.5450322,-0.1754614,-0.8198495,0.0374914),vec4(-0.2731229,-0.8873591,0.3714805,0.0158652),vec4(-0.7926814,0.4263885,0.4357168,0.6276553),
+vec4(-0.7936819,0.1980054,0.1452179,0.1081681),vec4(0.1386967,-0.9530038,-0.2693453,0.0955531),vec4(0.8269797,0.2610857,-0.4979346,0.0818350),vec4(0.5448558,-0.1536812,0.8243265,0.1584888),
+vec4(0.7048505,-0.5863945,0.0988200,0.0911228),vec4(-0.5530740,0.8331322,-0.0000000,0.0699078),vec4(0.8331322,0.5530740,0.0000000,0.0351231),vec4(0.0000000,-0.0000000,-1.0000000,0.3959358),
+vec4(0.5012460,0.4962433,0.2068374,0.1028435),vec4(-0.5064686,0.8622584,0.0000000,0.0804084),vec4(-0.8622584,-0.5064686,0.0000000,0.0737833),vec4(0.0000000,0.0000000,1.0000000,0.1723499),
+vec4(0.6429641,0.6003704,0.1616836,0.0981915),vec4(-0.9814514,-0.1159733,0.1526546,0.0787055),vec4(0.1916653,-0.6110112,0.7680688,0.0767364),vec4(0.0041982,0.7830808,0.6219058,0.1849265),
+vec4(-0.4263605,0.2051500,0.2958603,0.1134133),vec4(0.8821288,0.4449841,-0.1543954,0.1012930),vec4(-0.4578000,0.7329353,-0.5032147,0.0820332),vec4(-0.1107607,0.5145823,0.8502571,0.1755621),
+vec4(-0.7034352,-0.1052585,0.0293632,0.0515229),vec4(-0.5580565,0.7584357,0.3366724,0.0208005),vec4(0.7798536,0.3407178,0.5251094,0.0196259),vec4(0.2835514,0.5555958,-0.7816085,0.4635703),
+vec4(-0.8366913,0.4849470,0.0844755,0.0688997),vec4(-0.7452564,-0.6667780,-0.0000000,0.0486111),vec4(-0.6667780,0.7452564,0.0000000,0.0315939),vec4(-0.0000000,0.0000000,-1.0000000,0.4313139),
+vec4(0.4675523,-0.1413294,0.1244605,0.0553643),vec4(0.0921234,-0.6994558,0.7087135,0.0283415),vec4(-0.8403205,0.3272282,0.4321843,0.0140134),vec4(-0.5342048,-0.6353608,-0.5576216,0.7414095),
+vec4(0.1766818,0.3066030,0.2267227,0.0576394),vec4(0.9991828,-0.0404187,0.0000000,0.0489537),vec4(-0.0404187,-0.9991828,0.0000000,0.0264899),vec4(0.0000000,-0.0000000,-1.0000000,0.4793690),
+vec4(-0.7624159,0.4330481,0.0900987,0.0576013),vec4(0.6035526,0.7968807,0.0265591,0.0340392),vec4(-0.7968971,0.6039842,-0.0125749,0.0253179),vec4(-0.0260620,-0.0135753,0.9995682,0.5865238),
+vec4(0.1088599,0.2415858,0.2943790,0.1190560),vec4(0.1030157,0.9378016,-0.3315358,0.0878484),vec4(0.9127801,0.0433161,0.4061480,0.0719371),vec4(0.3952471,-0.3444589,-0.8515444,0.2811831),
+vec4(0.7845839,0.5967528,0.0850371,0.0860019),vec4(-0.0567464,-0.8281521,0.5576235,0.0475283),vec4(0.4016545,0.4923954,0.7721531,0.0352751),vec4(-0.9140315,0.2677889,0.3046893,0.7132535),
+vec4(-0.4918588,-0.3071393,0.2249687,0.0598442),vec4(-0.7016381,0.7125335,0.0000000,0.0376144),vec4(-0.7125335,-0.7016381,0.0000000,0.0260291),vec4(0.0000000,0.0000000,1.0000000,0.4794177),
+vec4(0.0691117,-0.2690383,0.2986034,0.0685048),vec4(0.6091786,0.7930327,0.0007471,0.0455821),vec4(-0.7929664,0.6091393,-0.0123977,0.0258756),vec4(-0.0102869,0.0069600,0.9999229,0.9225855),
+vec4(-0.7619186,-0.1590843,0.1165800,0.0811961),vec4(0.0437298,-0.2830986,0.9580934,0.0524619),vec4(-0.6883657,-0.7035695,-0.1764728,0.0318502),vec4(0.7240445,-0.6518015,-0.2256423,0.8250083),
+vec4(0.2087275,0.5686250,0.1891318,0.0801893),vec4(-0.2459688,0.8120532,-0.5292154,0.0334128),vec4(-0.2051470,-0.5772352,-0.7903887,0.0316939),vec4(-0.9473194,-0.0858440,0.3085722,0.4095812),
+vec4(-0.0255659,0.6077486,0.1036274,0.1113954),vec4(0.3060149,-0.7960839,-0.5221162,0.0741065),vec4(-0.7882906,-0.5193870,0.3299017,0.0526079),vec4(-0.5338098,0.3106244,-0.7864856,0.2187816),
+vec4(-0.4703137,-0.3446508,0.2472280,0.0673452),vec4(-0.9740929,0.2261480,-0.0000000,0.0328925),vec4(-0.2261480,-0.9740929,0.0000000,0.0222593),vec4(0.0000000,0.0000000,1.0000000,0.9091651),
+vec4(0.7197274,-0.3831396,0.1366578,0.0810385),vec4(0.1995302,-0.9517357,-0.2332100,0.0409244),vec4(-0.9784856,-0.2062641,0.0045946,0.0253194),vec4(-0.0524757,0.2272759,-0.9724155,0.6385986),
+vec4(0.7867752,-0.1778856,0.0771121,0.0828739),vec4(0.1869044,-0.9661721,-0.1777026,0.0435034),vec4(0.9345909,0.1191478,0.3351771,0.0364260),vec4(-0.3026659,-0.2287253,0.9252449,0.5960900),
+vec4(0.1909918,0.5751680,0.1964690,0.0604956),vec4(-0.4149265,-0.8761344,-0.2454070,0.0299755),vec4(-0.3945761,0.4163101,-0.8191432,0.0174302),vec4(0.8198449,-0.2430525,-0.5184397,0.6056989),
+vec4(0.4597372,-0.1166954,0.2129366,0.0630752),vec4(0.0763325,0.4076492,0.9099426,0.0470240),vec4(0.5234411,0.7603523,-0.3845436,0.0251451),vec4(-0.8486359,0.5056545,-0.1553408,0.4173443),
+vec4(0.5888676,-0.4228099,0.2120744,0.1186804),vec4(0.9452698,-0.0686623,0.3189834,0.1055291),vec4(0.2053483,0.8849126,-0.4180452,0.0907634),vec4(-0.2535685,0.4606682,0.8505809,0.1308464),
+vec4(-0.0000587,0.5262519,0.1704837,0.0810158),vec4(0.6231986,-0.7738245,-0.1132218,0.0522109),vec4(0.6060643,0.3863641,0.6952761,0.0349512),vec4(-0.4942768,-0.5019147,0.7097690,0.4309054),
+vec4(-0.7452747,0.3141596,0.1613402,0.0800743),vec4(-0.5818666,0.8104008,-0.0684237,0.0478141),vec4(0.8087772,0.5677453,-0.1534429,0.0235292),vec4(-0.0855030,-0.1446228,-0.9857857,0.5250790),
+vec4(0.2382789,0.6370585,0.1912215,0.0484660),vec4(0.6677703,-0.7152997,0.2059835,0.0399035),vec4(-0.4629947,-0.1824526,0.8673794,0.0156512),vec4(-0.5828540,-0.6745794,-0.4530163,0.3817370),
+vec4(-0.0046660,0.3735463,0.2459755,0.0530366),vec4(-0.2644022,0.0445667,-0.9633822,0.0476187),vec4(0.0748660,0.9968657,0.0255686,0.0237314),vec4(0.9615022,-0.0653642,-0.2669100,0.4349923),
+vec4(-0.5146267,-0.4258044,0.1568033,0.0615525),vec4(0.9349049,0.1104939,0.3372595,0.0328735),vec4(-0.3255981,-0.1110566,0.9389634,0.0169509),vec4(0.1412047,-0.9876525,-0.0678508,0.4204975),
+vec4(-0.1477512,0.2481838,0.3485311,0.0984356),vec4(-0.1238245,0.9347778,-0.3329534,0.0900795),vec4(-0.8459356,0.0759553,0.5278482,0.0463021),vec4(0.5187103,0.3470177,0.7813567,0.2678096),
+vec4(-0.5263752,-0.0977613,0.2651245,0.1233379),vec4(-0.9690173,0.1437271,0.2008679,0.1151372),vec4(-0.2108006,-0.9050758,-0.3693250,0.0948062),vec4(0.1287187,-0.4002254,0.9073319,0.2805244),
+vec4(-0.4415328,0.0431112,0.1451031,0.0509350),vec4(0.9872689,-0.1590600,-0.0000000,0.0247035),vec4(-0.1590600,-0.9872689,0.0000000,0.0134096),vec4(-0.0000000,-0.0000000,-1.0000000,0.5172295),
+vec4(0.7986992,-0.3028261,0.1475644,0.0606919),vec4(0.1837070,-0.9235372,0.3366463,0.0410332),vec4(0.9701457,0.2255075,0.0892392,0.0227371),vec4(-0.1583320,0.3102021,0.9373930,0.3955196),
+vec4(0.3876204,-0.5945276,0.2271811,0.1220973),vec4(-0.8027824,0.5959457,0.0197272,0.1153111),vec4(-0.5959813,-0.8009184,-0.0577585,0.0740628),vec4(-0.0186211,-0.0581246,0.9981357,0.1903985),
+vec4(0.4691529,0.3712146,0.2068374,0.0773705),vec4(0.6684469,-0.7437599,-0.0000000,0.0547327),vec4(-0.7437599,-0.6684469,-0.0000000,0.0357984),vec4(0.0000000,0.0000000,-1.0000000,0.4893265),
+vec4(0.4373978,0.0956329,0.2471905,0.0460968),vec4(0.8836862,-0.4680798,0.0000000,0.0309005),vec4(-0.4680798,-0.8836862,-0.0000000,0.0185181),vec4(0.0000000,-0.0000000,-1.0000000,0.3537323),
+vec4(0.6372652,0.3535275,0.1874767,0.0479142),vec4(-0.3729206,0.5483341,-0.7485052,0.0442301),vec4(0.8128030,0.5821416,0.0215058,0.0212258),vec4(0.4475283,-0.6003673,-0.6627802,0.5631975),
+vec4(-0.3793985,-0.4035890,0.1564009,0.0822410),vec4(0.7405776,0.3980518,0.5413867,0.0427121),vec4(0.3282064,0.4887654,-0.8083248,0.0347907),vec4(-0.5863662,0.7763138,0.2313256,0.6269225),
+vec4(0.5171879,0.0380481,0.1943696,0.0503245),vec4(-0.3860940,-0.6470622,-0.6574511,0.0286182),vec4(0.4945088,-0.7468365,0.4446305,0.0145516),vec4(-0.7787121,-0.1534461,0.6083271,0.6924411),
+vec4(-0.3000782,-0.2952313,0.2100611,0.1205383),vec4(0.2571577,0.2780992,-0.9254895,0.0947670),vec4(-0.9642765,0.1368406,-0.2268161,0.0570107),vec4(0.0635672,0.9507552,0.3033541,0.0968664),
+vec4(0.1926395,-0.1444456,0.3213694,0.1020649),vec4(-0.1669400,0.6332156,0.7557573,0.0845214),vec4(0.3749050,0.7497059,-0.5453323,0.0565304),vec4(-0.9119086,0.1922993,-0.3625516,0.2822629),
+vec4(0.0635748,0.3726999,0.3060439,0.0753097),vec4(-0.1835801,-0.3729770,0.9094980,0.0402007),vec4(0.6248177,-0.7585475,-0.1849555,0.0242078),vec4(0.7588815,0.5343163,0.3722968,0.9259757),
+vec4(0.2155156,0.4663429,0.2496781,0.0857797),vec4(-0.9754875,0.2200547,0.0000000,0.0383881),vec4(-0.2200547,-0.9754875,-0.0000000,0.0229554),vec4(0.0000000,-0.0000000,1.0000000,0.4973821),
+vec4(-0.8225881,-0.3212928,0.1125398,0.0932672),vec4(0.0807454,0.9948730,0.0608931,0.0323824),vec4(0.4400652,-0.0903989,0.8934040,0.0374880),vec4(0.8943281,-0.0453414,-0.4451083,0.5167343),
+vec4(0.2845566,0.3973854,0.2496781,0.0622848),vec4(0.9734963,-0.2287029,0.0000000,0.0389874),vec4(-0.2287029,-0.9734963,0.0000000,0.0167541),vec4(0.0000000,-0.0000000,-1.0000000,0.7021906),
+vec4(-0.6490551,0.0568347,0.2281830,0.0914412),vec4(0.8110204,0.4606589,0.3606096,0.0434481),vec4(-0.5819222,0.5719114,0.5781728,0.0286562),vec4(0.0601037,-0.6787567,0.7318995,0.7332831),
+vec4(-0.2012516,-0.2641825,0.1644648,0.0629522),vec4(0.0886556,-0.3088319,0.9469757,0.0361152),vec4(-0.8285219,-0.5505893,-0.1019947,0.0236566),vec4(0.5528939,-0.7755477,-0.3046868,0.5538147),
+vec4(-0.6257040,0.6129884,0.1433738,0.0508304),vec4(0.9732681,-0.2287371,-0.0206995,0.0270109),vec4(0.2240056,0.9652894,-0.1343050,0.0179162),vec4(0.0507015,0.1260780,0.9907238,0.9273634),
+vec4(0.0511980,0.0722980,0.4086616,0.1359467),vec4(0.8383677,-0.3533451,-0.4150744,0.0888800),vec4(0.2458586,-0.4344992,0.8664664,0.0902159),vec4(-0.4865111,-0.8284671,-0.2773972,0.2346607),
+vec4(-0.0191772,-0.4437302,0.4206761,0.1760269),vec4(-0.4439039,0.8960744,0.0000000,0.1694290),vec4(-0.8960744,-0.4439039,0.0000000,0.1201596),vec4(0.0000000,0.0000000,1.0000000,0.1941667),
+vec4(0.5159900,-0.4555986,0.3096910,0.1150612),vec4(0.2008412,-0.9796238,0.0000000,0.0995276),vec4(0.9796238,0.2008412,0.0000000,0.0930619),vec4(-0.0000000,0.0000000,1.0000000,0.0988943),
+vec4(0.3535463,0.5203878,0.2625894,0.1051794),vec4(-0.4572447,0.8529705,0.2517314,0.0742966),vec4(-0.6001165,-0.0870279,-0.7951643,0.0642966),vec4(-0.6563440,-0.5146528,0.5516747,0.1960141),
+vec4(-0.4539163,0.1185708,0.3652489,0.0957856),vec4(-0.8266686,0.5258579,0.2002310,0.0517760),vec4(0.5091850,0.8505453,-0.1315417,0.0383820),vec4(-0.2394778,-0.0067868,-0.9708781,0.3854692),
+vec4(-0.0727029,-0.1817253,0.4342904,0.0937054),vec4(0.8389644,-0.5441864,0.0000000,0.0369072),vec4(0.5441864,0.8389644,-0.0000000,0.0317610),vec4(0.0000000,0.0000000,1.0000000,0.6031532),
+vec4(0.0577319,0.0611034,0.5216066,0.0935520),vec4(0.9635835,-0.1988959,-0.1787378,0.0753855),vec4(-0.2306226,-0.9564391,-0.1789900,0.0320904),vec4(-0.1353515,0.2136928,-0.9674789,0.4012158),
+vec4(-0.3896583,-0.5150402,0.2663012,0.1167497),vec4(0.1171344,-0.9930422,-0.0121084,0.0998828),vec4(-0.8354312,-0.0919365,-0.5418509,0.0904424),vec4(0.5369676,0.0735852,-0.8403874,0.1355376),
+vec4(0.4969325,-0.1150686,0.3658373,0.1477243),vec4(0.3025651,-0.8219321,-0.4825784,0.1331797),vec4(0.9414201,0.3368296,0.0165565,0.0695088),vec4(0.1489384,-0.4593184,0.8756963,0.1999836),
+vec4(-0.3733136,-0.0609408,0.4446330,0.1677490),vec4(-0.6916779,0.7222061,-0.0000000,0.1572227),vec4(-0.7222061,-0.6916779,0.0000000,0.1302857),vec4(0.0000000,0.0000000,1.0000000,0.1749827),
+vec4(0.7930841,0.3210875,0.2004135,0.1066517),vec4(0.5897673,0.8075733,0.0000000,0.0899795),vec4(-0.8075733,0.5897673,0.0000000,0.0643008),vec4(0.0000000,-0.0000000,1.0000000,0.2934253),
+vec4(0.4495655,0.0772434,0.3647280,0.0934807),vec4(0.4120048,0.1670961,0.8957293,0.0464809),vec4(0.3610733,0.8726239,-0.3288672,0.0403862),vec4(-0.8365872,0.4589188,0.2991913,0.6062090),
+vec4(-0.7961961,-0.0024541,0.2590605,0.1252577),vec4(0.5840974,-0.8109143,-0.0353298,0.0916862),vec4(0.8116760,0.5837265,0.0211060,0.0894902),vec4(0.0035078,-0.0410043,0.9991528,0.2904213),
+vec4(-0.1557833,-0.1095376,0.4446330,0.1502032),vec4(0.9370373,-0.3492292,-0.0000000,0.1127728),vec4(-0.3492292,-0.9370373,-0.0000000,0.0830828),vec4(-0.0000000,0.0000000,-1.0000000,0.2640186),
+vec4(-0.0549982,0.3719226,0.3528662,0.0997204),vec4(-0.1007834,-0.9087052,-0.4050896,0.0714180),vec4(0.7812197,0.1798430,-0.5977895,0.0486020),vec4(0.6160669,-0.3767113,0.6917732,0.2496571),
+vec4(0.2137780,-0.0901047,0.4847670,0.1232982),vec4(0.7561952,-0.6198314,-0.2097090,0.1211721),vec4(0.6288395,0.7769944,-0.0289929,0.0776377),vec4(0.1809134,-0.1099490,0.9773339,0.1148936),
+vec4(-0.1801613,0.0448358,0.4443083,0.0951832),vec4(0.8004955,-0.0594074,-0.5963872,0.0487175),vec4(0.5957120,-0.0304363,0.8026212,0.0354064),vec4(-0.0658335,-0.9977697,0.0110255,0.7801689),
+vec4(0.1614694,0.2233102,0.4460456,0.1139841),vec4(-0.4083204,0.8672509,-0.2848690,0.0910363),vec4(0.3763528,-0.1243734,-0.9180903,0.0804286),vec4(-0.8316448,-0.4820862,-0.2756081,0.1823944),
+vec4(0.0350000,-0.1800000,0.6539560,0.2360000),vec4(0.9055836,0.4178028,0.0732068,0.2060000),vec4(-0.4029750,0.7935555,0.4559394,0.1559828),vec4(0.1323991,-0.4423918,0.8869949,0.1130000),
+vec4(0.9481261,-0.3351838,0.0574594,0.0658336),vec4(0.0004554,-0.9997736,0.0212714,0.0500216),vec4(0.9999523,0.0002478,-0.0097600,0.0190053),vec4(0.0097525,0.0212748,0.9997261,0.4326353),
+vec4(-1.0674333,0.5624348,0.0000000,0.0507954),vec4(-0.9431005,0.3325078,-0.0000000,0.0267303),vec4(0.3325078,0.9431005,0.0000000,0.0217535),vec4(0.0000000,0.0000000,-1.0000000,0.6670165),
+vec4(-0.8972143,-0.6556292,0.0000000,0.0537559),vec4(-0.6922565,0.7216515,0.0000000,0.0328773),vec4(0.7216515,0.6922565,-0.0000000,0.0174491),vec4(-0.0000000,-0.0000000,-1.0000000,0.4159442),
+vec4(0.1012930,-0.7175813,0.0000000,0.0399988),vec4(0.7913668,-0.6113416,-0.0000000,0.0140396),vec4(-0.6113416,-0.7913668,-0.0000000,0.0129549),vec4(0.0000000,0.0000000,-1.0000000,0.8601533),
+vec4(0.0787200,-0.7648731,0.0129549,0.1034494),vec4(0.9993162,-0.0369744,-0.0000000,0.0679285),vec4(-0.0369744,-0.9993162,0.0000000,0.0497045),vec4(-0.0000000,-0.0000000,-1.0000000,0.2823929),
+vec4(-0.7859921,-0.8141113,0.0000000,0.0652692),vec4(-0.8989940,0.4379610,-0.0000000,0.0457734),vec4(0.4379610,0.8989940,-0.0000000,0.0295988),vec4(0.0000000,-0.0000000,-1.0000000,0.9062719),
+vec4(0.5044828,0.8091481,0.0000000,0.0808602),vec4(-0.9243413,-0.3815666,-0.0000000,0.0422818),vec4(-0.3815666,0.9243413,-0.0000000,0.0357441),vec4(0.0000000,0.0000000,-1.0000000,0.4226764),
+vec4(1.0498307,0.0637196,0.0787860,0.1145826),vec4(-0.8156949,-0.5784824,0.0000000,0.0946511),vec4(0.5784824,-0.8156949,0.0000000,0.0787860),vec4(0.0000000,0.0000000,1.0000000,0.2595876),
+vec4(-0.7541719,0.8466862,0.0000000,0.0396483),vec4(0.3537311,0.9353472,0.0000000,0.0162524),vec4(0.9353472,-0.3537311,-0.0000000,0.0098347),vec4(-0.0000000,0.0000000,-1.0000000,0.8705965),
+vec4(0.2293177,0.8199506,0.0000000,0.0553931),vec4(-0.9770835,0.2128566,-0.0000000,0.0483268),vec4(0.2128566,0.9770835,-0.0000000,0.0195923),vec4(0.0000000,-0.0000000,-1.0000000,0.4139128),
+vec4(-0.3548549,-0.8072537,0.0000000,0.1079745),vec4(0.9923117,0.1237640,0.0000000,0.0996754),vec4(0.1237640,-0.9923117,-0.0000000,0.0864289),vec4(0.0000000,0.0000000,-1.0000000,0.1480414),
+vec4(1.0044180,0.5343750,0.0000000,0.0545999),vec4(0.2791557,-0.9602459,0.0000000,0.0396113),vec4(-0.9602459,-0.2791557,-0.0000000,0.0229340),vec4(0.0000000,-0.0000000,-1.0000000,0.5100715),
+vec4(0.5361726,0.7330010,0.0037168,0.0440237),vec4(-0.9832529,0.1822464,-0.0000000,0.0224007),vec4(0.1822464,0.9832529,0.0000000,0.0203030),vec4(0.0000000,0.0000000,-1.0000000,0.4128027),
+vec4(0.5153047,-0.7538654,0.0000000,0.0554797),vec4(0.7614277,-0.6482499,0.0000000,0.0267507),vec4(-0.6482499,-0.7614277,-0.0000000,0.0192937),vec4(0.0000000,0.0000000,-1.0000000,0.9106124),
+vec4(-0.9921473,0.8072344,0.0000000,0.1165732),vec4(0.9700996,0.2427072,0.0000000,0.0837768),vec4(0.2427072,-0.9700996,0.0000000,0.0680607),vec4(0.0000000,-0.0000000,-1.0000000,0.2485058),
+vec4(-1.0342390,0.6112233,0.0140181,0.0326226),vec4(-0.7539004,0.6569887,0.0000000,0.0163612),vec4(-0.6569887,-0.7539004,0.0000000,0.0140181),vec4(0.0000000,0.0000000,1.0000000,0.3728553),
+vec4(-1.0737153,-0.7930995,0.0000000,0.0422244),vec4(0.2574872,-0.9662817,0.0000000,0.0271292),vec4(-0.9662817,-0.2574872,-0.0000000,0.0189529),vec4(0.0000000,0.0000000,-1.0000000,0.6017598),
+vec4(-1.0026142,-0.4116124,0.0107662,0.0358690),vec4(0.9986014,-0.0528693,0.0000000,0.0227204),vec4(0.0528693,0.9986014,0.0000000,0.0107662),vec4(-0.0000000,0.0000000,1.0000000,0.6827344),
+vec4(0.6087387,-0.7457372,0.0000000,0.0533433),vec4(-0.3273517,0.9449026,0.0000000,0.0324804),vec4(0.9449026,0.3273517,0.0000000,0.0219085),vec4(0.0000000,0.0000000,-1.0000000,0.4729284),
+vec4(-0.6221026,0.8231182,0.0000000,0.0381458),vec4(-0.9078515,-0.4192918,0.0000000,0.0220126),vec4(-0.4192918,0.9078515,-0.0000000,0.0142290),vec4(-0.0000000,-0.0000000,-1.0000000,0.3720079),
+vec4(-0.3689125,0.7652538,0.0000000,0.0399677),vec4(-0.5384815,-0.8426373,-0.0000000,0.0197936),vec4(-0.8426373,0.5384815,0.0000000,0.0118146),vec4(-0.0000000,0.0000000,-1.0000000,0.3865642),
+vec4(-0.1852588,0.7581223,0.0000000,0.0318208),vec4(0.8206823,-0.5713848,-0.0000000,0.0119455),vec4(-0.5713848,-0.8206823,-0.0000000,0.0088543),vec4(-0.0000000,0.0000000,-1.0000000,0.9264555),
+vec4(0.1685583,-0.6831806,0.0420627,0.0596841),vec4(0.7069755,-0.3129611,-0.6342247,0.0281062),vec4(-0.4844148,-0.8676614,-0.1118297,0.0244700),vec4(-0.5152940,0.3862887,-0.7650184,0.8052994)
+);
+float spread;
+// uOpen separates the deposited samples for an exploded inspection.
+vec3 center(vec3 p){return p*vec3(1.+spread,1.+spread,1.);}
+float sq(float x){return x*x;}
+void halfSpace(vec3 o,vec3 d,vec3 n,float w,inout vec4 lo,inout vec4 hi){
+    float a=dot(n,d);
+    float t=(w-dot(n,o))/(abs(a)<1e-8?1e-8:a);
+    if(a<0.){if(t>lo.w)lo=vec4(n,t);}
+    else if(t<hi.w)hi=vec4(n,t);
+}
+void cup(vec3 o,vec3 d,float k,float w,float depth,out vec4 lo,out vec4 hi){
+    lo=vec4(0,0,0,-100.);hi=vec4(0,0,0,100.);
+    halfSpace(o,d,vec3(0,0,1),w==1.?0.:2.,lo,hi);
+    halfSpace(o,d,vec3(0,0,-1),depth,lo,hi);
+    halfSpace(o,d,vec3(1,0,-k),w,lo,hi);
+    halfSpace(o,d,vec3(-1,0,-k),w,lo,hi);
+    halfSpace(o,d,vec3(0,1,-k),w,lo,hi);
+    halfSpace(o,d,vec3(0,-1,-k),w,lo,hi);
+}
+vec3 draw(vec3 eye,vec3 ray,vec3 sun){
+    float t=-eye.z/ray.z;
+    int id=-1;
+    vec3 q=vec3(0),N=vec3(0,0,1);
+    float wall=0.,margin=0.,path=0.,inner=0.;
+    for(int i=0;i<count;i++){
+        vec4 A=flakes[4*i];
+        vec3 delta=eye-center(A.xyz);
+        float along=dot(delta,ray);
+        vec3 off=delta-ray*along;
+        if(dot(off,off)>2.7*A.w*A.w || -along>t+1.65*A.w)continue;
+        vec4 B=flakes[4*i+1],C=flakes[4*i+2],D=flakes[4*i+3];
+        mat3 basis=mat3(B.xyz,C.xyz,D.xyz);
+        vec3 size=vec3(A.w,B.w,C.w);
+        vec3 o=(off*basis)/size,d=(ray*basis)/size;
+        vec4 lo,hi,il,ih;
+        float k=1.-D.w;
+        float seed=float(i)*7.31;
+        int levels=2+int(6.*hash12(vec2(seed,7)))+int(12.*A.w);
+        if(A.w>.2)levels=8;
+        float lip=.042+.051*hash12(vec2(i,8))+.19*smoothstep(.38,.9,D.w);
+        float z0=0.;
+        float grade=hash12(vec2(i,13));
+        vec2 drift=.17*(vec2(hash12(vec2(i,52)),grade)-.5);
+        float cut=hash12(vec2(i,23));
+        vec3 split=vec3(grade<.5?1.:-1.,.14+.84*hash12(vec2(i,32)),.16);
+        float reach=A.w>.20?1.38:.24+1.76*cut;
+        vec2 shift=vec2(0);
+        // Variable dwell time on each growth front. Extend the skirt of
+        // each terrace down to cover the rim of the next one.
+        for(int j=0;j<14;j++){
+            if(j>=levels)break;
+            float fj=float(j);
+            float z1=j==levels-1?1.:(fj+1.+.84*(hash12(vec2(seed,fj))-.5))/float(levels);
+            float a=1.-k*z0,b=1.-k*z1;
+            float bevel=(.16+.52*hash12(vec2(seed,31.+fj)))*k;
+            vec2 oldShift=shift;
+            shift=drift*z1+.026*(vec2(hash12(vec2(fj,seed)),hash12(vec2(fj,seed+1.)))-.5);
+            vec3 o1=o-vec3(oldShift,0);
+            vec3 o2=o-vec3(shift,0);
+            float top=a+bevel*z0;
+            float bottom=b-lip+bevel*z1;
+            lo=vec4(0,0,0,-100.); hi=vec4(0,0,0,100.);
+            halfSpace(o,d,vec3(0,0,1),-z0,lo,hi);
+            halfSpace(o,d,vec3(0,0,-1),z1,lo,hi);
+            for(int l=0;l<4;l++){
+                vec2 side=l==0?vec2(1,0):l==1?vec2(-1,0):l==2?vec2(0,1):vec2(0,-1);
+                halfSpace(o1,d,vec3(side,-bevel),top,lo,hi);
+            }
+            halfSpace(o,d,split,reach,lo,hi);
+            halfSpace(o,d,vec3(-.57,-1.,.31),1.01+.61*grade,lo,hi);
+            float old=z0; z0=z1;
+            if(lo.w>=hi.w || lo.w-along>t)continue;
+            float inside=0.;
+            if(j<levels-1 && bottom>0.){
+                il=vec4(0,0,0,-100.); ih=vec4(0,0,0,100.);
+                for(int l=0;l<4;l++){
+                    vec2 side=l==0?vec2(1,0):l==1?vec2(-1,0):l==2?vec2(0,1):vec2(0,-1);
+                    halfSpace(o2,d,vec3(side,-bevel),bottom,il,ih);
+                }
+                if(il.w<ih.w){
+                    if(il.w<=lo.w && ih.w>lo.w){lo=vec4(-ih.xyz,ih.w);inside=1.;}
+                    else if(il.w>lo.w)hi.w=min(hi.w,il.w);
+                }
+            }
+            if(lo.w>=hi.w || lo.w-along>t)continue;
+            t=lo.w-along;id=i;q=o+d*lo.w;
+            N=normalize(basis*(lo.xyz/size));
+            vec2 deltaR=abs(q.xy-oldShift);
+            vec2 inR=abs(q.xy-shift);
+            float outerEdge=abs(max(deltaR.x,deltaR.y)-top-bevel*q.z);
+            float lateral=j==levels-1?outerEdge:min(outerEdge,abs(max(inR.x,inR.y)-bottom-bevel*q.z));
+            wall=1.-step(.94,abs(lo.z));
+            margin=abs(lo.z)>.94?lateral:min(abs(q.z+old),abs(q.z+z1));
+            path=(hi.w-lo.w)/A.w;inner=max(inside,lo.z>.9?1.:0.);
         }
-        t += d * 0.92;
-        if (t > tMax) break;
     }
-
-    vec3 col;
-    if (hit) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-        // Zero-Bug Rule #2: exact bench vs hero classification
-        bool isBench = (p.y <= dHero + 0.001);
-        vec3 V = -rd;
-
-        if (isBench) {
-            col = shadeSlateBench(p, V, Lkey, keyCol, Lrim, rimCol, uLightMode);
-        } else {
-            vec3 N = calcNormal(p);
-            col = shadeSaltCrystal(p, N, V, Lkey, keyCol, Lrim, rimCol, uLightMode);
+    vec3 p=eye+t*ray;
+    float occ=0.,shade=0.;
+    for(int i=0;i<count;i++){
+        if(i==id)continue;
+        vec4 A=flakes[4*i],C=flakes[4*i+2],D=flakes[4*i+3];
+        vec3 v=center(A.xyz)-.32*C.w*D.xyz-p;
+        float h=dot(v,sun),r=A.w;
+        float dist=length(v);
+        if(id<0 && dist<1.72*r){
+            vec4 B=flakes[4*i+1];
+            vec3 g=((p-center(A.xyz))*mat3(B.xyz,C.xyz,D.xyz))/vec3(r,B.w,C.w);
+            float dx=max(abs(g.x),abs(g.y))-1.-(1.-D.w)*g.z;
+            float df=max(dx,max(g.z,-1.-g.z));
+            occ+=2.9*exp(-6.*max(0.,df));
         }
-
-        // Subtle atmospheric studio depth blend near horizon
-        vec3 bg = sampleStudioEnv(rd, uLightMode) * 0.42;
-        float fog = 1.0 - exp(-0.012 * t * t);
-        col = mix(col, bg, clamp(fog, 0.0, 0.85));
-    } else {
-        // Dark studio backdrop with gentle studio softbox falloff
-        col = sampleStudioEnv(rd, uLightMode) * 0.42;
+        occ+=max(.0,.4+.6*dot(N,v)/max(.001,dist))*max(0.,r/(.03+dist)-.26);
+        float rad=.83*r+.24*max(h,0.);
+        if(h> -1.6*r && length(v-h*sun)<1.6*r){
+            vec4 B=flakes[4*i+1],lo,hi;
+            mat3 axes=mat3(B.xyz,C.xyz,D.xyz);
+            vec3 size=vec3(r,B.w,C.w);
+            cup(((p-center(A.xyz))*axes)/size,(sun*axes)/size,1.-D.w,1.,1.,lo,hi);
+            shade+=.97*smoothstep(0.,.38*r,max(0.,hi.w-max(0.,lo.w)));
+        }
+        shade+=.58*smoothstep(0.,r,h)*(1.-smoothstep(.23*rad,rad,length(v-h*sun)))*sq(r/rad);
     }
-
-    // Exposure & ACES filmic tone mapping (calibrated for hero lum 15-235, 0% black/clipped)
-    col *= 0.80;
-    col = acesFilm(col);
-
-    // Pure neutral grayscale enforcement for uLightMode == 1
-    if (uLightMode == 1) {
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = vec3(lum);
+    float ao=exp(-.45*occ),lit=exp(-2.7*shade);
+    if(id<0){
+        vec2 st=mat2(.94,.34,-.34,.94)*p.xy;
+        float g=fbm2(st*vec2(6,18)+fbm2(st*5.)*2.);
+        float dust=noise2D(st*230.);
+        float slate=.011+.019*g+.016*dust+.009*noise2D(st*vec2(37,145));
+        float salt=0.;
+        for(int j=0;j<3;j++){
+            vec2 cell=st*(j==0?14.:j==1?31.:78.);
+            vec2 ix=floor(cell);
+            float hv=hash12(ix);
+            vec2 local=fract(cell)-.5+.15*(vec2(hash12(ix+7.),hash12(ix+2.))-.5);
+            float a=hv*46.;
+            local=abs(mat2(cos(a),sin(a),-sin(a),cos(a))*local);
+            float r=max(local.x,local.y*1.4);
+            float size=.05+.17*hash12(ix+11.);
+            float rho=length(p.xy*vec2(.8,1.2));
+            float cover=1.-smoothstep(.43,.83,rho);
+            size=min(.285,size+.08*cover);
+            if(hv<.18*(1.-smoothstep(.6,1.39,rho))+.46*cover && r<size)
+                salt+=.08+.35*hv+(local.y>local.x?.34:.0)+.24*smoothstep(.7,1.,r/size);
+        }
+        return (vec3(.64,.79,.96)*slate+salt)*(.18+.82*lit)*sqrt(ao)*(.35+.65*exp(-.59*dot(p.xy,p.xy)));
     }
-
-    // sRGB gamma encode + subtle lift to prevent 0% crushed black and keep peak <= 235
-    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
-    col = clamp(col * 0.90 + 0.02, 0.0, 0.92);
-
-    fragColor = vec4(col, 1.0);
+    float seed=float(id)*7.31;
+    vec2 uv=q.xy+q.z*vec2(.46,.73);
+    float milk=fbm2(uv*5.+seed);
+    float grain=noise2D(uv*99.+seed);
+    float edge=margin;
+    float rib=abs(abs(q.x)-abs(q.y))+1.-wall;
+    float frost=1.-smoothstep(.0,.021,min(edge,rib));
+    // Smaller growth ledges follow the nearest broad terrace.
+    float film=noise2D(vec2((edge+.004*milk)*148.,seed+uv.x+uv.y));
+    float stria=(film-.5)*smoothstep(.27,.64,milk);
+    vec2 facets=uv*vec2(38,46)+seed;
+    vec2 pits=vec2(noise2D(facets),noise2D(facets+2.))-.5;
+    float occlusion=noise2D(uv*21.+seed+q.z*15.);
+    float burst=smoothstep(.53,.84,occlusion+.32*pits.x);
+    vec3 micro=vec3(pits,grain-.5)*(.032+.23*burst+.075*frost);
+    N=normalize(N+vec3(.14,-.04,.08)*stria+micro+.085*vec3(milk-.5,occlusion-.5,grain-.5));
+    float lines=noise2D(vec2(q.z*35.+milk,seed));
+    float cloud=clamp(.13+.21*stria+.64*milk+.21*grain+.23*frost+.27*(lines-.5),0.,1.);
+    float tr=exp(-path*(3.+6.*cloud));
+    vec3 R=reflect(ray,N);
+    vec3 H=normalize(sun-ray);
+    float w=.09+.24*cloud;
+    float gloss=sq(w)/sq(1.+(sq(w)-1.)*sq(max(0.,dot(H,N))));
+    float pane=smoothstep(.68,.96,R.z)*(1.-smoothstep(.09,.27,abs(R.x+.33)));
+    float strip=smoothstep(.45,.87,-R.y)*(1.-smoothstep(.11,.33,abs(R.x-.41)));
+    float key=max(0.,dot(N,sun));
+    float spec=pow(max(dot(R,sun),0.),48.);
+    float glint=pow(max(dot(R,normalize(vec3(.8,-.25,.5))),0.),65.);
+    float cavity=mix(1.,.20+.8*(1.+q.z),inner);
+    vec3 c=vec3(.62,.74,.89)*(.20+.33*max(N.z,0.))*(.13+.87*ao)*cavity;
+    c+=vec3(1.12,1.,.87)*lit*(key*1.14+.22+.31*tr)*cavity;
+    c*= (.18+.85*cloud)*(.96-.81*tr)*(.69+.64*occlusion);
+    c+=vec3(.88,.94,1.)*(.003+.062*frost+.024*lines)*(.25+.75*ao);
+    c+=(spec*1.35*lit+glint*1.7+.13*pow(1.-clamp(-dot(ray,N),0.,1.),4.))*ao;
+    c+=vec3(.82,.91,1.)*(.030*gloss*lit+.21*pane+.17*strip)*(.22+.78*ao);
+    c+=vec3(.87,.93,1.)*(.20+.7*lit)*(.071*burst+.38*frost)*(.38+.39*grain);
+    // Internal scattering builds along cloudy fracture edges.
+    c+=vec3(.78,.91,1.)*(.027+.15*lit)*tr*(.4+grain+burst)*(.65+.35*ao);
+    c+=vec3(1.,.99,.96)*frost*(.14+.77*lit)*max(0.,.44+stria);
+    return c;
+}
+void main(){
+    float phase=6.28318530718*fract(uTime/3.);
+    spread=.38*smoothstep(0.,1.,uOpen);
+    float az=.205*sin(phase-.6),el=.60+.102*cos(phase);
+    vec3 V=vec3(sin(az)*cos(el),-cos(az)*cos(el),sin(el));
+    vec3 U=vec3(cos(az),sin(az),0.),W=cross(V,U);
+    vec3 target=uCamMode==1?vec3(.03,-.17,.566):vec3(0,0,.184);
+    vec3 light=normalize(vec3(-.87+.32*sin(phase),.39+.47*cos(phase),.84));
+    if(uLightMode==2)light=normalize(vec3(-1,-.15,.18));
+    if(uLightMode==3)light=normalize(vec3(.18,1,.39));
+    float span=(uCamMode==1?.78:2.23)*(1.+spread);
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    vec3 col=vec3(0);
+    for(int k=0;k<4;k++){
+        vec2 tap=k==0?vec2(-.375,.125):k==1?vec2(-.125,-.375):k==2?vec2(.125,.375):vec2(.375,-.125);
+        vec2 st=uv+tap/uResolution.y;
+        vec3 ray=normalize(-V*3.1+st.x*U+st.y*W);
+        col+=.25*draw(target+V*span*3.1,ray,light);
+    }
+    col=pow(acesFilm(max(col,0.)),vec3(.45455))*.97+.012;
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1);
 }

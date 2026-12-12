@@ -4,6 +4,8 @@
 // Filmic curve by Krzysztof Narkowicz (CC0 or MIT).
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
+precision highp int;
+uniform int uCamMode;
 
 // =============================================================================
 // 08 · seaOtterCoat — Sea otter (Enhydra lutris) ultra-dense pelage (dry & wet)
@@ -28,26 +30,9 @@ precision highp float;
 //     * Chiang et al. (2016), CGF https://doi.org/10.1111/cgf.12830
 //     * Yan et al. (2015), ACM TOG https://doi.org/10.1145/2816795.2818080
 //
-// Artistic approximations (flagged explicitly):
-//   - Base form is an idealized streamlined marine torso swell rather than a
-//     full sea otter mesh.
-//   - Ultra-fine ~10 um underhairs are far below pixel footprint; dry mode
-//     represents the micro-fibre cushion via multi-octave fine-strand volume
-//     filtering + subtle emergent guard hairs, while wet mode resolves
-//     capillary-cohered macro-clumps and parted valleys explicitly.
-//   - Surface clumping (`clumpAmt`) and wet-film specular sheen (`sheenAmt`)
-//     are parameterized and computed independently in `furSample` and
-//     `furShadeFibre`.
-//
-// Geometry & coverage method:
-//   - Continuous 3D ray-stepped high-density pelage volume with seamless
-//     3D-projected coordinates. In dry mode (`uModeParam = 0`), a lofty,
-//     velvety high-density underfur cushion sits under sparse longer guard
-//     hairs. In wetted/parted mode (`uModeParam = 1`), capillary attraction
-//     pulls upper fibres into pointed Voronoi-parted ridges exposing deeper
-//     parting valleys, while an independent water-film clearcoat lobe adds
-//     sharp wet Fresnel sheen and optical wet-darkening.
-//
+// The flank is a nested ellipsoidal shell model. Resolved shafts represent
+// groups of fibres at the optical surface. Underfur below is homogenized.
+// uCamMode 1 inspects the nap at higher magnification.
 // Explicit entry points:
 //   FurSpec furSpecDefault()
 //   float   furBaseSDF(vec3 p, FurSpec s)
@@ -161,192 +146,64 @@ float fbm2(vec2 p) {
     return s;
 }
 
-// Seamless 3D Voronoi for capillary wet clumps (returns F1, border dist, cell rnd, vec to center)
-vec4 voronoiClump3D(vec3 x, float jitter, out vec3 toCenter) {
-    vec3 n = floor(x), f = x - n;
-    float md = 8.0, md2 = 8.0;
-    vec3 mr = vec3(0.0), mg = vec3(0.0);
-    for (int k = -1; k <= 1; k++)
-    for (int j = -1; j <= 1; j++)
-    for (int i = -1; i <= 1; i++) {
-        vec3 g = vec3(float(i), float(j), float(k));
-        vec3 r = g + 0.5 + jitter * (hash33(n + g) - 0.5) - f;
-        float d = dot(r, r);
-        if (d < md) {
-            md2 = md;
-            md = d;
-            mr = r;
-            mg = g;
-        } else if (d < md2) {
-            md2 = d;
-        }
-    }
-    toCenter = mr;
-    float f1 = sqrt(md);
-    float edge = sqrt(md2) - f1;
-    vec3 cid = hash33(n + mg);
-    return vec4(f1, edge, cid.x, cid.y);
+const vec3 R=vec3(1.14,.54,.53);
+float furBaseSDF(vec3 p,FurSpec s){return (length(p/R)-1.)*R.z;}
+float furOuterBound(vec3 p,FurSpec s){return furBaseSDF(p,s)-s.furHeight;}
+vec3 furFlowDir(vec3 p,vec3 n,FurSpec s){
+    vec3 a=normalize(vec3(1,0,0)-n*n.x+vec3(0,0,.00001));
+    return .8*a-.6*cross(n,a);
 }
-
-// ------------------------------------------------------------------ anatomical base form
-// Streamlined sea otter dorsal-lateral torso form
-float furBaseSDF(vec3 p, FurSpec s) {
-    vec3 q = p;
-    vec3 r = vec3(0.88, 0.58, 0.56);
-    vec3 qn = q / r;
-    float k0 = length(qn);
-    float k1 = length(qn / r);
-    float dEll = k0 * (k0 - 1.0) / max(k1, 1e-4);
-    // Subtle organic marine torso swell
-    float swell = 0.008 * sin(q.x * 3.8 + 0.4) * exp(-q.y * q.y * 2.5);
-    return dEll - swell;
-}
-
-float furOuterBound(vec3 p, FurSpec s) {
-    return furBaseSDF(p, s) - s.furHeight * 1.15;
-}
-
-vec3 baseNormal(vec3 p, FurSpec s) {
-    vec2 e = vec2(1.8e-3, -1.8e-3);
-    return normalize(
-        e.xyy * furBaseSDF(p + e.xyy, s) +
-        e.yyx * furBaseSDF(p + e.yyx, s) +
-        e.yxy * furBaseSDF(p + e.yxy, s) +
-        e.xxx * furBaseSDF(p + e.xxx, s)
-    );
-}
-
-// Hydrodynamic streamlined flow (cranial -> caudal along +X, gentle ventral sweep)
-vec3 furFlowDir(vec3 p, vec3 n, FurSpec s) {
-    float swirl = 0.16 * sin(p.x * 2.6 + p.z * 2.1 + s.seed * 1.9);
-    // Streamlined dorsal-to-ventral & caudal flow; keeps flow poles off the side profile
-    vec3 desired = normalize(vec3(0.56, -0.80 + swirl * 0.35, -0.14 * p.x));
-    vec3 t = desired - n * dot(desired, n);
-    float tl = length(t);
-    if (tl < 1e-4) t = normalize(cross(n, vec3(0.0, 0.0, 1.0)));
-    else t /= tl;
-    return t;
-}
-
-// Seamless triplanar/cylindrical fine-fibre evaluator
-void nearestFineStrand(vec2 uv, float jitter, out float dist, out vec2 rnd) {
-    vec2 i = floor(uv), f = uv - i;
-    float md = 8.0;
-    vec2 bestR = vec2(0.5);
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            vec2 g = vec2(float(x), float(y));
-            vec2 r = hash22(i + g);
-            vec2 d = g + 0.5 + jitter * (r - 0.5) - f;
-            float l2 = dot(d, d);
-            if (l2 < md) {
-                md = l2;
-                bestR = r;
-            }
-        }
-    }
-    dist = sqrt(md);
-    rnd = bestR;
-}
-
-// ------------------------------------------------------------------ procedural fur sample
 vec4 furSample(vec3 p, vec3 n, float h, float hNorm, FurSpec s,
                out vec3 tangent, out vec3 albedo, out float rough, out int compId) {
-    vec3 flow = furFlowDir(p, n, s);
-    vec3 bitan = normalize(cross(n, flow));
-
-    // Hydrodynamic layback increases when wetted (water drags outer coat sleeker)
-    float layRatio = mix(1.15, 2.25, s.clumpAmt);
-    vec3 pRoot = p - flow * (h * layRatio * (0.55 + 0.45 * hNorm));
-
-    // Seamless 3D wet-clump Voronoi field stretched along hydrodynamic flow
-    vec3 clumpCoord = pRoot * s.clumpFreq + vec3(s.seed * 2.3, 0.0, s.seed * 1.7);
-    // Anisotropically stretch clumps along flow direction so wet tufts form sleek pointed locks
-    clumpCoord -= flow * dot(clumpCoord, flow) * 0.52;
-    vec3 toCenter;
-    vec4 vc = voronoiClump3D(clumpCoord, 0.85, toCenter);
-    float cDist = vc.x;   // 0 at clump core, ~0.7 at parting valley
-    float cEdge = vc.y;   // 0 right in the parted crease between tufts
-    float cLenVar = mix(0.76, 1.12, vc.z);
-
-    // Capillary clumping pulls upper fibres toward the clump center, opening parted valleys
-    float pullProfile = smoothstep(0.18, 0.92, hNorm) * s.clumpAmt;
-    // Pointed wet-tuft envelope: shrinks radially toward tip when clumped
-    float clumpRadius = mix(1.35, mix(0.62, 0.10, pow(hNorm, 1.05)), s.clumpAmt);
-    float wetClumpMask = smoothstep(clumpRadius + 0.12, clumpRadius - 0.10, cDist);
-    // Deep parting crease between wetted clumps (exposes dark damp undercoat, never bare hole)
-    float partCrease = mix(1.0, smoothstep(0.04, 0.32, cEdge), pullProfile * 0.94);
-    // Seamless wrapped azimuthal coordinates for fine underfur & guard hair striations
-    float theta = atan(pRoot.x, pRoot.z);
-    float Nwrap = floor(s.strandFreq * 0.72 + 0.5);
-    vec2 stUV = vec2((theta / TAU + 0.5) * Nwrap, pRoot.y * s.strandFreq * 0.42);
-    // Pull fine strands slightly toward clump centers when wet
-    vec2 pullUV = vec2(dot(toCenter, bitan), dot(toCenter, flow)) * (pullProfile * 2.4);
-    stUV -= pullUV;
-
-    // 1. Ultra-dense fine underfur layer (dense plush cushion in dry mode; compressed base in wet)
-    float dU; vec2 rndU;
-    nearestFineStrand(stUV, 0.88, dU, rndU);
-    float uLen = s.underRatio * mix(0.86, 1.08, rndU.x) * mix(1.0, cLenVar, s.clumpAmt * 0.7);
-    float uRad = mix(0.56, 0.12, clamp(hNorm / max(uLen, 0.05), 0.0, 1.0));
-    float uStrand = (hNorm < uLen) ? smoothstep(uRad + 0.20, uRad - 0.12, dU) : 0.0;
-    // Ultra-dense interlocking air-trapping underfur base (100k+ hairs/cm^2)
-    float uPlush = smoothstep(s.underRatio * 1.02, 0.08, hNorm) * mix(0.92, 0.48, s.clumpAmt);
-    float uOcc = max(uStrand * 0.92, uPlush);
-    // Apply parting valleys only to the upper wetted half (deep base stays insulated & dense)
-    uOcc *= mix(1.0, wetClumpMask * partCrease, smoothstep(0.14, 0.56, hNorm) * s.clumpAmt);
-
-    // 2. Sparser, slightly longer emergent guard hairs (~22-30 mm, pale-frosted tips)
-    float dG; vec2 rndG;
-    nearestFineStrand(stUV * 0.54 + vec2(19.3, 11.7), 0.85, dG, rndG);
-    float gLen = mix(0.76, 1.06, rndG.x) * mix(1.0, cLenVar, s.clumpAmt);
-    float gRad = mix(0.38, 0.06, clamp(hNorm / max(gLen, 0.05), 0.0, 1.0));
-    float gOcc = (hNorm < gLen) ? smoothstep(gRad + 0.14, gRad - 0.08, dG) * step(0.32, rndG.y) : 0.0;
-    gOcc *= mix(1.0, wetClumpMask, s.clumpAmt * 0.90);
-
-    bool isGuard = (gOcc > uOcc * 0.62) && (hNorm > 0.36);
-    float density = clamp(max(uOcc, gOcc) * smoothstep(1.03, 0.84, hNorm) * s.density, 0.0, 1.0);
-
-    // Fibre tangent: dry underfur stands plumper (~42 deg); wet clumps sweep sleekly & converge
-    vec3 clumpPullDir = (length(toCenter) > 1e-4) ? normalize(toCenter - n * dot(toCenter, n)) : vec3(0.0);
-    float lift = mix(mix(0.68, 0.34, hNorm), mix(0.36, 0.10, hNorm), s.clumpAmt);
-    vec3 baseTan = normalize(flow + n * lift + bitan * ((rndU.y - 0.5) * mix(0.36, 0.12, s.clumpAmt)));
-    tangent = normalize(baseTan + clumpPullDir * (pullProfile * 0.42));
-
-    // Roughness controlled by independent sheenAmt (dry plush vs wet water-film)
-    float localWetFilm = s.sheenAmt * smoothstep(0.18, 0.68, hNorm);
-    rough = mix(s.betaDry, s.betaWet, localWetFilm);
-    compId = isGuard ? 1 : 0;
-
-    // Colour & material variation
-    float tone = isGuard ? rndG.y : rndU.y;
-    if (s.colorMode == 1) {
-        // Neutral comparable grayscale
-        float v = mix(0.34, 0.52, tone) * mix(0.72, 1.04, hNorm);
-        // Independent wet-film optical darkening (TIR inside water layer)
-        v *= mix(1.0, 0.62, localWetFilm);
-        albedo = vec3(v);
-    } else if (s.colorMode == 2) {
-        // Clump vs Sheen diagnostic: shows clump cores (amber), parting valleys (navy), guard tips (cyan)
-        vec3 diag = mix(vec3(0.12, 0.22, 0.48), vec3(0.84, 0.58, 0.20), wetClumpMask * partCrease);
-        if (isGuard) diag = mix(diag, vec3(0.25, 0.82, 0.86), 0.65);
-        albedo = diag;
-    } else {
-        // Natural California/Northern sea otter: rich deep chocolate-espresso underfur,
-        // slightly lighter warm grizzled-silver/taupe guard hair tips (dry), darkening sharply when wet
-        vec3 underCol = mix(vec3(0.085, 0.056, 0.038), vec3(0.165, 0.115, 0.080), tone);
-        vec3 guardCol = mix(vec3(0.14, 0.10, 0.072), vec3(0.34, 0.28, 0.22), smoothstep(0.55, 0.98, hNorm) * tone);
-        vec3 col = isGuard ? guardCol : underCol;
-        // Root-to-tip depth gradient (darker trapped-air base, softer pale-frosted dry surface)
-        col *= mix(0.58, 1.06, hNorm);
-        // Independent wet-film optical darkening (reduces diffuse bounce when coated in water)
-        col *= mix(1.0, 0.48, localWetFilm);
-        albedo = col;
+    vec3 q=normalize(p/R);
+    vec2 st=vec2(asin(clamp(q.x,-1.,1.))*R.x,atan(q.y,q.z+.000001)*R.y);
+    vec2 uv=mat2(.8,.6,-.6,.8)*st+vec2(s.seed*.17,.23);
+    float wet=s.clumpAmt;
+    float m=vnoise2(uv*vec2(6.,9.));
+    uv.y+=.051*(m-.5)+.006*(vnoise2(uv*vec2(21.,33.))-.5);
+    float tuft=fbm2(uv*vec2(16.,52.));
+    float part=vnoise2(uv*vec2(24.,82.)*(s.clumpFreq/9.5)+tuft*.48);
+    // A gradient in the meniscus field contracts upper fibres into wet locks.
+    float gradient=vnoise2(uv*vec2(24.,82.)*(s.clumpFreq/9.5)+tuft*.48+vec2(0,.14))-part;
+    uv.y-=wet*hNorm*.018*gradient;
+    float rise=hNorm-.38*(tuft-.47)+wet*.50*(.66-part);
+    float layerAngle=(hash12(vec2(hNorm,11.))-.5)*(.49-.41*wet);
+    uv.y+=uv.x*layerAngle;
+    float layer=floor(hNorm*42.+.1);
+    vec2 pitch=vec2(.033,.0036)*vec2(s.furHeight/.082,135./s.strandFreq);
+    vec2 xy=uv/pitch+layer*vec2(4.357,19.31);
+    float cover=0.,tone=.35,tilt=0.,tip=0.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 id=floor(xy)+vec2(i,j);
+        vec3 a=hash33(vec3(id,layer));
+        vec2 d=xy-id-a.xy;
+        float t=d.x/(.5+.49*a.z)+.5;
+        if(t<=0.||t>=1.)continue;
+        vec3 b=hash33(vec3(id.yx,layer+71.));
+        float bend=(b.x-.5)*1.35;
+        float slope=(b.y-.5)*1.45;
+        float y=d.y-(slope+bend*(t-.5))*(t-.5);
+        float w=.078*(1.-smoothstep(.55,1.,t))*(.6+.7*a.y);
+        float aa=clamp(.37/max(uResolution.y,1.)/pitch.y*(uCamMode==1?.4:1.),.035,.31);
+        float c=smoothstep(-aa,aa,y+w)-smoothstep(-aa,aa,y-w);
+        c*=smoothstep(.0,.19,t)*(1.-smoothstep(.60+.36*a.x,.72+.36*a.x,rise));
+        if(c>cover){cover=c;tone=b.z;tilt=slope+2.*bend*(t-.5);tip=t;}
     }
-
-    return vec4(albedo, density);
+    float plush=1.-smoothstep(s.underRatio-.27,s.underRatio-.01,rise+wet*(.56-part)*.55);
+    float guard=smoothstep(.52,.78,hNorm);
+    guard*=smoothstep(.0,.22,cover);
+    compId=guard>.15?1:0;
+    vec3 flow=furFlowDir(p,n,s);
+    tangent=normalize(flow+n*(.42-.28*tip)*(1.-.6*wet)+cross(n,flow)*(-.9*layerAngle+.16*tilt+.95*(tuft-.5)));
+    float film=s.sheenAmt*smoothstep(.32,.7,hNorm)*(.44+.56*smoothstep(.08,.52,cover));
+    rough=mix(s.betaDry,s.betaWet,film);
+    vec3 base=mix(vec3(.028,.014,.008),vec3(.13,.072,.042),m);
+    albedo=base*(.13+tuft*1.6)*(.22+tone*1.36);
+    albedo+=vec3(.37,.35,.32)*smoothstep(.85,1.,tone)*smoothstep(.12,.88,tip)*guard;
+    albedo*=1.-.63*film;
+    if(s.colorMode==2)albedo=mix(mix(vec3(.04,.09,.22),vec3(.84,.5,.16),tuft),vec3(.11,.77,.81),guard);
+    return vec4(albedo,min(1.,(plush*.38+cover)*s.density));
 }
-
 // ------------------------------------------------------------------ Marschner + independent wet-film clearcoat
 float gaussLobe(float x, float b) {
     return exp(-0.5 * x * x / (b * b)) / (b * 2.5066283);
@@ -387,7 +244,7 @@ vec3 furShadeFibre(vec3 T, vec3 N, vec3 L, vec3 V, vec3 albedo,
     vec3 R_dry = vec3(F * 0.22 * chalf * gaussLobe(th + 2.0 * tilt, max(rough, 0.20))) * norm;
     // Independent water-film clearcoat reflection (tight, sleek, high grazing Fresnel)
     float Fw = 0.035 + 0.965 * pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.6);
-    vec3 R_wet = vec3((0.40 * F + 0.60 * Fw) * 0.92 * chalf * gaussLobe(th + tilt, 0.078)) * norm;
+    vec3 R_wet = vec3((0.40 * F + 0.60 * Fw) * 0.31 * chalf * gaussLobe(th + tilt, 0.078)) * norm;
     vec3 R = mix(R_dry, R_wet, wetFilm);
 
     float nTT = exp(-8.0 * chalf * chalf) * 0.45 + pow(shalf, 16.0) * 0.65;
@@ -405,154 +262,51 @@ vec3 furShadeFibre(vec3 T, vec3 N, vec3 L, vec3 V, vec3 albedo,
     return (diff + spec) * shadow + trans;
 }
 
-// ------------------------------------------------------------------ lighting rigs
-void getLights(int mode, out vec3 L1, out vec3 C1, out vec3 L2, out vec3 C2, out vec3 amb) {
-    if (mode == 1) {
-        L1 = normalize(vec3(0.58, 0.72, 0.62));
-        C1 = vec3(1.55);
-        L2 = normalize(vec3(-0.70, 0.35, -0.45));
-        C2 = vec3(0.55);
-        amb = vec3(0.22);
-    } else if (mode == 2) {
-        L1 = normalize(vec3(0.92, 0.18, -0.32));
-        C1 = vec3(2.15, 2.05, 1.92);
-        L2 = normalize(vec3(-0.65, 0.45, 0.55));
-        C2 = vec3(0.24, 0.26, 0.30);
-        amb = vec3(0.10);
-    } else if (mode == 3) {
-        L1 = normalize(vec3(-0.22, 0.48, -0.88));
-        C1 = vec3(2.40, 2.30, 2.15);
-        L2 = normalize(vec3(0.55, 0.35, 0.75));
-        C2 = vec3(0.32, 0.34, 0.38);
-        amb = vec3(0.11);
-    } else {
-        L1 = normalize(vec3(0.62, 0.74, 0.58));
-        C1 = vec3(1.68, 1.60, 1.48);
-        L2 = normalize(vec3(-0.72, 0.38, -0.58));
-        C2 = vec3(0.58, 0.64, 0.74);
-        amb = vec3(0.21, 0.22, 0.24);
-    }
-}
-
-vec3 studioBackdrop(vec3 ro, vec3 rd, FurSpec s) {
-    if (uBgColor.x >= 0.0) return uBgColor;
-    float g = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 sky = mix(vec3(0.21, 0.21, 0.22), vec3(0.33, 0.34, 0.36), smoothstep(0.25, 0.9, g));
-    if (rd.y < -0.001) {
-        float tf = (-0.70 - ro.y) / rd.y;
-        if (tf > 0.0 && tf < 18.0) {
-            vec3 fp = ro + rd * tf;
-            float r2 = dot(fp.xz, fp.xz);
-            float sh = 1.0 - 0.46 * exp(-r2 * 1.15);
-            vec3 flr = vec3(0.245, 0.24, 0.23) * sh;
-            return mix(sky, flr, exp(-tf * 0.14));
-        }
-    }
-    return sky;
-}
-
-// ------------------------------------------------------------------ main volumetric renderer
-vec3 furRender(vec3 ro, vec3 rd, FurSpec s) {
-    vec3 bg = studioBackdrop(ro, rd, s);
-
-    float bRad = 1.08 + s.furHeight * 1.2;
-    float b = dot(ro, rd);
-    float c = dot(ro, ro) - bRad * bRad;
-    float disc = b * b - c;
-    if (disc < 0.0) return bg;
-    float tNear = max(0.0, -b - sqrt(disc));
-    float tFar  = -b + sqrt(disc);
-    if (tFar <= 0.0) return bg;
-
-    float t = tNear;
-    bool hitEnv = false;
-    for (int i = 0; i < 48; i++) {
-        float d = furOuterBound(ro + rd * t, s);
-        if (d < 0.0018) { hitEnv = true; break; }
-        t += max(d * 0.85, 0.004);
-        if (t > tFar) break;
-    }
-    if (!hitEnv) return bg;
-
-    vec3 L1, C1, L2, C2, amb;
-    getLights(s.lightMode, L1, C1, L2, C2, amb);
-
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 19.0);
-    float stepBase = clamp(s.furHeight / 24.0, 0.0024, 0.0068);
-    t += jitter * stepBase;
-
-    vec3 accum = vec3(0.0);
-    float trans = 1.0;
-    int volSteps = 0;
-    bool hitSkin = false;
-    vec3 skinPos = vec3(0.0);
-
-    for (int i = 0; i < 72; i++) {
-        volSteps = i;
-        if (trans < 0.015 || t > tFar) break;
-        vec3 p = ro + rd * t;
-        float dBase = furBaseSDF(p, s);
-
-        if (dBase <= 0.0) {
-            hitSkin = true;
-            skinPos = p - rd * (dBase * 0.5);
-            break;
-        }
-        if (dBase > s.furHeight * 1.16) {
-            t += max((dBase - s.furHeight) * 0.75, stepBase * 1.5);
-            continue;
-        }
-
-        float hNorm = clamp(dBase / max(s.furHeight, 1e-4), 0.0, 1.0);
-        vec3 n = baseNormal(p, s);
-
-        vec3 T, alb;
+vec3 furRender(vec3 ro,vec3 rd,FurSpec s){
+    float a=TAU*fract(uTime/3.);
+    vec3 L=normalize(vec3(-.36+1.14*cos(a),.66,.52+.49*sin(a)));
+    if(s.lightMode==2)L=normalize(vec3(.91,.51,-.12));
+    if(s.lightMode==3)L=normalize(vec3(-.32,.68,-.75));
+    vec3 bg=uBgColor.x>=0.?uBgColor:mix(vec3(.013,.034,.048),vec3(.16,.22,.23),smoothstep(-.42,.42,rd.y-.19*rd.x));
+    vec3 acc=vec3(0);
+    float tr=1.;
+    vec3 o=ro/R,v=rd/R;
+    float A=dot(v,v),B=dot(o,v),C=dot(o,o);
+    for(int i=0;i<43;i++){
+        float H=1.-float(i)/42.;
+        float radius=1.+s.furHeight*H/R.z;
+        float D=B*B-A*(C-radius*radius);
+        if(D<=0.||tr<.015)break;
+        float t=(-B-sqrt(D))/A;
+        if(t<0.)continue;
+        vec3 p=ro+t*rd,n=normalize(p/(R*R));
+        vec3 T,alb;
+        int kind;
         float rough;
-        int compId;
-        vec4 samp = furSample(p, n, dBase, hNorm, s, T, alb, rough, compId);
-
-        if (samp.a > 0.005) {
-            float selfDepth = (1.0 - hNorm) * s.density;
-            float nDotL1 = dot(n, L1);
-            float bodyVis1 = smoothstep(-0.22, 0.26, nDotL1);
-            // Deeper shadowing inside parted wet valleys
-            float valleyOcc = mix(1.0, 0.55 + 0.45 * smoothstep(0.18, 0.85, hNorm), s.clumpAmt);
-            float sh1 = exp(-1.85 * selfDepth / max(0.32, nDotL1 + 0.36)) * bodyVis1 * valleyOcc;
-            float sh2 = exp(-1.35 * selfDepth) * smoothstep(-0.30, 0.36, dot(n, L2)) * valleyOcc;
-            float rimScatter = smoothstep(0.32, 0.96, hNorm) * (1.0 - 0.6 * selfDepth);
-
-            vec3 lit = furShadeFibre(T, n, L1, -rd, alb, rough, sh1, rimScatter, compId) * C1
-                     + furShadeFibre(T, n, L2, -rd, alb, rough, sh2, rimScatter * 0.45, compId) * C2
-                     + alb * amb * mix(0.35, 1.0, hNorm) * valleyOcc;
-
-            if (uDebugMode == 1) lit = T * 0.5 + 0.5;
-            else if (uDebugMode == 2) lit = compId == 1 ? vec3(0.25, 0.82, 0.86) : vec3(0.84, 0.55, 0.22);
-            else if (uDebugMode == 3) lit = vec3(float(volSteps) / 72.0, hNorm, 0.2);
-
-            float sigmaT = samp.a * 54.0 * (0.082 / max(s.furHeight, 0.02));
-            float alpha = 1.0 - exp(-sigmaT * stepBase);
-            accum += trans * alpha * lit;
-            trans *= (1.0 - alpha);
-        }
-
-        t += stepBase;
+        float opacity=furSample(p,n,H*s.furHeight,H,s,T,alb,rough,kind).a;
+        if(i==42)opacity=1.;
+        if(opacity<.0001)continue;
+        float nl=dot(n,L);
+        float sh=exp(-3.75*(1.-H)/max(.32,nl+.35))*smoothstep(-.22,.34,nl);
+        float rim=pow(1.-clamp(dot(n,-rd),0.,1.),3.);
+        vec3 lit=furShadeFibre(T,n,L,-rd,alb,rough,sh,H*.28,kind)*vec3(2.35,2.28,2.13);
+        // The sky strip reflects from shallow, exposed sections of shaft.
+        vec3 sky=normalize(vec3(-.48,.74,-.46));
+        float glint=dot(T,normalize(sky-rd));
+        float side=dot(T,normalize(L-rd));
+        float gloss=exp(-72.*glint*glint)*max(0.,dot(n,sky)+.41);
+        float key=exp(-58.*side*side)*sh;
+        if(s.lightMode>=2)lit+=alb*H*.26+gloss*vec3(.11,.15,.2);
+        lit+=H*H*(gloss*vec3(.17,.22,.29)+key*vec3(.102,.096,.089));
+        lit+=vec3(.0015)+alb*(.16+.16*H)*vec3(.8,.95,1.15)+rim*vec3(.19,.28,.36)*H*H;
+        if(uDebugMode==1)lit=.5+.5*T;
+        if(uDebugMode==2)lit=kind==1?vec3(.25,.82,.86):vec3(.84,.55,.22);
+        if(uDebugMode==3)lit=vec3(1.-H,H,.2);
+        acc+=tr*opacity*lit;
+        tr*=1.-opacity;
     }
-
-    if (hitSkin && trans > 0.01) {
-        vec3 n = baseNormal(skinPos, s);
-        vec3 skinCol = (s.colorMode == 1) ? vec3(0.16)
-                     : (s.colorMode == 2) ? vec3(0.10, 0.16, 0.32)
-                     : vec3(0.045, 0.032, 0.024);
-        float nl1 = max(dot(n, L1), 0.0);
-        float nl2 = max(dot(n, L2), 0.0);
-        vec3 skinLit = skinCol * (C1 * nl1 * 0.28 + C2 * nl2 * 0.22 + amb * 0.35);
-        accum += trans * skinLit;
-        trans = 0.0;
-    }
-
-    return accum + trans * bg;
+    return acc+tr*bg;
 }
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
@@ -563,20 +317,29 @@ void main() {
     vec2 res = max(uResolution, vec2(1.0));
     vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
 
-    vec3 ro = (length(uCamPos) > 1e-4) ? uCamPos : vec3(0.36, 0.44, 2.22);
+    vec3 ro = (length(uCamPos) > 1e-4) ? uCamPos : vec3(-0.28, 0.35, 1.85);
     vec3 ta = uCamTarget;
-    float fov = (uCamFov > 1.0) ? uCamFov : 34.0;
+    if(length(uCamPos)+length(ta)<.0001) ta=vec3(.04,uCamMode==1?.24:.145,.42);
+    float fov = (uCamFov > 1.0) ? uCamFov : (uCamMode==1?10.:25.);
 
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
+    vec3 ww = length(ta-ro)>.00001?normalize(ta-ro):vec3(0,0,-1);
+    vec3 uu = normalize(cross(ww, abs(ww.y)>.999?vec3(1,0,0):vec3(0,1,0)));
     vec3 vv = cross(uu, ww);
     float fl = 0.5 / tan(radians(fov) * 0.5);
-    vec3 rd = normalize(uv.x * uu + uv.y * vv + fl * ww);
 
-    vec3 col = furRender(ro, rd, s);
+
+    // Rotated subpixel samples integrate foreshortened strands at the shoulder.
+    vec3 col=vec3(0.);
+    vec2 offset=vec2(.375,.125);
+    for(int k=0;k<4;k++){
+        vec2 xy=uv+offset/res.y;
+        col+=.25*furRender(ro,normalize(xy.x*uu+xy.y*vv+fl*ww),s);
+        offset=vec2(-offset.y,offset.x);
+    }
     if (uDebugMode == 0) {
         col = acesToneMap(col);
         col = pow(col, vec3(1.0 / 2.2));
     }
+    if(uLightMode==1 || uColorMode==1) col=vec3(dot(col,vec3(.2126,.7152,.0722)));
     fragColor = vec4(col, 1.0);
 }

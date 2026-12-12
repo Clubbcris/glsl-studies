@@ -16,16 +16,6 @@ uniform int uCamMode;
 
 out vec4 fragColor;
 
-const float PI  = 3.14159265;
-const float FAR = 18.0;
-
-// Material IDs
-const float MAT_SKIN       = 1.0;
-const float MAT_CUT_TISSUE = 2.0;
-const float MAT_VEIN_WALL  = 3.0;
-const float MAT_VEIN_LUMEN = 4.0;
-
-// ---------- Safe Math & Noise ----------
 float sq(float x) { return x * x; }
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float safePow(float x, float e) { return pow(max(x, 0.0), e); }
@@ -44,13 +34,6 @@ float hash21(vec2 p) {
     vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yzx + 33.33);
     return fract((q.x + q.y) * q.z);
-}
-
-float hash31(vec3 p) {
-    uvec3 k = uvec3(ivec3(floor(p)));
-    uint v = (k.x * 2246822519u) ^ (k.y * 3266489917u) ^ (k.z * 668265263u);
-    v = (v ^ (v >> 13u)) * 2246822519u;
-    return float(v >> 8u) / 16777216.0;
 }
 
 float vnoise2(vec2 p) {
@@ -97,779 +80,182 @@ vec2 voronoi2(vec2 p) {
     return vec2(sqrt(max(md, 0.0)), sqrt(max(md2, 0.0)));
 }
 
-// ---------- Forearm / Inner-Wrist Anatomical Geometry ----------
-// Specimen lies along x in [-1.02, 1.02] (wrist at x < 0, mid-forearm at x > 0),
-// width along z, resting cleanly on studio bench y = 0.
-float engorgement() {
-    float pulse = (uTime > 0.0) ? (0.045 * sin(uTime * 3.8)) : 0.0;
-    return sat(uOpen) + pulse * (0.4 + 0.6 * sat(uOpen));
+// Hoskins hash, Quilez smooth minimum and cellular distances, Narkowicz ACES.
+// See THIRD_PARTY_NOTICES.md and credit.md, skin/05.
+float fill,px;
+float bell(float x){return exp(-x*x);}
+float widthAt(float x){return 21.+.077*x+1.2*bell((x+32.)/6.);}
+float outline(vec2 p){return smax(abs(p.x)-40.,abs(p.y)-widthAt(p.x),5.);}
+float axis(float x){
+ return 1.+.16*x+1.55*sin(.148*x+.9)+.38*sin(.39*x)+.15*sin(.71*x);
 }
-
-// Forearm half-width and volar crown height at longitudinal coordinate x
-vec2 forearmProfile(float x) {
-    float t = sat((x + 1.0) * 0.5); // 0 = wrist, 1 = mid-forearm
-    float halfW = mix(0.42, 0.58, smoothstep(0.0, 0.92, t))
-                + 0.018 * exp(-sq((x + 0.72) / 0.16)); // subtle ulnar/radial styloid hint
-    float crownH = mix(0.285, 0.365, smoothstep(0.0, 0.88, t));
-    return vec2(halfW, crownH);
+// Rows are lateral offset, external radius and thickness of cover (mm).
+mat3 paths(vec2 p){
+ float x=p.x,a=axis(x),r=1.+.32*smoothstep(-17.,0.,x)+.16*bell((x-8.)/2.);
+ float b=mix(9.+.045*x+1.7*sin(.23*x)+.4*cos(.49*x),a,smoothstep(-24.,-5.,x));
+ float c=-10.+1.6*sin(.14*x-.5)+.64*cos(.32*x);
+ return mat3(vec3(p.y-a,r*(1.+.32*fill),.88+.37*sin(.17*x+.6)+.24*(1.-fill)),
+ vec3(p.y-b,(.74+.09*sin(x*.34))*(1.+.31*fill),1.1+.55*cos(.2*x)),
+ vec3(p.y-c,(.93+.19*cos(.185*x))*(1.+.3*fill),1.63+.65*sin(.17*x)));
 }
-
-// Volar top surface height y_top(x, z) for embedding veins at exact subdermal depths
-float volarTopY(float x, float z) {
-    vec2 prof = forearmProfile(x);
-    float halfW = prof.x;
-    float crownH = prof.y;
-    float zn = clamp(z / max(halfW, 0.05), -0.98, 0.98);
-    // Broad flattened volar dome (inner forearm is flatter than a cylinder)
-    float dome = sqrt(max(1.0 - zn * zn * 0.92, 0.04));
-    // Subtle flexor tendons near wrist (palmaris longus + flexor carpi radialis)
-    float wristMask = smoothstep(0.20, -0.78, x);
-    float tendon1 = 0.014 * exp(-sq((z - 0.035) / 0.058)) * wristMask;
-    float tendon2 = 0.010 * exp(-sq((z + 0.125) / 0.052)) * wristMask;
-    // Slight longitudinal arch so the wrist heel rests naturally on y=0
-    float arch = 0.018 * exp(-sq((x + 0.10) / 0.65));
-    return crownH * (0.50 + 0.50 * dome) + tendon1 + tendon2 + arch;
+float ridge(vec3 v){return v.y*(.38+.52*fill)*exp(-.63*v.z)*bell(v.x/(1.32*v.y+.65*v.z));}
+float heightAt(vec2 p){
+ float x=p.x,z=p.y,w=widthAt(x);
+ mat3 v=paths(p);
+ float lift=smax(ridge(v[0]),ridge(v[1])*(1.-smoothstep(-10.,-5.,x)),.08)+ridge(v[2]);
+ float tendons=(.97*bell((z+.7)/3.)+.72*bell((z+7.)/2.3))*bell((x+32.)/19.);
+ float fold=x+30.+1.3*sin(.19*z)+.035*z;
+ return 15.+.05*x-4.6*sq(z/w)-1.5*sq(sq(z/w))+lift+tendons
+       -(.27*bell(fold/.5)+.14*bell((fold-3.-.08*z)/.37))*bell(z/13.);
 }
+float notch(vec3 p){return smax(smax(22.-p.x,-.9-p.z,.8),6.-p.y,.55);}
+float scene(vec3 p){
+ float edge=outline(p.xz);
 
-// 2D distance to a smooth curved segment with parameter t in [0,1]
-vec2 sdSeg2(vec2 p, vec2 a, vec2 b) {
-    vec2 pa = p - a, ba = b - a;
-    float h = sat(dot(pa, ba) / max(dot(ba, ba), 1e-6));
-    return vec2(length(pa - ba * h), h);
+ float body=smax(edge,p.y-heightAt(p.xz),2.4);
+ return smax(smax(body,-p.y,1.4),-notch(p),.24);
 }
-
-// Smooth cubic-like polyline evaluation for anatomical venous branches.
-// Returns vec4(dist3D_to_vein_surface, lateralDist2D, subdermalDepth, branchRadius)
-struct VeinSample {
-    float sdTube;     // signed distance to 3D vein tube
-    float latDist;    // 2D lateral distance along volar surface
-    float depth;      // optical depth beneath skin surface (0 = touching surface)
-    float radius;     // local vein radius
-    float valve;      // subtle venous valve bulge factor
-    float deepLat;    // secondary deeper vein lateral distance (for layered crossovers)
-    float deepDepth;  // secondary deeper vein depth
-    float deepRad;    // secondary deeper vein radius
-};
-
-// Helper: evaluate a single curved vein branch defined by a parametric z(x) path
-// x in [x0, x1], zCenter(x), depth(x), radius(x)
-void accumVeinCurve(
-    vec3 p, float x0, float x1,
-    float zA, float zB, float zAmp, float zFreq, float zPhase,
-    float d0, float d1, float r0, float r1, float eng,
-    inout VeinSample vs
-) {
-    float xc = clamp(p.x, x0, x1);
-    float u = (xc - x0) / max(x1 - x0, 1e-4);
-    float zc = mix(zA, zB, u) + zAmp * sin(xc * zFreq + zPhase);
-    // Tangent approximation for more accurate perpendicular distance
-    float dzdx = (zB - zA) / max(x1 - x0, 1e-4) + zAmp * zFreq * cos(xc * zFreq + zPhase);
-    float invSlope = inversesqrt(1.0 + dzdx * dzdx);
-
-    float dx = p.x - xc;
-    float dz = p.z - zc;
-    // Perpendicular lateral distance in xz plane
-    float lat = (abs(dx) > 1e-5) ? length(vec2(dx, dz)) : abs(dz) * invSlope;
-
-    // Gentle physiological venous valve bead along engorged vessels
-    float valve = exp(-sq((u - 0.44) / 0.045)) + 0.7 * exp(-sq((u - 0.76) / 0.040));
-    float rad = mix(r0, r1, u) * (1.0 + 0.36 * eng + 0.14 * eng * valve);
-    float dep = max(0.004, mix(d0, d1, u) * (1.0 - 0.24 * eng));
-
-    float surfY = volarTopY(xc, zc);
-    float cy = surfY - dep - rad * 0.55;
-    float dy = p.y - cy;
-    float dist3 = length(vec2(lat, dy)) - rad;
-
-    // Track primary (closest 3D) vein
-    if (dist3 < vs.sdTube) {
-        vs.sdTube = dist3;
-        vs.latDist = lat;
-        vs.depth = dep;
-        vs.radius = rad;
-        vs.valve = valve;
-    }
-
-    // Track secondary deeper vein contribution for realistic layered optical overlap
-    float optScore = lat / max(rad + dep * 1.4, 0.01);
-    float curDeepScore = vs.deepLat / max(vs.deepRad + vs.deepDepth * 1.4, 0.01);
-    if (dep > 0.022 && optScore < curDeepScore) {
-        vs.deepLat = lat;
-        vs.deepDepth = dep;
-        vs.deepRad = rad;
-    }
+vec3 normalAt(vec3 p){
+ vec2 k=vec2(1,-1);
+ return normalize(k.xyy*scene(p+.027*k.xyy)+k.yyx*scene(p+.027*k.yyx)
+ +k.yxy*scene(p+.027*k.yxy)+k.xxx*scene(p+.027*k.xxx));
 }
-
-VeinSample sampleVenousTree(vec3 p, float eng) {
-    VeinSample vs;
-    vs.sdTube    = 10.0;
-    vs.latDist   = 10.0;
-    vs.depth     = 0.15;
-    vs.radius    = 0.02;
-    vs.valve     = 0.0;
-    vs.deepLat   = 10.0;
-    vs.deepDepth = 0.15;
-    vs.deepRad   = 0.02;
-
-    // 1. Main Median Antebrachial Trunk: shallow near wrist, curving into proximal cutaway!
-    //    Passes right through cutaway plane at x ~ 0.38, z ~ 0.14 so its 3D cross-section is exposed.
-    accumVeinCurve(
-        p, -0.92, 0.88,
-        -0.06, 0.20, 0.042, 3.6, 0.4,
-        0.011, 0.025, 0.026, 0.036, eng, vs
-    );
-
-    // 2. Superficial Radial-Side Y-Branch (very shallow -> warm purple-violet, strong protrusion)
-    accumVeinCurve(
-        p, -0.34, 0.76,
-        -0.01, -0.22, 0.034, 4.9, -0.7,
-        0.008, 0.015, 0.022, 0.018, eng, vs
-    );
-
-    // 3. Deeper Ulnar Tributary (dives deeper -> strong cyan-blue shift, soft surface relief)
-    accumVeinCurve(
-        p, -0.78, 0.56,
-        0.14, 0.34, 0.038, 4.1, 1.8,
-        0.036, 0.062, 0.024, 0.028, eng, vs
-    );
-
-    // 4. Anastomotic Cross-Bridge (connects main trunk to radial branch, medium-shallow depth)
-    accumVeinCurve(
-        p, -0.05, 0.46,
-        0.06, -0.14, 0.022, 6.2, 0.9,
-        0.017, 0.029, 0.016, 0.015, eng, vs
-    );
-
-    // 5. Deep Forearm Reticular Tributary (very deep cyan-teal shadow under skin)
-    accumVeinCurve(
-        p, -0.58, 0.84,
-        -0.19, -0.03, 0.045, 3.2, 2.3,
-        0.052, 0.070, 0.026, 0.022, eng, vs
-    );
-
-    // 6. Fine Distal Wrist Tributary (shallow purple-violet twig near wrist crease)
-    accumVeinCurve(
-        p, -0.88, -0.28,
-        0.07, -0.02, 0.018, 7.5, -1.2,
-        0.010, 0.014, 0.014, 0.017, eng, vs
-    );
-
-    return vs;
+vec3 loss(vec3 v){
+ float w=v.y+.43*v.z;
+ vec3 pass=exp(-v.z*vec3(.205,1.06,2.3));
+ return pass*(1.02*v.y/w)*(.88*bell(v.x/w)+.12*bell(v.x/(2.*w)));
 }
-
-// Cutaway pocket SDF: clean curved anatomical dissection on proximal-front corner (x > 0.30, z > 0.02)
-// Returns negative inside the removed wedge, positive in remaining tissue.
-float cutawayMask(vec3 p) {
-    // Angled clean scalpel plane cutting across the main trunk at x ~ 0.36, z ~ 0.12
-    vec2 q = rot2(-0.34) * (p.xz - vec2(0.36, 0.08));
-    float dPlaneX = 0.0 - q.x;       // remove q.x > 0
-    float dPlaneZ = -0.05 - q.y;     // remove q.y > -0.05
-    float dFloor  = 0.135 - p.y;     // floor of the cutaway shelf
-    // Smooth union of the half-spaces that define what is KEPT (positive outside cut)
-    return smax(max(dPlaneX, dPlaneZ), dFloor, 0.015);
+float textureH(vec2 p){
+ vec2 q=p+.28*vec2(vnoise2(p*1.6),vnoise2(p*1.8+13.));
+ vec2 d=voronoi2(q*vec2(1.85,1.3));
+ return .009*(vnoise2(p*9.)-.5)+.031*(vnoise2(p*4.)-.5)-.008*bell((d.y-d.x)/.14)-(.013+.04*vnoise2(p*1.3))*bell(d.x/.135);
 }
-
-// Base smooth forearm specimen SDF (without veins or cutaway)
-float forearmBaseSDF(vec3 p) {
-    vec2 prof = forearmProfile(p.x);
-    float halfW = prof.x;
-    float crownH = prof.y;
-
-    // Cross-section centered so bottom sits solidly on y = 0
-    float cy = crownH * 0.50;
-    float ry = crownH * 0.50;
-    vec2 q = vec2(p.z / max(halfW, 0.05), (p.y - cy) / max(ry, 0.05));
-    // Superellipse-like volar flattening: slightly flatter bottom (resting on bench) and gently domed top
-    float flatBot = (p.y < cy) ? 0.12 : 0.0;
-    float rNorm = length(vec2(q.x, q.y * (1.0 + flatBot)));
-    float dCross = (rNorm - 1.0) * min(halfW, ry) * 0.92;
-
-    // Flatten the very bottom contact patch cleanly onto y = 0
-    dCross = smax(dCross, -p.y, 0.028);
-
-    // Subtle anatomical tendon & arch sculpting on the top surface
-    float topMask = smoothstep(0.08, 0.24, p.y);
-    float wristMask = smoothstep(0.20, -0.78, p.x);
-    float tendon1 = 0.014 * exp(-sq((p.z - 0.035) / 0.058)) * wristMask;
-    float tendon2 = 0.010 * exp(-sq((p.z + 0.125) / 0.052)) * wristMask;
-    float arch = 0.018 * exp(-sq((p.x + 0.10) / 0.65));
-    dCross -= (tendon1 + tendon2 + arch) * topMask;
-
-    // Longitudinal ends (rounded anatomical slab bevels at x = +-0.98)
-    float dEnds = abs(p.x) - 0.96;
-    return smax(dCross, dEnds, 0.045);
+float lobules(vec2 uv){
+ vec2 d=voronoi2(uv*.64+.48*vec2(fbm2(uv*.8),fbm2(uv*.8+13.)));
+ return .09*smoothstep(.0,.38,d.y-d.x)-.12*d.x+.035*vnoise2(uv*4.);
 }
-
-// Compute meso-level skin protrusion from underlying veins + wrist creases
-float skinVeinDisplacement(vec3 p, VeinSample vs, float eng) {
-    float topMask = smoothstep(0.14, 0.26, p.y);
-    if (topMask <= 0.001) return 0.0;
-
-    // Shallower veins tent the thin overlying skin strongly; deeper veins barely tent it
-    float depthAtten = exp(-vs.depth / 0.032);
-    float tentWidth = vs.radius * (1.55 + 1.2 * vs.depth / 0.03);
-    float ridge = exp(-sq(vs.latDist / max(tentWidth, 0.012)));
-    float engScale = mix(0.42, 1.0, eng);
-    float veinBump = (0.0145 + 0.006 * vs.valve) * engScale * depthAtten * ridge;
-
-    // Subtle transverse volar wrist flexion creases near x = -0.68..-0.40
-    float creaseEnv = exp(-sq((p.x + 0.58) / 0.13)) * smoothstep(0.38, 0.12, abs(p.z));
-    float crease1 = exp(-sq((p.x + 0.61 + 0.018 * sin(p.z * 7.0)) / 0.014));
-    float crease2 = 0.65 * exp(-sq((p.x + 0.52 + 0.014 * sin(p.z * 6.0 + 1.0)) / 0.016));
-    float creases = -0.0042 * creaseEnv * (crease1 + crease2);
-
-    return (veinBump + creases) * topMask;
+vec3 section(vec3 p,float depth,vec3 n,out vec3 ns){
+ vec2 uv=vec2(p.z+p.x,p.y+.32*p.z-.66*p.x);
+ float grain=fbm2(uv*2.3);
+ vec2 d=voronoi2(uv*.61+.84*vec2(grain,fbm2(uv*.87)));
+ float lobe=smoothstep(.01,.34,d.y-d.x);
+ vec3 fat=mix(vec3(.48,.203,.098),vec3(.89,.54,.26),.19+.42*lobe+.58*(grain-.5)+.42*(fbm2(uv*.52)-.42));
+ vec3 c=mix(vec3(.69,.325,.228),fat,smoothstep(1.1,1.65,depth+.65*(grain-.5)));
+ c=mix(vec3(.45,.175,.107),c,smoothstep(.15,.28,depth));
+ mat3 v=paths(p.xz);
+ for(int i=0;i<3;i++){
+  vec3 tube=v[i];
+  if(i==1 && p.x>-5.)continue;
+  float center=heightAt(vec2(p.x,p.z-tube.x))-tube.z-tube.y;
+  vec2 crossUV=vec2(tube.x,p.y-center)/tube.y;
+  float r=length(crossUV*vec2(.96,1.04))+.036*(grain-.5);
+  c=mix(c,vec3(.38,.135,.16)*(.94+.55*grain+.26*(tube.x/tube.y)),1.-smoothstep(.99,1.09,r));
+  c=mix(c,vec3(.104,.006,.018)*(.36+.72*r+.36*tube.x/tube.y),1.-smoothstep(.76,.85,r));
+  c+=vec3(.24,.11,.095)*bell((r-.83)/.043)*sat(.6-crossUV.y)*(.5+grain);
+  c+=vec3(.14,.059,.045)*bell(length(crossUV-vec2(-.38,.36))/.135);
+ }
+ float e=max(.06,px);
+ vec2 k=vec2(e,0.);
+ vec2 slope=vec2(lobules(uv+k)-lobules(uv-k),lobules(uv+k.yx)-lobules(uv-k.yx))/(2.*e);
+ vec3 g=vec3(slope.x-.66*slope.y,slope.y,slope.x+.32*slope.y);
+ ns=normalize(n-(g-n*dot(g,n))*(.14+.75*smoothstep(1.3,2.,depth))*smoothstep(.1,.3,c.r));
+ return c*(.8+.38*grain);
 }
-
-// Distance-only scene SDF for fast raymarching, normals, shadows, AO
-float mapDist(vec3 p) {
-    // Conservative bounding box early-out
-    vec3 bp = abs(p - vec3(0.0, 0.20, 0.0)) - vec3(1.16, 0.32, 0.76);
-    float boxLB = length(max(bp, 0.0)) + min(max(bp.x, max(bp.y, bp.z)), 0.0);
-    if (boxLB > 0.45) return boxLB;
-
-    float eng = engorgement();
-    float dBase = forearmBaseSDF(p);
-    VeinSample vs = sampleVenousTree(p, eng);
-
-    // Outer skin surface with real 3D venous protrusion
-    float disp = skinVeinDisplacement(p, vs, eng);
-    float dSkin = dBase - disp;
-
-    // Apply proximal anatomical cutaway pocket
-    float dCut = cutawayMask(p);
-    float dBody = smax(dSkin, -dCut, 0.006);
-
-    // Exposed 3D embedded vein protruding proudly (~0.095) from the cutaway face!
-    vec2 qCut = rot2(-0.34) * (p.xz - vec2(0.36, 0.08));
-    float dVeinClip = max(qCut.x - 0.095, qCut.y + 0.02);
-    float dVeinCap = max(vs.sdTube, max(dVeinClip, dBase - 0.005));
-    // Hollow lumen carved inside the exposed vein cross-section
-    float lumenRad = max(vs.radius * 0.62, 0.007);
-    float dLumen = (vs.sdTube + vs.radius) - lumenRad;
-    float dExposedVein = max(dVeinCap, -dLumen);
-
-    float dFinal = min(dBody, dExposedVein);
-    return dFinal * 0.72;
+vec3 render(vec2 uv){
+ float phase=6.2831853*fract(uTime/3.);
+ fill=.21+.18*cos(phase-2.5)+.61*sat(uOpen);
+ vec3 view=normalize(vec3(.66,1.14,.79));
+ vec3 side=normalize(cross(vec3(0,1,0),view)),up=cross(view,side);
+ vec3 focus=uCamMode==1?vec3(7.,14.,2.):vec3(1.,6.,0.);
+ uv=rot2(-.12)*uv;
+ vec3 ro=focus+uv.x*side+uv.y*up+view*110.;
+ vec3 L=normalize(vec3(1.35*sin(phase-2.4),.88+.34*cos(phase),-.68));
+ if(uLightMode==2)L=normalize(vec3(-1.,.22,.26));
+ if(uLightMode==3)L=normalize(vec3(.15,.46,-1.));
+ float floorT=ro.y/view.y,t=(ro.y-20.)/view.y;
+ bool hit=false;
+ for(int j=0;j<112;j++){
+  vec3 q=ro-t*view;
+  float edge=outline(q.xz);
+  float h=edge>3.?edge:scene(q);
+  if(h<.009){hit=true;break;}
+  t+=h*.55;
+  if(t>floorT)break;
+ }
+ vec3 p=ro-view*(hit?t:floorT),n=hit?normalAt(p):vec3(0,1,0);
+ float sh=1.,s=.19;
+ for(int j=0;j<30;j++){
+  float h=scene(p+.07*n+s*L);
+  sh=min(sh,sat(2.1*h/s));
+  if(h<.01||s>110.)break;
+  s+=max(.09,h*.6);
+ }
+ float ao=1.;
+ for(int i=1;i<=4;i++){
+  float a=.47*float(i*i);
+  ao-=.19*sat(1.-scene(p+n*a)/a);
+ }
+ if(!hit){
+  float pool=bell(length(p.xz+vec2(15,12))/65.);
+  return vec3(.028,.04,.052)*(.45+.84*pool)*(.57+.43*sh)*ao*
+  (.46+.54*smoothstep(0.,5.,max(0.,outline(p.xz))));
+ }
+ float depth=heightAt(p.xz)-p.y;
+ vec3 c,ns=n;
+ if(notch(p)<.09||outline(p.xz)>-.09 && abs(n.x)>.95){
+  c=section(p,depth,n,ns);
+ }else{
+  vec2 q=p.xz+vec2(.08,1.0*sign(p.z))*max(0.,depth-.5);
+  float blot=fbm2(q*.37)-.48;
+  float grain=fbm2(q*2.6)-.48;
+  c=vec3(.56,.267,.202)*exp(vec3(.26,.61,.68)*blot+.16*grain);
+  mat3 v=paths(p.xz);
+  vec3 absorb=max(loss(v[0]),loss(v[1])*(1.-smoothstep(-10.,-5.,p.x)))+loss(v[2]);
+  // Fine feeders narrow and disappear into deeper tissue distally.
+  float x=p.x;
+  float f=smoothstep(-27.,-7.,x);
+  float a=axis(x);
+  float feeder=mix(-6.5+.56*sin(.51*x)+.22*sin(.92*x),a,f);
+  vec3 fine=loss(vec3(p.z-feeder,.24+.25*f,1.35-.79*f))*(1.-smoothstep(-12.,-7.,x));
+  float g=smoothstep(-8.,15.,x);
+  float near=mix(15.+1.36*sin(.25*x)+.27*cos(.94*x),a,g);
+  fine+=loss(vec3(p.z-near,.31+.25*g,1.7-g))*(1.-smoothstep(10.,15.,x));
+  float h=smoothstep(-18.,1.,x);
+  float far=mix(-16.+.49*sin(.47*x),p.z-v[2].x,h);
+  fine+=loss(vec3(p.z-far,.42,1.3-.56*h))*(1.-smoothstep(-5.,1.,x));
+  absorb=max(absorb,fine*.84);
+  c*=1.-min(absorb,vec3(.9))*smoothstep(.22,.76,n.y);
+  float pigment=smoothstep(.74,.94,vnoise2(q*1.34)+grain*.2)*smoothstep(.49,.8,fbm2(q*.49+7.));
+  c*=1.-vec3(.24,.35,.39)*pigment;
+  // Fine tapered vellus fibres lie close to the surface with a displaced shadow.
+  vec2 cell=rot2(.21)*q*.36;
+  vec2 id=floor(cell), local=fract(cell)-.5;
+  float seed=hash21(id+61.);
+  vec2 hair=rot2(seed*1.6-.8)*(local-.39*(vec2(hash21(id),hash21(id-21.))-.5));
+  float u=sat((hair.x+.16)/(.21+.22*seed));
+  float curve=hair.y-.052*u*(1.-u)*4.;
+  float w=max(.005,.33*px);
+  float mask=smoothstep(.42,.84,seed)*smoothstep(0.,.07,u)*(1.-u)*.007/w;
+  c*=1.-mask*(.59*bell(curve/w)+.19*bell((curve+.023*u)/(w*1.7)));
+  c+=.14*mask*bell((curve-.008)/w);
+  float e=max(px*.63,.042);
+  vec2 k=vec2(e,0);
+  vec2 grad=vec2(textureH(q+k)-textureH(q-k),textureH(q+k.yx)-textureH(q-k.yx))/(2.*e);
+  ns=normalize(n-vec3(grad.x,0.,grad.y)*.66);
+ }
+ float key=sat((dot(ns,L)+.32)/1.32);
+ vec3 diffuse=c*(vec3(.24,.218,.24)+.082*n.y+vec3(1.02,.94,.89)*key*(.2+.8*sh));
+ float glint=sat(dot(ns,normalize(L+view)));
+ float spec=.133*safePow(glint,24.)+.19*safePow(glint,114.);
+ float rim=safePow(1.-sat(dot(ns,view)),3.);
+ return ao*(diffuse+spec*sh+rim*vec3(.064,.061,.066));
 }
-
-// Material classification at hit point (called only once per pixel!)
-float classifyMat(vec3 p) {
-    float eng = engorgement();
-    float dBase = forearmBaseSDF(p);
-    VeinSample vs = sampleVenousTree(p, eng);
-    float disp = skinVeinDisplacement(p, vs, eng);
-    float dSkin = dBase - disp;
-    float dCut = cutawayMask(p);
-    float dBody = smax(dSkin, -dCut, 0.006);
-
-    vec2 qCut = rot2(-0.34) * (p.xz - vec2(0.36, 0.08));
-    float dVeinClip = max(qCut.x - 0.095, qCut.y + 0.02);
-    float dVeinCap = max(vs.sdTube, max(dVeinClip, dBase - 0.005));
-    float lumenRad = max(vs.radius * 0.62, 0.007);
-    float dLumen = (vs.sdTube + vs.radius) - lumenRad;
-    float dExposedVein = max(dVeinCap, -dLumen);
-
-    if (dExposedVein < dBody + 0.0012) {
-        if (-dLumen > dVeinCap - 0.0015) return MAT_VEIN_LUMEN;
-        return MAT_VEIN_WALL;
-    }
-    if (-dCut > dSkin - 0.003) return MAT_CUT_TISSUE;
-    return MAT_SKIN;
-}
-
-// ---------- Raymarch, Normal, Soft Shadow, AO ----------
-vec3 calcNormal(vec3 p) {
-    const float e = 0.0014;
-    vec2 k = vec2(1.0, -1.0);
-    return safeNorm(
-        k.xyy * mapDist(p + k.xyy * e) +
-        k.yyx * mapDist(p + k.yyx * e) +
-        k.yxy * mapDist(p + k.yxy * e) +
-        k.xxx * mapDist(p + k.xxx * e)
-    );
-}
-
-float traceSpecimen(vec3 ro, vec3 rd, float tMax) {
-    float t = 0.004;
-    for (int i = 0; i < 168; i++) {
-        float d = mapDist(ro + rd * t);
-        if (d < 0.00055) return t;
-        t += max(0.0005, d * 0.88);
-        if (t > tMax) break;
-    }
-    return -1.0;
-}
-
-float calcSoftShadow(vec3 ro, vec3 rd, float tMax) {
-    float res = 1.0;
-    float t = 0.015;
-    for (int i = 0; i < 36; i++) {
-        float h = mapDist(ro + rd * t);
-        res = min(res, clamp(5.5 * h / max(t, 0.01), 0.05, 1.0));
-        if (res < 0.055) break;
-        t += clamp(h * 0.85, 0.012, 0.16);
-        if (t > tMax) break;
-    }
-    return res;
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 1; i <= 4; i++) {
-        float h = 0.018 * float(i * i);
-        float d = mapDist(p + n * h);
-        occ += max(0.0, h - d) * sca;
-        sca *= 0.65;
-    }
-    return clamp(1.0 - 2.6 * occ, 0.18, 1.0);
-}
-
-// Analytic grounded contact shadow on studio bench y = 0
-float benchContactShadow(vec3 p, vec3 lDir) {
-    // Project forearm footprint slightly opposite the key light
-    vec2 shift = -lDir.xz * (0.14 / max(lDir.y, 0.25));
-    vec2 q = p.xz - shift * 0.55;
-    vec2 prof = forearmProfile(clamp(q.x, -0.96, 0.96));
-    float dx = max(abs(q.x) - 0.94, 0.0);
-    float dz = max(abs(q.y) - prof.x * 0.92, 0.0);
-    float dFoot = length(vec2(dx, dz));
-    float tightContact = smoothstep(-0.02, 0.14, dFoot);
-    float softPenumbra = smoothstep(-0.05, 0.42, dFoot);
-    // Combine analytic footprint with raymarched shadow for crisp grounding
-    float raySh = calcSoftShadow(p + vec3(0.0, 0.008, 0.0), lDir, 2.4);
-    return mix(0.24, 1.0, (0.38 * tightContact + 0.62 * softPenumbra) * (0.35 + 0.65 * raySh));
-}
-
-// ---------- Procedural Studio Environment (Softboxes + Negative-Fill Flags) ----------
-vec3 studioEnv(vec3 d, vec3 p, float rough) {
-    vec3 bg = mix(vec3(0.042, 0.046, 0.054), vec3(0.24, 0.27, 0.31), smoothstep(-0.22, 0.78, d.y));
-    vec3 a = safeNorm(d + vec3(0.06 * p.x, 0.02 * p.y, 0.07 * p.z));
-    vec2 uv = a.xz / max(0.14, a.y);
-    float blur = 0.075 + rough * 0.85;
-
-    // Overhead warm-white main softbox
-    float keyBox = 1.0 - smoothstep(-blur, blur, max(abs(uv.x + 0.48) - 0.68, abs(uv.y + 0.30) - 0.78));
-    // Cool right rim strip softbox
-    float rimStrip = 1.0 - smoothstep(-blur, blur, max(abs(uv.x - 1.28) - 0.19, abs(uv.y - 0.22) - 1.48));
-    // Negative-fill black flag (carves sculptural dark reflection contrast on glossy skin)
-    float negFlag = 1.0 - smoothstep(-blur, blur, max(abs(uv.y - 1.52) - 0.28, abs(uv.x) - 1.65));
-    float above = smoothstep(0.04, 0.24, a.y);
-
-    float az = atan(a.z, a.x + 1e-7);
-    float sideFill = exp(-sq((az + 1.05) / (0.14 + rough * 0.55)))
-                   * smoothstep(-0.45, -0.05, a.y) * (1.0 - smoothstep(0.40, 0.78, a.y));
-    float backRim  = exp(-sq((az - 2.35) / (0.22 + rough * 0.58)))
-                   * smoothstep(-0.18, 0.08, a.y) * (1.0 - smoothstep(0.45, 0.82, a.y));
-
-    if (uLightMode == 1) {
-        // Neutral-light grayscale studio
-        vec3 col = bg * (1.0 - 0.75 * negFlag * above);
-        col += above * (vec3(1.55) * keyBox + vec3(1.10) * rimStrip);
-        col += vec3(0.85) * sideFill + vec3(0.70) * backRim;
-        return vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    if (uLightMode == 2) {
-        // Grazing raking light studio
-        vec3 col = bg * 0.62 * (1.0 - 0.82 * negFlag * above);
-        col += vec3(2.45, 2.15, 1.80) * sideFill + vec3(0.80, 0.92, 1.10) * backRim;
-        col += above * vec3(0.45, 0.48, 0.54) * keyBox;
-        return col;
-    }
-    if (uLightMode == 3) {
-        // Backlit / rim light studio
-        vec3 col = bg * 0.45 * (1.0 - 0.75 * negFlag * above);
-        col += vec3(2.80, 2.35, 1.95) * backRim + vec3(0.65, 0.80, 1.02) * sideFill;
-        col += above * (vec3(0.38, 0.42, 0.48) * keyBox + vec3(1.85, 1.65, 1.45) * rimStrip);
-        return col;
-    }
-
-    vec3 col = bg * (1.0 - 0.78 * negFlag * above);
-    col += above * (vec3(1.78, 1.72, 1.64) * keyBox + vec3(1.22, 1.44, 1.76) * rimStrip);
-    col += vec3(1.08, 1.12, 1.18) * sideFill + vec3(1.15, 0.98, 0.82) * backRim;
-    return col;
-}
-
-// GGX Microfacet specular lobe
-float ggxSpec(vec3 n, vec3 v, vec3 l, float rough) {
-    vec3 h = safeNorm(v + l);
-    float ndl = max(dot(n, l), 0.0);
-    float ndv = max(dot(n, v), 0.01);
-    float ndh = max(dot(n, h), 0.0);
-    float a2 = max(0.0025, sq(sq(rough)));
-    float denom = PI * sq(ndh * ndh * (a2 - 1.0) + 1.0);
-    return min(4.0, (a2 / max(denom, 1e-5)) * ndl / (4.0 * (ndl + 0.14) * (ndv + 0.14)));
-}
-
-// ---------- Tier-3 fwidth-Filtered Micro-Relief (Skin Furrows + Pores) ----------
-float skinMicroHeight(vec2 uv, float filterScale) {
-    // Primary Langer-line triangulated furrow network (slightly elongated transversely on volar wrist)
-    vec2 uvL = vec2(uv.x * 26.0, uv.y * 17.0);
-    vec2 v1 = voronoi2(uvL + 0.25 * vec2(vnoise2(uv * 8.0), vnoise2(uv * 8.0 + 19.3)));
-    float furrow1 = 1.0 - smoothstep(0.0, 0.13, v1.y - v1.x);
-
-    // Secondary finer micro-grid inside skin islands
-    vec2 v2 = voronoi2(uv * 46.0 + 7.3);
-    float furrow2 = 1.0 - smoothstep(0.0, 0.16, v2.y - v2.x);
-
-    // Subtle pore dimples at furrow intersections
-    float pores = smoothstep(0.18, 0.02, v1.x) * 0.45;
-
-    float h1 = (-0.55 * furrow1 - 0.28 * pores) * (1.0 - smoothstep(0.25, 1.10, filterScale * 22.0));
-    float h2 = (-0.28 * furrow2) * (1.0 - smoothstep(0.20, 0.95, filterScale * 44.0));
-    return h1 + h2;
-}
-
-vec3 perturbSkinNormal(vec3 p, vec3 n, float stretch, float rayT, float focal) {
-    // Combine fwidth on surface coords with ray-cone footprint for alias-free micro-relief
-    vec2 uv = p.xz;
-    float fwRaw = min(length(fwidth(uv)), 0.08);
-    float fw = max(fwRaw, rayT / max(focal * min(uResolution.x, uResolution.y), 1.0));
-    float eps = max(0.0018, fw * 0.75);
-
-    float h0 = skinMicroHeight(uv, fw);
-    float hx = skinMicroHeight(uv + vec2(eps, 0.0), fw);
-    float hz = skinMicroHeight(uv + vec2(0.0, eps), fw);
-
-    // Stretched skin over engorged veins flattens micro-furrows slightly
-    float amp = mix(0.0030, 0.0014, stretch);
-    vec3 grad = vec3((hx - h0) / eps, 0.0, (hz - h0) / eps) * amp;
-    // Project gradient onto tangent plane
-    grad -= n * dot(grad, n);
-    return safeNorm(n - grad);
-}
-
-// ---------- Physically Based Subdermal Vein Optical Absorption ----------
-// Models two-way Beer-Lambert / Kubelka-Munk differential scattering through overlying dermis:
-// Red penetrates deeply (low sigma_R) and is strongly absorbed by hemoglobin in the vein;
-// Blue/green backscatter above deeper veins (high sigma_B, sigma_G), shifting deeper veins cyan-blue,
-// while shallow veins absorb across all bands and show warm purple-violet.
-vec3 applySubdermalVeinOptics(vec3 skinAlbedo, float latDist, float depth, float radius) {
-    // Lateral optical diffusion broadens the apparent vein silhouette with depth
-    float blurW = radius * 0.96 + depth * 1.10;
-    float core = exp(-sq(latDist / max(blurW, 0.01)));
-    // Soft halo around vessel wall
-    float halo = exp(-sq(latDist / max(blurW * 1.85, 0.015))) * 0.34;
-    float coverage = sat(core * 0.96 + halo);
-    if (coverage < 0.002) return skinAlbedo;
-
-    // Effective optical depth increases slightly toward the edges of the cylindrical vessel
-    float effDepth = depth + 0.40 * radius * (1.0 - core);
-
-    // Wavelength-dependent two-way dermal extinction (R << G < B)
-    vec3 sigma = vec3(9.5, 34.0, 62.0);
-    vec3 T_over = exp(-2.0 * effDepth * sigma);
-
-    // Deoxygenated venous blood intrinsic diffuse reflectance (very dark maroon-violet)
-    vec3 bloodReflect = vec3(0.042, 0.010, 0.026);
-
-    // Depth-dependent observed color over the vein:
-    // Shallow (0.008..0.016): absorbs R & G -> warm purple-violet / plum
-    // Deep (0.032..0.065): absorbs R strongly while B/G backscatter above -> cool cyan-blue / teal
-    vec3 veinColor = mix(skinAlbedo, bloodReflect, T_over);
-
-    // Subtle shallow-vein purple-violet hemoglobin chroma boost
-    float shallowBoost = smoothstep(0.026, 0.008, effDepth);
-    veinColor = mix(veinColor, veinColor * vec3(0.90, 0.62, 1.18), 0.46 * shallowBoost);
-
-    // Subtle deep cyan-teal scatter tint for deeper vessels
-    float deepBoost = smoothstep(0.018, 0.048, effDepth);
-    veinColor = mix(veinColor, veinColor * vec3(0.74, 1.06, 1.18), 0.42 * deepBoost);
-
-    return mix(skinAlbedo, veinColor, coverage * 0.95);
-}
-
-// ---------- Lighting Setup per uLightMode ----------
-void getLights(vec3 p, out vec3 lKey, out vec3 keyCol, out vec3 lFill, out vec3 fillCol, out vec3 lRim, out vec3 rimCol) {
-    if (uLightMode == 1) {
-        lKey    = safeNorm(vec3(-2.0, 4.4, 2.2) - 0.18 * p);
-        keyCol  = vec3(0.86);
-        lFill   = safeNorm(vec3(2.8, 2.0, 1.2) - 0.15 * p);
-        fillCol = vec3(0.24);
-        lRim    = safeNorm(vec3(0.4, 1.8, -3.2));
-        rimCol  = vec3(0.28);
-    } else if (uLightMode == 2) {
-        // Grazing raking light skimming low across the volar skin surface
-        lKey    = safeNorm(vec3(-3.6, 0.88, 1.15) - 0.12 * p);
-        keyCol  = vec3(1.68, 1.50, 1.30);
-        lFill   = safeNorm(vec3(2.4, 1.6, 1.8));
-        fillCol = vec3(0.20, 0.24, 0.30);
-        lRim    = safeNorm(vec3(1.2, 1.1, -2.8));
-        rimCol  = vec3(0.38, 0.44, 0.52);
-    } else if (uLightMode == 3) {
-        // Backlit / rim light for strong subsurface glow
-        lKey    = safeNorm(vec3(0.35, 1.55, -3.4) - 0.15 * p);
-        keyCol  = vec3(1.88, 1.54, 1.26);
-        lFill   = safeNorm(vec3(-2.1, 2.4, 2.6));
-        fillCol = vec3(0.30, 0.36, 0.46);
-        lRim    = safeNorm(vec3(2.8, 1.4, -1.8));
-        rimCol  = vec3(0.70, 0.64, 0.58);
-    } else {
-        // Hero studio lighting (sculptural contrast, no blown-out skin)
-        lKey    = safeNorm(vec3(-2.2, 4.0, 2.0) - 0.20 * p);
-        keyCol  = vec3(0.94, 0.88, 0.82);
-        lFill   = safeNorm(vec3(2.7, 2.0, 0.9) - 0.15 * p);
-        fillCol = vec3(0.24, 0.28, 0.35);
-        lRim    = safeNorm(vec3(0.9, 1.7, -3.0));
-        rimCol  = vec3(0.40, 0.44, 0.50);
-    }
-}
-
-// ---------- Shading ----------
-vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float matId, float rayT, float focal) {
-    float eng = engorgement();
-    vec3 v = -rd;
-    vec3 lKey, keyCol, lFill, fillCol, lRim, rimCol;
-    getLights(p, lKey, keyCol, lFill, fillCol, lRim, rimCol);
-
-    float shKey = calcSoftShadow(p + n * 0.004, lKey, 2.5);
-    float ao = calcAO(p, n);
-
-    vec3 albedo = vec3(0.55);
-    float rough1 = 0.42;
-    float rough2 = 0.17;
-    float f0 = 0.028;
-    float sssAmt = 0.48;
-    vec3 sssTint = vec3(1.0, 0.34, 0.20);
-    vec3 Ns = n;
-
-    if (matId == MAT_SKIN) {
-        VeinSample vs = sampleVenousTree(p, eng);
-        // Skin stretched over protruding shallow veins is slightly smoother & has subtle sheen
-        float stretch = exp(-sq(vs.latDist / max(vs.radius * 1.9, 0.015))) * exp(-vs.depth / 0.030) * (0.4 + 0.6 * eng);
-        Ns = perturbSkinNormal(p, n, stretch, rayT, focal);
-
-        // Fair thin volar inner-wrist skin with organic melanin/hemoglobin mottling
-        float mottle1 = fbm2(p.xz * 4.2 + vec2(3.1, -1.7));
-        float mottle2 = fbm2(p.xz * 14.0 - vec2(5.4, 2.8));
-        vec3 baseSkin = mix(vec3(0.42, 0.27, 0.22), vec3(0.55, 0.37, 0.30), mottle1);
-        baseSkin *= mix(0.94, 1.05, mottle2);
-        // Subtle reddish capillary warmth along the ulnar/radial edges and wrist creases
-        float edgeWarm = smoothstep(0.18, 0.48, abs(p.z));
-        baseSkin = mix(baseSkin, baseSkin * vec3(1.05, 0.88, 0.85), 0.34 * edgeWarm);
-
-        // Apply physically based Beer-Lambert depth-dependent vein absorption!
-        // First apply deeper secondary vein (if present), then primary vein on top
-        vec3 skinWithVeins = baseSkin;
-        if (vs.deepLat < 0.22) {
-            skinWithVeins = applySubdermalVeinOptics(skinWithVeins, vs.deepLat, vs.deepDepth, vs.deepRad);
-        }
-        skinWithVeins = applySubdermalVeinOptics(skinWithVeins, vs.latDist, vs.depth, vs.radius);
-
-        // Micro-furrow ambient darkening
-        vec2 uvF = p.xz;
-        float fw = max(min(length(fwidth(uvF)), 0.08), rayT / max(focal * min(uResolution.x, uResolution.y), 1.0));
-        float mh = skinMicroHeight(uvF, fw);
-        skinWithVeins *= (1.0 + 0.13 * mh);
-
-        albedo = skinWithVeins;
-        rough1 = mix(0.46, 0.34, stretch);
-        rough2 = mix(0.20, 0.13, stretch);
-        f0 = 0.028;
-        sssAmt = 0.56;
-    } else if (matId == MAT_CUT_TISSUE) {
-        // Layered anatomical cross-section: epidermis rim -> pink-ivory dermis -> yellow adipose lobules
-        float topY = volarTopY(p.x, p.z);
-        float subDepth = max(topY - p.y, 0.0);
-
-        float epiMask  = 1.0 - smoothstep(0.010, 0.022, subDepth);
-        float dermMask = smoothstep(0.012, 0.026, subDepth) * (1.0 - smoothstep(0.062, 0.088, subDepth));
-        float fatMask  = smoothstep(0.060, 0.088, subDepth);
-
-        // Adipose cellular lobule texture on hypodermis
-        vec2 fatVor = voronoi2(p.xy * 34.0 + p.z * 28.0);
-        float lobule = smoothstep(0.02, 0.22, fatVor.y - fatVor.x);
-        vec3 fatCol = mix(vec3(0.62, 0.36, 0.22), vec3(0.84, 0.66, 0.34), lobule);
-
-        vec3 dermCol = mix(vec3(0.76, 0.50, 0.45), vec3(0.84, 0.62, 0.55), fbm2(p.xy * 18.0 + p.z * 12.0));
-        vec3 epiCol  = vec3(0.74, 0.56, 0.48);
-
-        albedo = epiCol * epiMask + dermCol * dermMask + fatCol * fatMask;
-        // Subtle moist glistening cross-section
-        rough1 = 0.28;
-        rough2 = 0.11;
-        f0 = 0.036;
-        sssAmt = 0.42;
-        sssTint = vec3(1.0, 0.28, 0.16);
-    } else if (matId == MAT_VEIN_WALL) {
-        // Exposed tunica adventitia / media vessel wall (pale bluish-plum fibrous collagen)
-        float grain = fbm2(p.xz * 42.0 + p.y * 30.0);
-        albedo = mix(vec3(0.32, 0.20, 0.26), vec3(0.46, 0.32, 0.36), grain);
-        rough1 = 0.24;
-        rough2 = 0.10;
-        f0 = 0.04;
-        sssAmt = 0.35;
-        sssTint = vec3(0.85, 0.18, 0.24);
-    } else {
-        // MAT_VEIN_LUMEN: dark deoxygenated venous blood inside the exposed vessel bore
-        albedo = vec3(0.085, 0.014, 0.024);
-        rough1 = 0.16;
-        rough2 = 0.07;
-        f0 = 0.045;
-        sssAmt = 0.15;
-        sssTint = vec3(0.75, 0.08, 0.10);
-    }
-
-    // Neutral-light grayscale mode override (preserves exact surface relief & form)
-    if (uLightMode == 1) {
-        float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
-        albedo = vec3(mix(0.30, 0.42, sat(lum * 1.4)));
-        sssTint = vec3(0.85);
-        sssAmt *= 0.22;
-    }
-
-    // Wrapped diffuse + physically inspired subsurface scattering
-    float ndlKey = dot(Ns, lKey);
-    float ndlFill = max(dot(Ns, lFill), 0.0);
-    float ndlRim = max(dot(Ns, lRim), 0.0);
-
-    float diffKey = max(ndlKey, 0.0);
-    // Warm red-shifted wrap SSS across terminator
-    float wrapKey = sat((ndlKey + 0.48) / 1.48);
-    vec3 sssTerm = sssAmt * sssTint * keyCol * (0.20 * sq(wrapKey) * (0.35 + 0.65 * shKey));
-
-    // Backlit thickness approximation (strongest at thin edges and uLightMode==3)
-    float backDot = sat(dot(-lKey, v));
-    float fresnelRim = safePow(1.0 - sat(dot(Ns, v)), 3.2);
-    float backBoost = (uLightMode == 3) ? 1.15 : 0.22;
-    float thinness = sat(1.0 - max(mapDist(p - lKey * 0.16), -0.22) * -4.2);
-    vec3 backSSS = sssAmt * sssTint * keyCol * backBoost * (0.25 + 0.75 * backDot) * (0.35 + 0.65 * fresnelRim) * (0.45 + 0.55 * thinness);
-
-    vec3 diff = albedo * (
-        keyCol * (diffKey * shKey) +
-        fillCol * (0.45 + 0.55 * ndlFill) +
-        rimCol * (0.42 * ndlRim) +
-        vec3(0.08, 0.088, 0.10) * (0.55 + 0.45 * Ns.y)
-    );
-
-    // Dual-lobe Fresnel specular (broad epidermal sheen + crisp sebum/wet clearcoat)
-    float cosI = sat(dot(Ns, v));
-    float F = f0 + (1.0 - f0) * safePow(1.0 - cosI, 5.0);
-    vec3 refl = reflect(rd, Ns);
-    vec3 envBroad = studioEnv(refl, p, rough1);
-    vec3 envSharp = studioEnv(refl, p, rough2);
-
-    float specKey = 0.55 * ggxSpec(Ns, v, lKey, rough1) + 0.45 * ggxSpec(Ns, v, lKey, rough2);
-    float specRim = 0.50 * ggxSpec(Ns, v, lRim, rough2);
-    vec3 specDirect = (keyCol * specKey * shKey + rimCol * specRim) * (0.25 + 0.75 * F);
-    vec3 specEnv = F * (0.55 * envBroad + 0.45 * envSharp) * (0.55 + 0.45 * shKey);
-
-    vec3 col = ao * (diff + sssTerm + backSSS) + specDirect + specEnv * ao;
-
-    if (uLightMode == 1) {
-        float g = dot(col, vec3(0.299, 0.587, 0.114));
-        col = vec3(g);
-    }
-    return max(col, vec3(0.0));
-}
-
-// Studio bench surface at y = 0
-vec3 shadeBench(vec3 p, vec3 rd) {
-    vec3 lKey, keyCol, lFill, fillCol, lRim, rimCol;
-    getLights(p, lKey, keyCol, lFill, fillCol, lRim, rimCol);
-
-    float grain = hash31(p * 210.0) - 0.5;
-    vec3 base = (uLightMode == 1) ? vec3(0.24) : vec3(0.19, 0.20, 0.22);
-    base *= (1.0 + 0.025 * grain);
-
-    float sh = benchContactShadow(p, lKey);
-    // Soft studio pool of light around the specimen
-    float pool = 0.42 + 0.66 * exp(-0.16 * dot(p.xz - vec2(-0.25, 0.15), p.xz - vec2(-0.25, 0.15)));
-    float ndl = max(lKey.y, 0.08);
-    vec3 diff = base * (keyCol * ndl * (0.28 + 0.72 * sh) + fillCol * 0.35 + vec3(0.12)) * pool;
-
-    // Subtle matte-satin bench reflection
-    vec3 refl = reflect(rd, vec3(0.0, 1.0, 0.0));
-    float F = 0.022 + 0.978 * safePow(1.0 - sat(-rd.y), 5.0);
-    vec3 env = studioEnv(refl, p, 0.68) * F * 0.32 * sh;
-
-    vec3 col = diff + env;
-    // Smooth studio sweep horizon fade
-    float fog = smoothstep(3.2, 11.5, length(p.xz));
-    vec3 bg = (uLightMode == 1) ? vec3(0.11) : vec3(0.085, 0.092, 0.105);
-    col = mix(col, bg, fog);
-
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    return max(col, vec3(0.0));
-}
-
-// ---------- Camera & Render ----------
-void getCamera(out vec3 eye, out vec3 target, out float focal) {
-    float drift = (uTime > 0.0) ? (0.04 * sin(uTime * 0.45)) : 0.0;
-    if (uCamMode == 1) {
-        // ~2.5x macro close-up on Y-bifurcation (shallow purple-violet vs deep cyan-blue) & cutaway rim
-        eye    = vec3(0.22 + drift * 0.35, 1.08, 0.86);
-        target = vec3(0.14, 0.27, 0.03);
-        focal  = 4.45;
-    } else {
-        // Hero 3/4 elevated studio framing of full inner-wrist/forearm specimen
-        eye    = vec3(-0.34 + drift, 2.02, 2.18);
-        target = vec3(0.02, 0.19, 0.02);
-        focal  = 3.05;
-    }
-}
-
-vec3 renderSample(vec2 offset) {
-    vec3 eye, target;
-    float focal;
-    getCamera(eye, target, focal);
-
-    vec3 fwd = safeNorm(target - eye);
-    vec3 right = safeNorm(cross(fwd, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(right, fwd);
-
-    vec2 res = max(uResolution, vec2(1.0));
-    vec2 uv = (2.0 * (gl_FragCoord.xy + offset) - res) / max(1.0, min(res.y, res.x * 0.75));
-    vec3 rd = safeNorm(focal * fwd + uv.x * right + uv.y * up);
-
-    float benchT = (rd.y < -0.001) ? min(FAR, -eye.y / rd.y) : FAR;
-    float hitT = traceSpecimen(eye, rd, benchT);
-
-    if (hitT > 0.0) {
-        vec3 p = eye + rd * hitT;
-        vec3 n = calcNormal(p);
-        float matId = classifyMat(p);
-        return shadeSpecimen(p, n, rd, matId, hitT, focal);
-    }
-
-    if (benchT < FAR) {
-        vec3 p = eye + rd * benchT;
-        return shadeBench(p, rd);
-    }
-
-    vec3 bg = (uLightMode == 1) ? vec3(0.11) : vec3(0.085, 0.092, 0.105);
-    return bg;
-}
-
-// ACES Filmic Tone Mapping
-vec3 acesToneMap(vec3 x) {
-    x = max(x, vec3(0.0));
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp(vec3(
-        (x.r * (a * x.r + b)) / max(x.r * (c * x.r + d) + e, 1e-5),
-        (x.g * (a * x.g + b)) / max(x.g * (c * x.g + d) + e, 1e-5),
-        (x.b * (a * x.b + b)) / max(x.b * (c * x.b + d) + e, 1e-5)
-    ), 0.0, 1.0);
-}
-
-void main() {
-    // 2x rotated-grid supersampling
-    vec3 c0 = renderSample(vec2(-0.24,  0.18));
-    vec3 c1 = renderSample(vec2( 0.24, -0.18));
-    vec3 lin = 0.5 * (c0 + c1);
-
-    // Subtle studio vignette
-    vec2 q = gl_FragCoord.xy / max(uResolution, vec2(1.0)) - 0.5;
-    lin *= (1.0 - 0.18 * dot(q, q));
-
-    vec3 mapped = acesToneMap(lin * 0.90);
-    vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
-    fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
+void main(){
+ px=(uCamMode==1?36.:80.)/min(uResolution.y,.75*uResolution.x);
+ vec2 p=gl_FragCoord.xy-.5*uResolution;
+ vec2 d=vec2(.24,-.18);
+ vec3 c=.5*(render((p+d)*px)+render((p-d)*px));
+ c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
+ if(uLightMode==1)c=vec3(dot(c,vec3(.299,.587,.114)));
+ fragColor=vec4(c,1.);
 }

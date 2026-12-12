@@ -4,6 +4,9 @@
 // Filmic curve by Krzysztof Narkowicz (CC0 or MIT).
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
+precision highp int;
+uniform int uCamMode,uLightMode;
+uniform float uOpen;
 
 // =============================================================================
 // 03 · english_oak — Quercus robur lobed blade with strong midrib & laterals
@@ -77,173 +80,78 @@ vec2 boxIntersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
     return vec2(max(max(tsm.x, tsm.y), tsm.z), min(min(tbg.x, tbg.y), tbg.z));
 }
 
-// Oak blade runs along z in [-0.75, 0.85] (length 1.60)
-void evalOakBlade(vec2 p, out float dPlan, out float veinMask, out float vHeight, out float uNorm) {
-    // Gentle organic midrib curve
-    float u = clamp((p.y + 0.72) / 1.56, 0.0, 1.0);
-    uNorm = u;
-    float midX = 0.032 * sin(u * PI * 1.15 - 0.25);
-    float x = p.x - midX;
-    float side = x >= 0.0 ? 1.0 : -1.0;
-
-    // Obovate core envelope (narrower at base, widest at u ~ 0.65)
-    float envW = 0.34 * sin(pow(u, 0.78) * PI) * mix(0.65, 1.18, smoothstep(0.1, 0.7, u));
-    // Auriculate little ear-lobes at the very base
-    float auricle = 0.055 * exp(-pow(abs(u - 0.06) / 0.055, 2.0));
-
-    // 5 asymmetric lobe pairs + terminal rounded apex lobe
-    // Lobe positions along u (staggered between left and right sides)
-    const float LU_R[5] = float[5](0.22, 0.40, 0.58, 0.75, 0.89);
-    const float LW_R[5] = float[5](0.12, 0.20, 0.24, 0.22, 0.14);
-    const float LS_R[5] = float[5](0.065, 0.078, 0.082, 0.074, 0.058);
-
-    const float LU_L[5] = float[5](0.19, 0.36, 0.54, 0.72, 0.87);
-    const float LW_L[5] = float[5](0.11, 0.18, 0.25, 0.20, 0.13);
-    const float LS_L[5] = float[5](0.062, 0.075, 0.084, 0.072, 0.056);
-
-    float lobeBump = 0.0;
-    veinMask = 0.0;
-    vHeight = 0.0;
-
-    // Strong midrib
-    float midW = mix(0.022, 0.0045, pow(u, 0.85));
-    float midM = exp(-(x * x) / (midW * midW)) * smoothstep(-0.04, 0.02, u) * smoothstep(-1.01, -0.94, -(u));
-    veinMask = max(veinMask, midM);
-    vHeight = max(vHeight, midM * mix(0.015, 0.0025, u));
-
-    // Evaluate lobes and matching craspedodromous lateral veins
-    for (int i = 0; i < 5; i++) {
-        // Right side
-        float dr = (u - LU_R[i]) / LS_R[i];
-        float gr = exp(-dr * dr * 0.95);
-        // Left side
-        float dl = (u - LU_L[i]) / LS_L[i];
-        float gl = exp(-dl * dl * 0.95);
-
-        if (side > 0.0) lobeBump += LW_R[i] * gr;
-        else            lobeBump += LW_L[i] * gl;
-
-        // Branching lateral vein to right lobe
-        {
-            float z0 = -0.72 + (LU_R[i] - 0.11) * 1.56;
-            float z1 = -0.72 + LU_R[i] * 1.56;
-            float x1 = (envW * 0.48 + LW_R[i] * 0.92);
-            vec2 a = vec2(0.0, z0);
-            vec2 b = vec2(x1, z1);
-            float ts;
-            // Subtle upward arch along lateral vein
-            vec2 pq = vec2(x, p.y);
-            float dSeg = sdSegment(pq, a, b, ts);
-            dSeg = abs(dSeg - 0.014 * sin(ts * PI));
-            float vw = mix(0.010, 0.0025, ts) * mix(1.0, 0.7, float(i) / 4.5);
-            float vm = exp(-(dSeg * dSeg) / (vw * vw)) * smoothstep(-1.02, -0.9, -(ts));
-            veinMask = max(veinMask, vm * 0.88);
-            vHeight = max(vHeight, vm * mix(0.0075, 0.0018, ts));
-        }
-        // Branching lateral vein to left lobe
-        {
-            float z0 = -0.72 + (LU_L[i] - 0.11) * 1.56;
-            float z1 = -0.72 + LU_L[i] * 1.56;
-            float x1 = -(envW * 0.48 + LW_L[i] * 0.92);
-            vec2 a = vec2(0.0, z0);
-            vec2 b = vec2(x1, z1);
-            float ts;
-            vec2 pq = vec2(x, p.y);
-            float dSeg = sdSegment(pq, a, b, ts);
-            dSeg = abs(dSeg - 0.014 * sin(ts * PI));
-            float vw = mix(0.010, 0.0025, ts) * mix(1.0, 0.7, float(i) / 4.5);
-            float vm = exp(-(dSeg * dSeg) / (vw * vw)) * smoothstep(-1.02, -0.9, -(ts));
-            veinMask = max(veinMask, vm * 0.88);
-            vHeight = max(vHeight, vm * mix(0.0075, 0.0018, ts));
-        }
+// Coordinates in the leaf frame. Rotation pivots at the end of the stalk.
+float phase;
+vec3 frame(vec3 v);
+float sq(float a){return a*a;}
+float rib(float z){return .038*sin(3.9*(z+.72))-.012*sin(7.*(z+.72));}
+float growth(float z){return clamp((z+.72)/1.58,0.,1.);}
+float surface(vec2 p){
+    float u=growth(p.y),x=p.x-rib(p.y);
+    return .107*sin(3.55*u)+.105*u*u*sin(phase-1.6*u)
+        +.31*sqrt(x*x+.00016)+x*(.11*sin(7.*p.y)+.16*u*sin(phase-2.*u))
+        +x*x*(.42*sin(14.*p.y+4.*x)-.34);
+}
+// Lateral origin, lobe centre (outward, axial) and terminal radius.
+vec4 bud(int i,bool right){
+    if(i==0)return right?vec4(-.69,.104,-.69,.075):vec4(-.68,.089,-.704,.068);
+    if(i==1)return right?vec4(-.607,.209,-.515,.087):vec4(-.572,.213,-.461,.103);
+    if(i==2)return right?vec4(-.431,.28,-.252,.116):vec4(-.362,.299,-.176,.109);
+    if(i==3)return right?vec4(-.224,.343,.034,.111):vec4(-.143,.313,.101,.126);
+    if(i==4)return right?vec4(.021,.33,.324,.114):vec4(.081,.304,.388,.113);
+    return right?vec4(.282,.206,.594,.112):vec4(.353,.18,.638,.099);
+}
+void evalOakBlade(vec2 p,out float dPlan,out float veinMask,out float vHeight,out float uNorm){
+    uNorm=growth(p.y);
+    float x=p.x-rib(p.y);
+    vec2 q=vec2(abs(x),p.y);
+    float t;
+    dPlan=sdSegment(q,vec2(0,-.606),vec2(0,.72),t)-.114-.093*sin(PI*t);
+    dPlan=smin(dPlan,length(q-vec2(0,.732))-.127,.05);
+    float w=mix(.015,.001,uNorm);
+    veinMask=exp(-sq(x/w));
+    vHeight=veinMask*w;
+    for(int i=0;i<6;i++){
+        vec4 b=bud(i,x>=0.);
+        vec2 axis=b.yz-vec2(0,b.x);
+        vec2 r=q-vec2(0,b.x);
+        float f=clamp(dot(r,axis)/dot(axis,axis),0.,1.28);
+        float bend=(.013+.009*sin(float(i)*4.))*sin(PI*f*.82);
+        vec2 off=r-axis*min(f,1.);
+        float d=length(off)-b.w*(.78+.22*smoothstep(.45,1.,f));
+        dPlan=smin(dPlan,d,.075);
+        float l=length(axis);
+        float h=(axis.x*r.y-axis.y*r.x)/l-bend;
+        float k=clamp(f*l/(l+b.w),0.,1.);
+        float radius=mix(i==0?.004:.007,.0008,k);
+        float v=exp(-sq(h/radius))*(1.-smoothstep(.91,1.02,k))*smoothstep(-.01,.01,r.x);
+        veinMask=max(veinMask,v*.92);
+        vHeight=-smin(-vHeight,-v*radius,max(.000001,.0015*min(v,veinMask)));
     }
-
-    // Sinus indentation between lobes: oak leaves have deep rounded bays
-    float baseW = envW * 0.46 + auricle + lobeBump;
-    // Broad rounded terminal lobe at apex
-    float apexBulb = 0.11 * exp(-pow(abs(u - 0.95) / 0.065, 2.0));
-    float halfW = baseW + apexBulb;
-
-    float dX = abs(x) - halfW;
-    float dZ = max(-0.72 - p.y, p.y - 0.84);
-    // Round the apex and base
-    dPlan = max(dX, dZ);
-    if (dX > 0.0 && dZ > 0.0) dPlan = length(vec2(dX, dZ));
-    // Smoothly round the tip
-    float dApex = length(vec2(x * 1.15, p.y - 0.74)) - 0.125;
-    dPlan = smin(dPlan, dApex, 0.03);
-    // Keep conservative 2D SDF under steep lobe slopes
-    dPlan *= 0.65;
-
-    // Fine reticulate tertiary venation inside lamina
-    float ret1 = abs(sin(x * 38.0 + p.y * 22.0 + vnoise(p * 12.0) * 1.4));
-    float ret2 = abs(sin(x * 26.0 - p.y * 34.0 + vnoise(p * 14.0 + 3.1) * 1.4));
-    float tert = (smoothstep(-0.16, -0.0, -(ret1)) + smoothstep(-0.16, -0.0, -(ret2))) * 0.25;
-    veinMask = max(veinMask, tert * smoothstep(0.02, 0.12, -dPlan));
-    vHeight += tert * 0.0008;
+    dPlan+=.007*(vnoise(p*26.)-.5)+.003*(vnoise(p*90.)-.5);
 }
-
-float petioleSDF(vec3 p) {
-    // Short, sturdy English oak petiole at base (z from -0.70 to -0.96)
-    float zc = clamp(p.z, -0.96, -0.66);
-    float s = clamp((-0.66 - zc) / 0.30, 0.0, 1.0);
-    vec3 cl = vec3(-0.015 * s, -0.055 * s * s - 0.012 * s, zc);
-    float rad = mix(0.024, 0.020, s) + 0.006 * smoothstep(0.8, 1.0, s);
-    return length(p - cl) - rad;
+float petioleSDF(vec3 p){
+    float z=clamp(p.z,-.875,-.685);
+    float f=clamp((-.72-z)/.155,0.,1.);
+    return length(p-vec3(rib(z),surface(vec2(rib(z),z))-.036*f*f,z))
+        -mix(.010,.016,smoothstep(.685,.735,-z))-.007*smoothstep(.73,1.,f);
 }
-
-vec2 leafSDF(vec3 p, out vec4 attr) {
-    float dPlan, veinMask, vHeight, uNorm;
-    evalOakBlade(p.xz, dPlan, veinMask, vHeight, uNorm);
-
-    // Leathery oak camber: arched along length, slight trough at midrib, undulating lobes
-    float arch = 0.095 * sin(uNorm * PI * 0.92) - 0.05 * uNorm * uNorm;
-    float cup  = 0.055 * abs(p.x) * (1.0 - 0.35 * uNorm);
-    float wave = 0.028 * sin(p.z * 7.5 + p.x * 2.2) * smoothstep(0.05, 0.28, abs(p.x));
-    float ym = arch + cup + wave;
-
-    float halfT = mix(0.0105, 0.0062, uNorm) + vHeight * 0.55;
-    float dy = p.y - ym;
-    // Midrib and primary veins protrude strongly on the abaxial (lower) side, slightly impressed on top
-    float ridge = (dy >= 0.0) ? (vHeight * 0.25) : (vHeight * 1.35);
-    float dSlab = abs(dy) - (halfT + ridge);
-
-    vec2 w = vec2(dPlan, dSlab);
-    float dBlade = (min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - 0.0024) * 0.78;
-
-    float dPet = petioleSDF(p);
-    float d = smin(dBlade, dPet, 0.024);
-    float part = (dPet < dBlade) ? 1.0 : 0.0;
-
-    attr = vec4(veinMask, sign(dy + 1e-6), halfT * 2.0, uNorm);
-    return vec2(d, part);
+vec2 leafSDF(vec3 p,out vec4 attr){
+    float d,m,h,u;
+    evalOakBlade(p.xz,d,m,h,u);
+    float y=p.y-surface(p.xz);
+    float thick=.0024+h*(y>0.?.5:1.1);
+    float blade=max(d,abs(y)-thick);
+    float stem=petioleSDF(p);
+    attr=vec4(m,sign(y),.0048+1.38*h,u);
+    return vec2(.54*smin(blade,stem,.006),float(stem<blade));
 }
-
-vec3 leafNormal(vec3 p, float eps) {
+vec3 leafNormal(vec3 p,float eps){
     vec4 a;
-    vec2 e = vec2(eps, -eps);
-    return normalize(
-        e.xyy * leafSDF(p + e.xyy, a).x +
-        e.yyx * leafSDF(p + e.yyx, a).x +
-        e.yxy * leafSDF(p + e.yxy, a).x +
-        e.xxx * leafSDF(p + e.xxx, a).x
-    );
+    vec2 e=vec2(eps,-eps);
+    return normalize(e.xyy*leafSDF(p+e.xyy,a).x+e.yyx*leafSDF(p+e.yyx,a).x+
+        e.yxy*leafSDF(p+e.yxy,a).x+e.xxx*leafSDF(p+e.xxx,a).x);
 }
-
-float softShadow(vec3 ro, vec3 rd, float mint, float maxt) {
-    float res = 1.0;
-    float t = mint;
-    vec4 a;
-    for (int i = 0; i < 18; i++) {
-        float h = leafSDF(ro + rd * t, a).x;
-        if (h < 0.0006) return 0.0;
-        res = min(res, 10.0 * h / t);
-        t += clamp(h, 0.008, 0.08);
-        if (t > maxt) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
 vec3 aces(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
@@ -290,128 +198,136 @@ void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fi
     }
 }
 
-vec3 shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale) {
-    vec3 p = ro + rd * t;
-    float eps = clamp(t * pxScale * 0.75, 0.0005, 0.003);
-    vec3 N = leafNormal(p, eps);
-    vec3 V = -rd;
-    float side = attr.y;
-    vec3 Nf = faceforward(N, rd, N);
-
-    float veinMask = attr.x;
-    float thick = attr.z;
-    float uNorm = attr.w;
-
-    float detailFade = clamp(1.0 - pxScale * t * 180.0, 0.0, 1.0);
-    float micro = (vnoise(p.xz * 65.0) - 0.5) * detailFade;
-
-    if (uDebugMode == 1) return Nf * 0.5 + 0.5;
-    if (uDebugMode == 2) {
-        if (part > 0.5) return vec3(0.85, 0.55, 0.20);
-        return side > 0.0 ? vec3(0.16, 0.68, 0.28) : vec3(0.22, 0.46, 0.82);
+// Distorted vascular areoles
+float net(vec2 p){
+    vec2 a=floor(p),f=fract(p);
+    float m=10.,n=10.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 b=vec2(i,j);
+        vec2 r=b+.15+.7*vec2(hash21(a+b),hash21(a+b+31.))-f;
+        float d=dot(r,r);
+        n=min(n,max(m,d));m=min(m,d);
     }
-    if (uDebugMode == 3) return vec3(veinMask, clamp(thick * 30.0, 0.0, 1.0), uNorm);
-
-    vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
-    getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
-
-    vec3 topCol  = mix(vec3(0.095, 0.22, 0.065), vec3(0.13, 0.26, 0.075), uNorm);
-    vec3 botCol  = mix(vec3(0.19, 0.30, 0.14),   vec3(0.23, 0.33, 0.16),  uNorm);
-    vec3 veinCol = vec3(0.36, 0.44, 0.16);
-    vec3 petCol  = vec3(0.32, 0.34, 0.14);
-
-    vec3 albedo = mix(botCol, topCol, step(0.0, side));
-    albedo = mix(albedo, veinCol, veinMask * 0.55);
-    albedo += micro * 0.022;
-    if (part > 0.5) albedo = petCol + micro * 0.018;
-
-    float rough = (side > 0.0) ? mix(0.36, 0.48, veinMask) : mix(0.66, 0.74, veinMask);
-    if (part > 0.5) rough = 0.56;
-    float F0 = (side > 0.0) ? 0.038 : 0.020;
-
-    float sh = softShadow(p + Nf * 0.004, keyDir, 0.01, 1.2);
-
-    float NoL = max(dot(Nf, keyDir), 0.0);
-    float NoV = max(dot(Nf, V), 1e-4);
-    vec3 H = normalize(keyDir + V);
-    float NoH = max(dot(Nf, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    float a2 = rough * rough * rough * rough;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * denom * denom + 1e-5);
-    float F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
-    float kG = (rough + 1.0); kG = kG * kG * 0.125;
-    float G = (NoV / (NoV * (1.0 - kG) + kG)) * (NoL / (NoL * (1.0 - kG) + kG));
-    vec3 spec = vec3(D * F * G / (4.0 * NoV * NoL + 1e-4)) * NoL * keyCol * sh;
-    vec3 diff = (albedo / PI) * (1.0 - F) * NoL * keyCol * sh;
-    vec3 fill = (albedo / PI) * max(dot(Nf, fillDir), 0.0) * fillCol;
-
-    vec3 sigma = vec3(22.0, 10.5, 48.0) * (part > 0.5 ? 6.0 : 1.0);
-    float pathLen = thick / max(abs(dot(Nf, backDir)), 0.35);
-    vec3 trans = exp(-sigma * pathLen);
-    float backWrap = max(dot(-Nf, backDir), 0.0) * 0.72 + 0.20 * pow(max(dot(V, -backDir), 0.0), 3.0);
-    float keyBackWrap = max(dot(-Nf, keyDir), 0.0) * 0.45;
-    vec3 sss = albedo * trans * (backCol * backWrap * 0.78 + keyCol * keyBackWrap * 0.35);
-    sss *= mix(1.0, 0.42, veinMask);
-
-    vec3 amb = albedo * mix(vec3(0.05, 0.065, 0.045), vec3(0.13, 0.15, 0.13), Nf.y * 0.5 + 0.5);
-    return amb + diff + spec + fill + sss;
+    return sqrt(n)-sqrt(m);
 }
-
-void main() {
-    vec2 res = (uResolution.x > 1.0 && uResolution.y > 1.0) ? uResolution : vec2(960.0, 720.0);
-    vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
-
-    vec3 camPos = (length(uCamPos) > 0.001) ? uCamPos : vec3(1.12, 2.03, -1.46);
-    vec3 camTar = (length(uCamPos) > 0.001) ? uCamTarget : vec3(0.0, 0.02, -0.12);
-    float fov   = (uCamFov > 1.0) ? uCamFov : 36.0;
-
-    vec3 ww = normalize(camTar - camPos);
-    vec3 up = abs(ww.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-    vec3 uu = normalize(cross(ww, up));
-    vec3 vv = cross(uu, ww);
-    float fl = 0.5 / tan(radians(fov) * 0.5);
-    vec3 rd = normalize(uu * uv.x + vv * uv.y + ww * fl);
-    float pxScale = 1.0 / (res.y * fl);
-
-    vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
-    getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
-    vec3 col = mix(bgBot, bgTop, smoothstep(-0.45, 0.55, uv.y)) * (1.0 - 0.25 * dot(uv, uv));
-
-    vec2 box = boxIntersect(camPos, rd, vec3(-0.68, -0.26, -1.04), vec3(0.68, 0.30, 0.96));
-    if (box.y > max(box.x, 0.0)) {
-        float t = max(box.x, 0.001);
-        float tMax = box.y;
-        float prevT = t;
-        vec4 attr = vec4(0.0);
-        vec2 hit = vec2(1e5, 0.0);
-        bool found = false;
-
-        for (int i = 0; i < 128; i++) {
-            hit = leafSDF(camPos + rd * t, attr);
-            if (hit.x < 0.00055) { found = true; break; }
-            prevT = t;
-            t += max(hit.x, 0.0025);
-            if (t > tMax) break;
-        }
-        if (found) {
-            if (hit.x < 0.0) {
-                float lo = prevT, hi = t;
-                for (int j = 0; j < 5; j++) {
-                    float mid = 0.5 * (lo + hi);
-                    vec4 ma;
-                    if (leafSDF(camPos + rd * mid, ma).x < 0.0) hi = mid; else lo = mid;
-                }
-                t = 0.5 * (lo + hi);
-                hit = leafSDF(camPos + rd * t, attr);
-            }
-            col = shadeLeaf(camPos, rd, t, hit.y, attr, pxScale);
-        }
+// Fine branches leave a parent vein at alternating intervals.
+// The broad depression along the parent shapes the sheen between lobes.
+vec2 tissue(vec2 p){
+    float x=p.x-rib(p.y);
+    vec2 q=vec2(abs(x),p.y);
+    float twigs=0.,ridge=0.;
+    for(int i=1;i<6;i++){
+        vec4 b=bud(i,x>=0.);
+        vec2 axis=b.yz-vec2(0,b.x);
+        vec2 r=q-vec2(0,b.x);
+        float l=length(axis),a=dot(r,axis)/l;
+        float y=(axis.x*r.y-axis.y*r.x)/l-(.013+.009*sin(float(i)*4.))*sin(PI*clamp(a/l,0.,1.28)*.82);
+        float f=a/(l+b.w);
+        float amount=smoothstep(.01,.17,f)*(1.-smoothstep(.73,1.05,f));
+        ridge=max(ridge,exp(-sq(y/.041))*amount);
+        float h=abs(y);
+        float b0=(a-h*(.36+.95*h))*(12.+float(i)*.66)+.38*sign(y)+float(i)*.72;
+        float id=floor(b0);
+        float k=hash21(vec2(id+12.,sign(y)*float(i)+6.));
+        float e=fract(b0)-.25-.47*k;
+        twigs=max(twigs,exp(-sq(e/(.031-.014*smoothstep(0.,.13,h))))*amount*
+                  (1.-smoothstep(.025,.094+.066*k,h)));
     }
-
-    if (uDebugMode == 0) {
-        float expMul = (uExposure > 0.001) ? uExposure : 1.0;
-        col = pow(aces(col * expMul), vec3(1.0 / 2.2));
+    return vec2(twigs,ridge);
+}
+vec3 shadeLeaf(vec3 ro,vec3 rd,float t,float part,vec4 attr,float pxScale){
+    vec3 p=ro+rd*t;
+    vec2 q=p.xz;
+    float d,v,h,u;
+    evalOakBlade(q,d,v,h,u);
+    vec3 N=leafNormal(p,clamp(t*pxScale*.65,.00045,.002));
+    N=faceforward(N,rd,N);
+    if(uDebugMode==1)return .5*N+.5;
+    if(uDebugMode==2)return part>.5?vec3(.85,.55,.20):attr.y>0.?vec3(.16,.68,.28):vec3(.22,.46,.82);
+    if(uDebugMode==3)return vec3(v,attr.z*30.,u);
+    vec3 L,K,F,C,B,D,A,E;
+    getLighting(L,K,F,C,B,D,A,E);
+    if(uLightMode==2)L=normalize(vec3(.96,.18,-.3));
+    if(uLightMode==3)L=normalize(vec3(-.37,-.83,.48));
+    L=frame(L);
+    vec2 r=q+.014*vec2(vnoise(q*25.),vnoise(q*24.+8.));
+    vec2 vas=tissue(q+.004*vec2(vnoise(q*43.),vnoise(q*47.)));
+    float cells=net(r*vec2(21,28));
+    float network=exp(-cells*15.)+.46*exp(-net(r*76.)*9.);
+    float grain=vnoise(q*220.);
+    float age=.5*vnoise(q*6.)+.28*vnoise(r*18.)+.14*vnoise(q*54.)+.08*grain;
+    float rim=exp(min(d,0.)*120.);
+    float yellow=smoothstep(.32,.93,.74*age+.1+.16*rim-.067*vas.y);
+    float burn=smoothstep(.82,1.02,age+.29*rim+.133*vnoise(q*135.));
+    vec3 base=mix(vec3(.009,.051,.014),vec3(.154,.226,.024),yellow);
+    if(attr.y<0.)base=mix(base,vec3(.14,.23,.077),.52);
+    base*=.88+.18*grain+.26*network+.72*vas.x;
+    base=mix(base,vec3(.125,.048,.009)*(.45+.67*grain+.46*network),burn);
+    base*=1.-.18*vas.y;
+    base=mix(base,vec3(.287,.326,.086),smoothstep(.12,.9,v)*.64);
+    float stalk=smoothstep(.676,.734,-q.y)*max(part,v);
+    vec3 wood=mix(vec3(.30,.31,.071),vec3(.134,.043,.009),smoothstep(.78,.9,-q.y));
+    base=mix(base,wood*(.78+.35*vnoise(vec2((q.x-rib(q.y))*450.,q.y*28.))),stalk);
+    vec2 e=vec2(.002,0.);
+    vec2 grad=vec2(tissue(q+e).y-tissue(q-e).y,tissue(q+e.yx).y-tissue(q-e.yx).y);
+    vec2 fine=vec2(vnoise(q*59.),vnoise(q*59.+9.))-.5;
+    if(part<.5)N=normalize(N+attr.y*vec3(grad.x,0,grad.y)*1.77+vec3(fine.x,0,fine.y)*.135);
+    N=normalize(N+vec3(grain-.5,0,vnoise(q*191.+3.)-.5)*.088);
+    float lit=dot(N,L);
+    float sun=.22+.78*smoothstep(.23,.67,vnoise(q*2.4+vec2(.11*sin(phase),1.4))+.18*vnoise(q*6.));
+    float gloss=pow(max(0.,dot(N,(L-rd)/max(length(L-rd),.0001))),34.)*smoothstep(0.,.35,lit);
+    vec3 spec=vec3(.73,.89,1.)*.134*gloss*sun*(1.-.6*v);
+    vec3 trans=base*vec3(1.42,1.,.45)*exp(-attr.z*58.)*(.11+2.2*max(-lit,0.));
+    return base*(vec3(.16,.184,.21)+sun*K*max(lit,0.)*.53)+trans*sun+spec;
+}
+mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+vec3 frame(vec3 v){
+    v.yz=rot(.136*sin(phase)+.038*sin(2.*phase+.4))*v.yz;
+    v.xy=rot(.18*sin(phase-.8))*v.xy;
+    return v;
+}
+vec3 canopy(vec2 q){
+    float a=.61*vnoise(q*3.+3.)+.26*vnoise(q*7.)+.13*vnoise(q*15.);
+    vec3 bg=mix(vec3(.004,.009,.009),vec3(.033,.062,.024),smoothstep(.3,.85,a));
+    for(int i=0;i<32;i++){
+        float f=float(i);
+        vec2 pos=vec2(hash21(vec2(f,3.)),hash21(vec2(f,8.)))-.5;
+        pos.x*=1.55;
+        float radius=.042+.081*hash21(pos+3.);
+        float disk=1.-smoothstep(radius*.53,radius*1.48,length(q-pos));
+        bg+=disk*vec3(.18,.195,.109)*sq(max(0.,a-.23));
     }
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    return bg*(.81+.68*q.y);
+}
+vec3 render(vec2 uv,float height){
+    vec3 ro=vec3(1.44,2.49,-1.06),target=vec3(.018,.064,.009);
+    float fov=27.;
+    if(uCamMode==1){target=vec3(.04,.12,.04);fov=10.;}
+    if(length(uCamPos)>.001){ro=uCamPos;target=uCamTarget;fov=36.;}
+    if(uCamFov>1.)fov=uCamFov;
+    vec3 w=normalize(target-ro),a=normalize(cross(w,abs(w.y)>.98?vec3(0,0,1):vec3(0,1,0)));
+    float fl=.5/tan(radians(fov)*.5);
+    vec3 rd=frame(normalize(w*fl+a*uv.x+cross(a,w)*uv.y));
+    vec3 pivot=vec3(rib(-.875),-.033,-.875);
+    ro=pivot+frame(ro-pivot);
+    vec2 box=boxIntersect(ro,rd,vec3(-.56,-.29,-.92),vec3(.56,.42,.91));
+    float t=max(.001,box.x);
+    for(int i=0;i<128;i++){
+        if(t>box.y)break;
+        vec4 attr;
+        vec2 hit=leafSDF(ro+t*rd,attr);
+        if(hit.x<.00016)return shadeLeaf(ro,rd,t,hit.y,attr,1./(height*fl));
+        t+=max(.00006,hit.x);
+    }
+    return canopy(uv);
+}
+void main(){
+    phase=2.*PI*fract(uTime/3.);
+    vec2 res=uResolution.y>1.?uResolution:vec2(960,720);
+    vec2 uv=(gl_FragCoord.xy-.5*res)/res.y;
+    vec2 aa=vec2(.24,-.17)/res.y;
+    vec3 c=.5*(render(uv+aa,res.y)+render(uv-aa,res.y));
+    if(uDebugMode==0)c=pow(aces(max(c,vec3(0))*(uExposure>.001?uExposure:1.)),vec3(1./2.2));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

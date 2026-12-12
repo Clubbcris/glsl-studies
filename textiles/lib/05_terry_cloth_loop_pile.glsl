@@ -30,35 +30,36 @@ float segment(vec2 p,vec2 a,vec2 b) {
     vec2 v=b-a;
     return length(p-a-v*sat(dot(p-a,v)/max(dot(v,v),1e-8)));
 }
-float weave(vec2 uv,float fp) {
-    // Two intersecting yarn systems. Each arches above alternate crossings.
-    vec2 g=uv+.105*vec2(noise(vec2(uv.y*.17,1.)),noise(vec2(uv.x*.17,6.)));
-    vec2 cell=floor(g+.5), f=fract(g+.5)-.5;
-    float parity=1.-2.*mod(cell.x+cell.y,2.);
-    vec2 roundness=sqrt(max(vec2(0.),1.-(f*f)/(.515*.515)));
-    vec2 z=roundness*.56+parity*vec2(cos(PI*f.y),-cos(PI*f.x))*.21;
-    float warp=smoothstep(-.075,.075,z.x-z.y);
-    float arc=mix(roundness.y,roundness.x,warp);
-    float face=mix(f.y,-f.x,warp);
-    float thread=mix(g.x+f.y*.87,g.y-f.x*.87,warp);
-    float twist=band(thread*15.,fp*15.);
-    float contact=1.-.26*exp(-abs(z.x-z.y)*9.);
-    float value=(.62+.36*arc+.24*face+.063*twist)*contact;
-    return mix(value,.88,smoothstep(.30,1.15,fp));
+vec3 ground(vec2 g,float fp,vec3 L) {
+    vec2 grid=g*vec2(6.,5.35714);
+    grid+=.06*vec2(noise(grid*.7),noise(grid*.6+13.));
+    vec2 f=fract(grid+.5)-.5;
+    float parity=1.-2.*mod(dot(floor(grid+.5),vec2(1)),2.);
+    vec2 z=sqrt(max(vec2(0.),.249-f*f))*.72+parity*vec2(cos(PI*f.y),-cos(PI*f.x))*.29;
+    float warp=smoothstep(-.06,.06,z.y-z.x);
+    float face=mix(f.x,f.y,warp);
+    float roundness=sqrt(max(0.,1.-4.*face*face));
+    float twist=band(19.*mix(grid.y,grid.x,warp)+9.*face,fp*140.);
+    float light=dot(L,vec3(mix(vec2(face,0),vec2(0,face),warp)*1.6,roundness));
+    float stripe=abs(grid.y+16.5);
+    vec3 dye=mix(vec3(.44,.58,.46),vec3(.051,.18,.17),(1.-smoothstep(.52,.78,abs(stripe-1.5)))*mix(.4,1.,warp));
+    float spun=noise(vec2(37.*face+7.*mix(grid.y,grid.x,warp),mix(grid.y,grid.x,warp)*2.));
+    return dye*(.56+.5*spun+.38*noise(g*96.))*(.26+.42*max(light,0.)+.16*roundness+.085*twist)*(.58+.42*smoothstep(0.,.28,abs(z.x-z.y)));
 }
 
 // Orthographic depth test for a round swept yarn. Arc length transports the ply
 // phase across segment boundaries; the normal is reconstructed from the tube.
 struct Yarn {
     float z, coverage, side, crown, phase;
-    vec3 normal, dye;
+    vec3 normal, dye, axis;
 };
-Yarn emptyYarn() { return Yarn(-1000.,0.,0.,0.,0.,vec3(0,0,1),vec3(0)); }
+Yarn emptyYarn() { return Yarn(-1000.,0.,0.,0.,0.,vec3(0,0,1),vec3(0),vec3(1,0,0)); }
 void strand(inout Yarn hit,vec2 p,vec3 a,vec3 b,float radius,float u,float pitch,
             float fp,vec3 dye) {
     vec3 v=b-a;
     // The irregular boundary is continuous across adjoining swept segments.
-    radius*=.971+.063*noise(p*51.)+.019*noise(p*133.);
+    if(abs(p.x-a.x)>radius*1.8+abs(v.x) || abs(p.y-a.y)>radius*1.8+abs(v.y))return;
+    radius*=.925+.09*noise(p*24.)+.067*noise(p*103.);
     float len=max(length(v),.00001);
     vec3 axis=v/len;
     float projected=max(dot(v.xy,v.xy),.0000001);
@@ -68,16 +69,16 @@ void strand(inout Yarn hit,vec2 p,vec3 a,vec3 b,float radius,float u,float pitch
     float dist=length(p-a.xy-sat(along)*v.xy);
     if(dist>radius+.61*fp) {
         if(dist>radius*1.75 || fp>radius*.42) return;
-        float random=fract(u*41.327+radius*83.);
+        float random=fract(u*41.327);
         float hand=random<.5?-1.:1.;
         vec2 base=mix(a.xy,b.xy,random)+across*hand*radius*.78;
         vec2 end=base+across*hand*radius*(.29+.52*random)+v.xy*.51;
         float tHair=sat(dot(p-base,end-base)/max(1e-7,dot(end-base,end-base)));
         float distanceHair=length(p-mix(base,end,tHair));
-        float alpha=.52*aa(distanceHair-radius*.021*(1.-.62*tHair),fp);
+        float alpha=.29*aa(distanceHair-radius*.021*(1.-.62*tHair),fp);
         float zHair=mix(a.z,b.z,random)-radius*.21;
         if(alpha>.01 && zHair>hit.z && hit.coverage<.35)
-            hit=Yarn(zHair,alpha,.5,.56,u*pitch,vec3(-.4,.5,.76),dye);
+            hit=Yarn(zHair,alpha,.5,.56,u*pitch,vec3(-.4,.5,.76),dye,axis);
         return;
     }
     // Front intersection of an orthographic ray with the infinite cylinder.
@@ -95,76 +96,116 @@ void strand(inout Yarn hit,vec2 p,vec3 a,vec3 b,float radius,float u,float pitch
     if(coverage<.002) return;
     // Fractional edge samples must not punch holes in a solid lower strand.
     float depth=z-(1.-coverage)*radius;
-    if(depth<=hit.z) return;
+    // Resolve the silhouette against the backing only at a genuine gap.
+    // Preserve full opacity where a near edge passes over a solid arc.
+    if(depth<=hit.z) {
+        if(coverage>.9 && hit.coverage>.34)hit.coverage=1.;
+        return;
+    }
+    if(hit.coverage>.85){
+        if(coverage<.4)return;
+        coverage=1.;
+    }
     vec3 n=normalize(vec3(p,z)-(a+t*v)+vec3(0.,0.,.000001));
     float side=clamp(dot(n.xy,across),-1.,1.);
     float helix=(u+t*len)*pitch+3.*asin(side);
     n=normalize(n+vec3(across,0.)*.19*sin(helix)*exp(-.10*sq(min(pitch*fp,10.))));
-    hit=Yarn(depth,coverage,side,max(0.,n.z),helix,n,dye);
+    hit=Yarn(depth,coverage,side,max(0.,n.z),helix,n,dye,axis);
 }
-vec3 yarnColor(Yarn hit,float fp,float pitch,float softness) {
-    float broad=band(hit.phase,pitch*fp);
-    float hair=band(3.2*hit.phase+11.*hit.side,3.2*pitch*fp);
-    float filaments=band(60.*hit.side+1.3*hit.phase+1.6*sin(hit.phase*.83),92.*fp);
-    vec3 key=normalize(vec3(-.52,.65,.58));
-    float lambert=max(0.,dot(hit.normal,key));
-    float satin=pow(max(0.,dot(hit.normal,normalize(key+vec3(0,0,1)))),9.);
-    return hit.dye*(.44+.61*lambert+.085*broad+.04*hair+.047*filaments)
-          +vec3(.12,.10,.075)*satin*softness;
-}
-
-vec3 loopPoint(float t,vec2 root,float seed,float lean) {
-    float a=PI*t;
-    float lift=sin(a);
-    float sway=sin(TAU*t);
-    float x=-.37*cos(a)-.070*sway+.04*sin(3.*a)+lean*lift;
-    float y=(.55+.37*seed)*lift+.14*sway+.08*sin(3.*a)*seed;
-    return vec3(root+vec2(x,y),lift*(.44+.18*seed)-.25*root.y);
-}
-void main() {
-    vec2 p=turn(-.25)*field();
-    p.x+=.10*sin(1.9*p.y);
-    vec2 g=p*7.1;
-    float fp=pixel()*7.1;
-    vec3 ground=vec3(.44,.53,.48)*weave(g*3.5,fp*3.5);
-    Yarn hit=emptyYarn();
-    float shade=1.;
-    // A loop-free dobby stripe exposes the anchoring weave.
-    for(int j=-2;j<=1;j++) {
-        float row=floor(g.y/.64)+float(j);
-        float y=row*.64;
-        if(y> -3.65 && y< -2.15) continue;
-        float offset=.42*mod(row,2.);
-        for(int i=-1;i<=1;i++) {
-            float col=floor(g.x-offset+.5)+float(i);
-            vec2 id=vec2(col,row);
-            float seed=hash(id);
-            vec2 foot=vec2(col+offset+.25*(hash(id+6.)-.5),y+.22*(seed-.5));
-            float lean=.28*sin(.36*col+.73*row)+.51*(hash(id+19.)-.5);
-            vec3 dye=mix(vec3(.49,.67,.60),vec3(.82,.86,.72),.29+.42*seed);
-            if(mod(row+6.,27.)<2.) dye=vec3(.27,.43,.42);
-            // The free pile leans away from the compressed border.
-            lean+=.21*sin(col*.81+seed*3.4)+.26*sin(row*.32);
-            vec3 a=loopPoint(0.,foot,seed,lean);
-            float u=seed;
-            for(int k=1;k<=14;k++) {
-                vec3 b=loopPoint(float(k)/14.,foot,seed,lean);
-                float radius=.132+.032*seed;
-                float contact=segment(g+vec2(.10,.11),a.xy,b.xy);
-                shade=min(shade,.50+.50*smoothstep(radius,radius+.23,contact));
-                strand(hit,g,a,b,radius,u,34.,fp,dye);
-                u+=length(b-a); a=b;
+uniform float uTime;
+uniform int uCamMode, uLightMode;
+// Filmic curve by Krzysztof Narkowicz.
+vec3 film(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+void main(){
+    float phase=TAU*fract(uTime/3.);
+    vec3 L=normalize(vec3(-.88*cos(phase),.55+.35*sin(phase),.78+.32*sin(phase)));
+    if(uLightMode==2)L=normalize(vec3(-1,.2,.12));
+    if(uLightMode==3)L=normalize(vec3(.2,.95,-.48));
+    float zoom=uCamMode==1?1.95:10.8;
+    float fp=pixel()*zoom;
+    vec2 p=turn(-.32)*field()*zoom;
+    // Cylindrical sag across warp. Integrate ds/dx to second order.
+    float bend=.44*p.x+.7;
+    float slope=.43*cos(bend);
+    p.y-=.61*sin(bend)+.1*sin(.78*p.x+.16*p.y);
+    p.x+=.046*(p.x+sin(2.*bend)/.88);
+    L.xz=turn(-atan(slope))*L.xz;
+    float valley=.68+.32*smoothstep(-1.,.62,sin(bend));
+    if(uCamMode==1)p.y-=.83;
+    float tilt=.62, co=sqrt(1.-tilt*tilt);
+    vec2 g=p/vec2(1.,co);
+    float base=-tilt*g.y;
+    Yarn H=emptyYarn();
+    float shadow=1., blocker=-100., surround=-100.;
+    for(int j=-5;j<=2;j++){
+        float row=floor(g.y/.56+.5)+float(j);
+        if(row>=-7. && row<=-4.) continue;
+        float off=.5*mod(row,2.);
+        if(abs(row*.56*co-p.y+.6)>1.55)continue;
+        for(int i=-2;i<=2;i++){
+            vec2 id=vec2(floor(g.x-off+.5)+float(i),row);
+            if(abs(id.x+off-p.x)>1.96)continue;
+            float s=hash(id), h=hash(id+17.), w=hash(id-31.);
+            vec2 root=vec2(id.x+off+.04*(h-.5),row*.56+.12*(w-.5));
+            float nap=noise(root*.36+1.);
+            float press=smoothstep(.43,.82,nap);
+            float lean=1.27*(noise(root*.44+6.)-.5)+.72*(w-.5);
+            float roll=hash(id+29.)-.5;
+            float height=(.98+.62*s)*(1.-.31*press)-.21*abs(lean);
+            if(row==-8. || row==-3.)height*=.78;
+            float radius=.144+.026*h+.018*press;
+            shadow=min(shadow,.2+.8*smoothstep(.09,.43,length(vec2(abs(g.x-root.x)-.285,g.y-root.y))));
+            vec3 dye=mix(vec3(.25,.46,.39),vec3(.48,.68,.54),h);
+            if(row==-8. ||row==-3.)dye=vec3(.045,.17,.16);
+            if(abs(root.x-p.x)>1.9 || p.y-root.y*co>2.05 || p.y-root.y*co<-.8) continue;
+            vec3 a=vec3(0);
+            float u=w;
+            for(int k=0;k<=26;k++){
+                float t=float(k)/26., angle=PI*t, lift=sin(angle);
+                float x=root.x-.285*cos(angle)+lift*(lean-(.085+.18*roll)*sin(2.*angle)+.063*sin(3.*angle+w*TAU));
+                float y=root.y+lift*(.43*(h-.5)+.46*roll*sin(2.*angle)+.36*press);
+                float z=height*lift-.185*(1.-lift);
+                vec3 b=vec3(x,co*y+tilt*z,co*z-tilt*y);
+                if(k>0){
+                    // Soft local horizon along the key, plus a short ambient kernel.
+                    vec2 v=b.xy-a.xy;
+                    vec2 q=p+.35*L.xy-a.xy;
+                    float f=sat(dot(q,v)/max(dot(v,v),1.e-8));
+                    float d=length(q-f*v);
+                    shadow=min(shadow,.36+.64*smoothstep(radius,radius+.35,d));
+                    blocker=max(blocker,mix(a.z,b.z,f)+radius-2.95*max(0.,d-radius*.53));
+                    surround=max(surround,b.z+radius-1.95*max(0.,length(p-b.xy)-radius));
+                    strand(H,p,a,b,radius*(.76+.24*smoothstep(0.,.57,lift)),u,24.,fp,dye);
+                    u+=length(b-a);
+                }
+                a=b;
             }
         }
     }
-    vec3 c=ground*shade;
-    if(hit.coverage>0.) {
-        vec3 loops=yarnColor(hit,fp,34.,.67);
-        float wool=noise(g*37.+vec2(2.*hit.phase));
-        loops*=.90+.18*wool;
-        loops+=vec3(.039,.042,.030)*pow(1.-hit.crown,2.)*wool;
-        c=mix(c,loops*(.93+.12*hit.crown),hit.coverage);
+    vec3 c=ground(g,fp,L)*shadow*(.25+.65*exp(-sq((g.y+2.95)*.91)));
+    if(H.coverage>0.){
+        float lift=(H.z-base)*co;
+        float ao=.13+.87*smoothstep(.05,1.43,lift+.24*smoothstep(.45,.83,noise(g*.36+1.)));
+        float visibility=1.-.72*smoothstep(.01,.32,blocker-H.z-.35*L.z);
+        ao*=1.-.42*smoothstep(.015,.34,surround-H.z);
+        float spin=H.phase+.59*sin(H.phase*1.37+H.side*3.);
+        float cotton=spin*3.7+23.*H.side;
+        float fuzz=mix(noise(vec2(cotton*1.6,H.phase*.72)),noise(vec2(cotton*.87+noise(p*34.)*2.,H.phase*2.1)),.46);
+        fuzz=mix(.5,fuzz,1.-.65*smoothstep(.009,.055,fp));
+        float grain=mix(noise(p*86.),noise(p*31.),smoothstep(.009,.064,fp));
+        vec3 T=normalize(H.axis+.59*cross(H.normal,H.axis));
+        vec3 N=normalize(H.normal+cross(H.normal,T)*(.17*sin(spin)+.33*(fuzz-.5)));
+        vec3 halfV=normalize(L+vec3(0,0,1));
+        float sheen=pow(max(0.,1.-sq(dot(T,halfV))),7.);
+        float light=sat(.14+.86*dot(N,L));
+        float rim=sq(1.-H.crown);
+        float ply=band(H.phase,fp*27.);
+        float fiber=noise(vec2(H.phase*1.7,H.side*29.));
+        vec3 yarn=H.dye*(.21+(1.18*light+.19*sheen)*visibility)*ao*(.48+.14*ply+.16*fiber+.58*fuzz+.30*grain);
+        yarn+=vec3(.86,.98,.89)*ao*rim*(.12+.24*sheen)*grain;
+        c=mix(c,yarn,H.coverage*smoothstep(-fp,.06+fp,lift));
     }
-    c*=.95+.09*noise(p*1.7);
+    c=pow(film(c*valley),vec3(.45455));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
     fragColor=vec4(c,1.);
 }

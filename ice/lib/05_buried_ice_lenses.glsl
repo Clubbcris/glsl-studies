@@ -2,8 +2,8 @@
 // Hash adapted from David Hoskins, Hash without Sine. See THIRD_PARTY_NOTICES.md.
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-ice-lib-05-buried-ice-lenses
 // Frozen silt core beside a graduated rule. The split face exposes segregated ice.
-// uResolution is the viewport size in pixels. No optional uniforms.
 precision highp float;
+precision highp int;
 uniform vec2 uResolution;
 out vec4 fragColor;
 
@@ -32,95 +32,161 @@ float fbm(vec2 p) {
     }
     return sum;
 }
-float sq(float x) { return x*x; }
-mat2 rotate2(float a) {
-    return mat2(cos(a),sin(a),-sin(a),cos(a));
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+uniform float uTime;
+uniform int uCamMode, uLightMode;
+uniform float uOpen;
+float px;
+float sq(float v){return v*v;}
+float sat(float v){return clamp(v,0.,1.);}
+float mask(float v){return 1.-smoothstep(-px*.65,px*.65,v);}
+float ridge(float x){return exp(-abs(x));}
+// Pinch out an individual segregation front. Inclination is local to each bed.
+void lens(inout vec3 bed,vec2 p,float x,float y,float reach,float thickness,float dip){
+    float t=(p.x-x)/reach;
+    float w=thickness*sat(1.-t*t);
+    float h=p.y-y-dip*t;
+    float d=abs(h)-w+max(abs(t)-1.,0.)*.12;
+    if(d<bed.x) bed=vec3(d,h,w);
 }
-float edgeMask(float d,float pixel) {
-    return 1.0-smoothstep(-pixel,pixel,d);
+struct Face{float z,d,h,w,mud,rock,grain;};
+Face splitFace(vec2 p){
+    float lump=fbm(p*9.);
+    float grit=fbm(p*56.);
+    float fine=noise2(p*310.);
+    float seam=fbm(p*vec2(6.,28.));
+    vec2 q=p+vec2(.075*(lump-.5),.078*(lump-.5)+.034*(seam-.5)+.018*(grit-.5)+.005*(fine-.5));
+    q.y+=.07*sin(p.x*3.+1.6*p.y)+.035*p.x;
+    vec3 b=vec3(1.);
+    lens(b,q,-.63,.89,.59,.046,-.07);
+    lens(b,q,.49,.72,.74,.072,.04);
+    lens(b,q,.73,.59,.51,.016,-.02);
+    lens(b,q,-.45,.44,.75,.028,.05);
+    lens(b,q,-.35,.38,.32,.012,-.025);
+    lens(b,q,.62,.24,.65,.048,.085);
+    lens(b,q,-.18,.075,1.14,.131,-.05);
+    lens(b,q,-.63,-.108,.6,.025,.066);
+    lens(b,q,.42,-.31,.75,.062,.016);
+    lens(b,q,.37,-.398,.48,.014,.033);
+    lens(b,q,-.8,-.51,.57,.037,-.052);
+    lens(b,q,-.26,-.78,.87,.074,.085);
+    lens(b,q,.62,-.91,.7,.019,-.04);
+    float rock=smoothstep(.55,.78,fbm(p*25.+lump));
+    float mud=.46*lump+.34*seam+.2*grit;
+    float soil=.35*(.09*(mud-.5)+.026*(grit-.5)+.005*(fine-.5)+.013*rock);
+    float ice=.011*(lump-.5)+.002*(grit-.5)+.00045*(fine-.5);
+    float z=mix(soil,ice,1.-smoothstep(-.008,.01,b.x))-.006*ridge(b.x/.008);
+    return Face(z,b.x,b.y,b.z,mud,rock,grit);
 }
-// A broken soil face exposes angular sand grains and occasional light pebbles.
-vec3 soil(vec2 p) {
-    float clay = fbm(p*8.0);
-    vec3 c = mix(vec3(.102,.073,.052),vec3(.45,.311,.205),clay);
-    for(int level=0;level<2;level++) {
-        float scale = level==0 ? 19.0 : 79.0;
-        vec2 cell = p*scale+float(level)*2.6;
-        vec2 id = floor(cell);
-        float s = hash(id);
-        vec2 d = rotate2(s*5.1)*(fract(cell)-.5-.2*(vec2(s,hash(id+7.1))-.5));
-        d.y *= 1.2+.55*s;
-        float r = max(abs(d.x)*.76+.47*abs(d.y),length(d)*.82);
-        float rad = .075+.28*s;
-        float cover = edgeMask(r-rad,.035)*smoothstep(.32,.64,hash(id+2.7));
-        float mineral = hash(id+13.2);
-        vec3 grain = mix(vec3(.157,.119,.084),vec3(.62,.51,.38),mineral*mineral);
-        float face = clamp(.69+.86*(d.y-d.x)/rad,.38,1.36);
-        c = mix(c,grain*face,cover);
+// Nearest two sites give crystal boundaries and scattered mineral fragments.
+vec4 cells(vec2 p){
+    float first=9.,second=9.,id=0.,height=0.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 offset=vec2(i,j),cell=floor(p)+offset;
+        vec2 d=fract(p)-offset-.12-.76*vec2(hash(cell),hash(cell+4.1));
+        float r=dot(d,d);
+        if(r<first){second=first;first=r;id=hash(cell-8.7);height=d.y-d.x;}
+        else second=min(second,r);
     }
-    float aggregate = fbm(p*20.0);
-    float fissure = abs(noise2(p*10.0+2.0*aggregate)-.51);
-    c *= .76+.47*aggregate-.24*exp(-sq(fissure/.035))*smoothstep(.40,.65,clay);
-    return c*(.91+.17*noise2(p*131.0))+.027*(noise2(p*276.0)-.5);
+    return vec4(sqrt(first),sqrt(second)-sqrt(first),id,height);
 }
+vec3 specimen(vec2 p,float edge,vec3 L){
+    Face a=splitFace(p);
+    float e=max(.001,px*.53);
+    vec2 dx=vec2(e,0.);
+    vec2 slope=vec2(splitFace(p+dx).z-splitFace(p-dx).z,splitFace(p+dx.yx).z-splitFace(p-dx.yx).z)/(2.*e);
+    float side=exp(min(0.,edge*16.));
+    vec3 n=normalize(vec3(-slope+vec2(sign(p.x)*side*2.7,0.),1.));
+    float key=max(0.,dot(n,L));
+    float spec=max(0.,dot(n,normalize(L+vec3(0,0,1))));
+    // Horizon samples on the split face for raking illumination.
+    float visibility=1.;
+    for(int i=1;i<=4;i++){
+        float dist=.003*float(i*i);
+        float blocker=splitFace(p+L.xy*dist).z-a.z;
+        visibility=min(visibility,1.-smoothstep(-.2,.65,(blocker-.001)/dist-max(0.,L.z)));
+    }
+    float ao=(.5+.5*visibility)*(1.-.65*side)*(1.-.67*ridge(a.d/.014));
+    float v=sat(2.8*(a.mud-.35)+.65*(a.grain-.5));
+    vec3 mud=mix(vec3(.027,.016,.012),vec3(.207,.12,.069),v*v);
+    mud=mix(mud,vec3(.26,.215,.167),a.rock*.58);
+    mud=mud*(vec3(.16,.2,.26)+1.14*key)+.026*pow(spec,28.);
+    vec4 sand=cells(p*87.+a.grain*.38);
+    float chip=1.-smoothstep(.09,.21,sand.x+.14*abs(sand.w));
+    mud=mix(mud,vec3(.41,.32,.235)*(.5+key+1.6*sand.w)*sq(sand.z),chip*(.16+.62*smoothstep(.37,.74,a.grain)));
+    mud*=.72+.58*noise2(p*395.);
+    vec2 q=vec2(p.x+.11*p.y,p.y)*vec2(35.,12.)+a.grain*.17;
+    vec4 crystal=cells(q);
+    vec4 air=cells(p*vec2(110.,62.)+a.grain*.3);
+    float boundary=ridge(crystal.y/.041)*smoothstep(.34,.67,a.grain);
+    float cloud=fbm(p*vec2(16.,70.));
+    float bubble=(1.-smoothstep(.035,.14,air.x))*smoothstep(.48,.81,air.z)*smoothstep(.36,.66,cloud);
+    vec3 facet=normalize(n+vec3(crystal.z-.5,fract(crystal.z*15.)-.5,0.)*.36);
+    spec=max(0.,dot(facet,normalize(L+vec3(0,0,1))));
 
-float perimeter(float y) {
-    return .75+.019*sin(y*9.2)+.036*(fbm(vec2(y*13.0,3.3))-.5);
+    float column=fbm(q);
+
+    float frost=sat(.32+.68*(column-.5)+.66*(cloud-.5)+.24*a.h/max(.012,a.w)+.2*(crystal.z-.5)+.32*ridge(a.d/.025));
+    vec3 ice=mix(vec3(.029,.087,.103),vec3(.72,.91,.97),frost*frost);
+    ice*=.44+.74*key;
+    ice+=(.61+.85*boundary)*pow(spec,95.)+.053*pow(spec,8.)+.21*boundary+.34*bubble;
+    float dirt=smoothstep(.678,.81,a.grain+.174*ridge(a.d/.022)+.075*(air.z-.5));
+    ice=mix(ice,mud,dirt*.88);
+    if(uLightMode==3) ice+=vec3(.21,.38,.5)*frost;
+    return mix(mud,ice,mask(a.d)*smoothstep(0.,.003,a.w))*ao;
 }
-float bedding(vec2 p) {
-    return p.y+.046*sin(p.x*3.7+.27*sin(8.0*p.y))+.020*sin(p.x*9.1+p.y*4.0)
-              +.035*(fbm(p*8.1)-.5);
+// Engraved centimetre figures, constructed from strokes and bowls.
+float stroke(vec2 p,vec2 a,vec2 b){
+    vec2 t=b-a;
+    return length(p-a-t*sat(dot(p-a,t)/dot(t,t)));
 }
-vec3 core(vec2 p) {
-    float y = bedding(p);
-    float aa = fwidth(p.y);
-    float bend = asin(clamp(p.x/.79,-.997,.997));
-    vec2 uv = vec2(bend*.78,p.y);
-    float band = fbm(vec2(uv.x*4.0,y*35.0));
-    vec3 c = soil(uv)*mix(.72,1.28,band);
-    for(int i=0;i<10;i++) {
-        float k = float(i);
-        float s = hash(vec2(k,1.9));
-        float center = -.99+k*.221+.069*sin(k*5.19);
-        float width = .007+.045*s+.046*exp(-sq((center-.28)/.28));
-        float reach = clamp(.32+1.13*cos(2.8*uv.x+4.9*k)+.37*noise2(uv*5.0),0.0,1.0);
-        if(i==5 || i==7) reach = .78+.28*sin(3.8*uv.x+k);
-        width *= reach;
-        float h = y-center-.018*sin(7.0*uv.x+k);
-        float d = abs(h)-width;
-        float depth = clamp(h/max(width,.001),-1.0,1.0);
-        // Transverse crystal faces and trapped grit interrupt the optical path.
-        vec2 q = vec2(uv.x*22.0+depth*.24,y*43.0);
-        float cleavage = abs(fract(q.x+.68*noise2(q*.51))-.5);
-        float frost = fbm(vec2(q.x*.85,q.y*1.8)+depth*.51);
-        float inclusion = smoothstep(.68,.86,fbm(uv*55.0));
-        vec3 ice = mix(vec3(.25,.35,.36),vec3(.70,.77,.74),
-                       .48+.25*depth+.20*noise2(vec2(q.x,q.y*.22)));
-        ice += .087*exp(-sq(cleavage/.068))*smoothstep(.25,.72,frost)+.062*exp(-sq((depth-.81)*8.0));
-        ice += .18*(frost-.51)+.055*sin(12.0*depth+4.0*frost);
-        ice = mix(ice,soil(uv)*.65,inclusion*.74);
-        c *= 1.0-.40*exp(-sq((d-.004)/.009))*reach;
-        c = mix(c,ice,edgeMask(d,aa)*smoothstep(.0,.007,width));
+float ring(vec2 p,float y){return abs(length(p-vec2(0,y))-.5);}
+float number(vec2 p,int d){
+    if(max(abs(p.x),abs(p.y))>1.3||d<1||d>9)return 0.;
+    float r=10.;
+    if(d==1)r=min(stroke(p,vec2(-.31,.7),vec2(.05,1)),stroke(p,vec2(.05,1),vec2(.05,-1)));
+    if(d==2)r=min(min(p.y>.48||p.x>.4&&p.y>.3?ring(p,.5):10.,stroke(p,vec2(.46,.31),vec2(-.5,-1))),stroke(p,vec2(-.5,-1),vec2(.5,-1)));
+    if(d==3)r=p.x>-.38||abs(p.y)>.8?ring(vec2(p.x,abs(p.y)),.5):10.;
+    if(d==4)r=min(stroke(p,vec2(.29,1),vec2(.29,-1)),min(stroke(p,vec2(.29,1),vec2(-.54,-.35)),stroke(p,vec2(-.54,-.35),vec2(.55,-.35))));
+    if(d==5)r=min(min(stroke(p,vec2(.43,1),vec2(-.4,1)),stroke(p,vec2(-.4,1),vec2(-.49,-.06))),p.y>-.15||p.y<-.76||p.x>0.?abs(length(p+vec2(0,.42))-.58):10.);
+    if(d==6||d==9){
+        if(d==9)p=-p;
+        r=min(ring(p,-.5),stroke(p,vec2(-.45,-.28),vec2(.28,1)));
     }
-    float side = sqrt(max(0.0,1.0-sq(p.x/perimeter(p.y))));
-    return c*(.67+.37*side-.13*p.x);
+    if(d==7)r=min(stroke(p,vec2(-.49,1),vec2(.49,1)),stroke(p,vec2(.49,1),vec2(-.22,-1)));
+    if(d==8)r=ring(vec2(p.x,abs(p.y)),.5);
+    return mask(.028*(r-.095));
 }
-void main() {
-    vec2 p = sceneCoord();
-    float aa = fwidth(p.x);
-    p.x += .09;
-    vec3 background = mix(vec3(.11,.13,.13),vec3(.30,.32,.29),fbm(p*2.3));
-    float edge = abs(p.x)-perimeter(p.y);
-    vec3 c = mix(background,core(p),edgeMask(edge,aa));
-    // Millimetre divisions on a narrow steel rule held next to the core.
-    float x = p.x-.80+.025*p.y;
-    float plate = max(-x,x-.152);
-    vec3 metal = mix(vec3(.41,.44,.43),vec3(.74,.74,.69),smoothstep(0.0,.15,x));
-    float v = (p.y+1.73)/.029;
-    float line = abs(fract(v+.5)-.5)*.029;
-    float index = floor(v+.5);
-    float tick = mod(index,10.0)<.5 ? .107 : (mod(index,5.0)<.5 ? .080 : .048);
-    metal *= 1.0-.69*edgeMask(max(line-.0018,x-tick),aa);
-    c = mix(c,metal,edgeMask(plate,aa));
-    fragColor = vec4(c,1);
+void main(){
+    px=2./min(uResolution.y,uResolution.x);
+    vec2 p=sceneCoord();
+    if(uCamMode==1){p=p*.4+vec2(-.18,.1);px*=.4;}
+    float angle=.095;
+    p=mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*p+vec2(.13,0.);
+    float phase=6.2831853*fract(uTime/3.);
+    vec3 L=normalize(vec3(.99*cos(phase),.53+.32*sin(phase),.65)-vec3(.47*p,0.));
+    if(uLightMode==2)L=normalize(vec3(-1.,.24,.16));
+    if(uLightMode==3)L=normalize(vec3(.3,.9,-.23));
+    float edge=abs(p.x)-.85-.046*(fbm(vec2(17.*p.y,sign(p.x)*6.))-.5)-.017*(noise2(vec2(132.*p.y,1.))-.5);
+    float x=p.x-.93;
+    float rule=max(-x,x-.217);
+    vec3 col=vec3(.033,.047,.057)*(.75+.45*noise2(p*3.)+.1*noise2(p*245.));
+    col*=1.-.86*exp(-max(edge,0.)*8.)*(.65-.35*sign(p.x)*L.x);
+    col*=1.-.76*exp(-max(rule,0.)*62.);
+    if(edge<px)col=mix(col,specimen(p,edge,L),mask(edge));
+    float t=(p.y+1.03)/.025;
+    float k=floor(t+.5);
+    float tick=mod(k,10.)<.5?.113:mod(k,5.)<.5?.084:.053;
+    float ink=mask(max(abs(t-k)*.025-.0019,x-tick));
+    float cm=floor(t*.1+.5);
+    vec2 uv=vec2(x-.163,(t-10.*cm)*.025)/.028;
+    ink=max(ink,number(uv,int(cm)));
+    float shine=.092+.32*sq(L.z)+.54*exp(-sq((L.x+.55*x)/.35))+.064*(noise2(vec2(x*420.,p.y*5.))-.5);
+    vec3 steel=vec3(.9,.95,1.)*(shine+.6*ridge(rule/.002))*(1.-.94*ink);
+    col=mix(col,steel,mask(rule));
+    col*=1.22;
+    col=(col*(2.51*col+.03))/(col*(2.43*col+.59)+.14);
+    col=pow(max(col,vec3(.0006)),vec3(.4545));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

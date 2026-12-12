@@ -102,706 +102,249 @@ mat2 rot2(float a) {
     return mat2(c, -s, s, c);
 }
 
-float smin(float a, float b, float k) {
-    float h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * k * 0.25;
+// David Hoskins hash family, Narkowicz ACES fit, Quilez box distance.
+// See THIRD_PARTY_NOTICES.md and credit.md, granular/06.
+// Disjoint horizontal envelopes, longest splits placed first.
+const int count=31;
+const vec4 poses[count]=vec4[](
+vec4(-0.1300,-0.0950,0.3400,0.4100),
+    vec4(0.5200,-0.0800,-1.0700,0.2800),
+    vec4(-0.3600,0.2750,-0.4800,0.2550),
+    vec4(0.1600,0.3550,0.1600,0.2170),
+    vec4(0.0350,-0.5200,-0.3000,0.3150),
+    vec4(-0.6900,-0.0600,1.3100,0.2350),
+    vec4(-0.1248,0.8150,0.4258,0.1793),
+    vec4(0.9044,0.4547,-1.1832,0.1249),
+    vec4(-0.4183,-0.8329,-0.7052,0.1082),
+    vec4(-0.0413,-0.9018,-0.3231,0.2443),
+    vec4(-0.9298,-0.4371,0.2618,0.1227),
+    vec4(-0.9770,0.7831,0.8542,0.2389),
+    vec4(1.0012,-0.1710,1.3082,0.0863),
+    vec4(0.6399,0.5321,-0.8540,0.0883),
+    vec4(0.8369,0.8606,0.7997,0.2033),
+    vec4(-0.6045,-0.8964,-1.3230,0.1849),
+    vec4(0.7609,-0.9239,-0.1600,0.1318),
+    vec4(0.7384,0.2691,0.3805,0.1216),
+    vec4(-1.1133,0.2366,-0.9687,0.1875),
+    vec4(0.2751,0.6896,0.7547,0.2105),
+    vec4(0.3481,-0.3642,-1.3904,0.0975),
+    vec4(-0.5522,0.9011,0.8813,0.1690),
+    vec4(0.8167,-0.5052,0.4810,0.0686),
+    vec4(1.1108,-0.5229,1.2881,0.1341),
+    vec4(-1.0526,-0.6609,-0.7013,0.0974),
+    vec4(0.3440,-0.8882,1.0523,0.1620),
+    vec4(1.1187,-0.8172,-0.3021,0.1366),
+    vec4(0.0151,-0.2957,-0.0936,0.1159),
+    vec4(-0.7916,0.4551,-0.1432,0.0830),
+    vec4(-0.9364,-0.8459,-0.1580,0.0514),
+    vec4(0.9785,-0.6975,1.1733,0.0581));
+const vec3 sizes[count]=vec3[](
+    vec3(0.1330,0.1600,0.0380),
+    vec3(0.0980,0.1140,0.0714),
+    vec3(0.0970,0.1020,0.1712),
+    vec3(0.0850,0.0750,-0.1203),
+    vec3(0.1060,0.1020,0.0820),
+    vec3(0.0960,0.1140,0.2110),
+    vec3(0.0855,0.0685,-0.0021),
+    vec3(0.0608,0.0450,-0.1227),
+    vec3(0.0460,0.0372,0.0830),
+    vec3(0.1802,0.0946,-0.2130),
+    vec3(0.0758,0.0424,-0.1682),
+    vec3(0.1477,0.1454,0.0971),
+    vec3(0.0642,0.0281,-0.2486),
+    vec3(0.0334,0.0354,0.1616),
+    vec3(0.1534,0.0580,-0.2665),
+    vec3(0.0916,0.0738,-0.1336),
+    vec3(0.0684,0.0492,0.1214),
+    vec3(0.0912,0.0472,0.0810),
+    vec3(0.0929,0.0972,0.2513),
+    vec3(0.1090,0.1147,-0.0728),
+    vec3(0.0717,0.0578,-0.1491),
+    vec3(0.0657,0.1025,0.2067),
+    vec3(0.0226,0.0291,-0.0188),
+    vec3(0.0991,0.0460,-0.0198),
+    vec3(0.0421,0.0279,0.1273),
+    vec3(0.0660,0.0676,0.0804),
+    vec3(0.1000,0.0748,0.2458),
+    vec3(0.0407,0.0559,-0.1420),
+    vec3(0.0516,0.0372,0.0471),
+    vec3(0.0377,0.0279,0.0658),
+    vec3(0.0191,0.0163,0.2488));
+float sat(float a){return clamp(a,0.,1.);}
+float bank(vec2 x){
+    return .13*exp(-dot(x,x))+.085*(noise2(x*4.+11.)-.5);
 }
-
-float sdRoundBox(vec3 p, vec3 b, float r) {
-    vec3 q = abs(p) - b;
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+float crumbs(vec2 x){
+    float ridge=noise2(x*28.+.44*noise2(x*54.));
+    return smoothstep(.54,.87,ridge+.14*(noise2(x*101.)-.5));
 }
+float ash(vec2 x){
+    return bank(x)+.105*(fbm2(x*10.)-.45)+.013*(fbm2(x*64.)-.43)+.027*crumbs(x);
+}
+vec3 local(vec3 p,int i){
+    vec4 a=poses[i];
+    vec2 q=rot2(a.z)*(p.xz-a.xy);
+    return vec3(q.x,p.y-min(bank(a.xy),ash(a.xy)+.08*sizes[i].y)-sizes[i].y*.32-q.x*sizes[i].z,q.y);
+}
+vec3 extent(int i){return vec3(poses[i].w,sizes[i].yx);}
+float shell(vec3 q,vec3 b){
+    vec3 v=abs(q)-b;
+    return length(max(v,0.))+min(max(v.x,max(v.y,v.z)),0.);
+}
+// Differential shrinkage leaves long clefts linked by shorter cross checks.
+vec2 coal(vec3 q,vec3 b,float id){
+    vec3 t=q/b;
+    float bevel=max(dot(abs(t.yz),vec2(.71))-1.04,
+                     dot(abs(t.xy),vec2(.71))-1.19);
+    float d=max(shell(q,b),bevel*min(b.y,b.z));
+    d=max(d,abs(q.x+.32*q.z+.17*q.y)-b.x*.93);
 
-// --- Cubic-Checkered Hardwood Charcoal Chunk SDF ---
-// Returns vec2(sdf, crackMask) where crackMask in [0,1] peaks inside
-// deep shrinkage fissures ("alligatoring" checks typical of oak charcoal).
-vec2 sdCharcoalChunk(vec3 p, vec3 center, vec3 halfSize, vec3 angles, float seed) {
-    vec3 q = p - center;
-    // Fast bounding sphere cull before trig/noise
-    float boundR = length(halfSize) + 0.09;
-    float distBound = length(q) - boundR;
-    if (distBound > 0.22) {
-        return vec2(distBound, 0.0);
+    vec3 r=q+id*1.34;
+    float splinter=noise3(r*vec3(8.,39.,39.));
+    float chip=noise3(r*19.);
+    float grit=noise3(r*81.);
+    float fray=noise3(r*vec3(36.,145.,145.));
+    float crosscut=abs(noise3(r*vec3(26.,10.,10.))-.5+.11*(grit-.5));
+    float fiber=abs(noise3(r*vec3(9.,57.,57.))-.5+.09*(fray-.5));
+    // Unequal losses at fractured ends where short fibers burn away.
+    float tip=smoothstep(.56,1.,abs(t.x));
+    d+=min(b.y,.12)*tip*(.41*noise3(r*vec3(9.,26.,26.))+.17*splinter);
+    float a=abs(noise3(r*vec3(3.,17.,18.))-.49+.1*(splinter-.5)+.038*(grit-.5));
+    float c=abs(noise3(r*vec3(9.,4.,4.))-.52+.09*(chip-.5)+.038*(grit-.5));
+    float crack=max(1.-smoothstep(.004,.063,a),(1.-smoothstep(.003,.052,c))*(.38+.62*chip));
+    float checks=1.-smoothstep(.002,.076,min(fiber,crosscut));
+    d+=min(b.y,.10)*(.17*chip+.09*splinter+.046*grit+.115*crack+.037*checks+.018*fray);
+    crack=max(crack,checks*.68);
+    return vec2(d,crack);
+}
+float coarse(vec3 p){
+    float d=p.y-bank(p.xz);
+    for(int i=0;i<count;i++){
+        vec2 x=p.xz-poses[i].xy;
+        float r=poses[i].w*1.5+max(d,0.);
+        if(dot(x,x)>r*r)continue;
+        vec3 b=extent(i);
+        d=min(d,shell(local(p,i),b*.85));
     }
-
-    // Orient chunk in 3D
-    q.xz = rot2(angles.y) * q.xz;
-    q.xy = rot2(angles.z) * q.xy;
-    q.yz = rot2(angles.x) * q.yz;
-
-    // Slight natural log-split taper & gentle bow along wood fiber (x axis)
-    float along = clamp(q.x / max(halfSize.x, 0.05), -1.0, 1.0);
-    q.y += 0.018 * sin(along * 2.6 + seed * 6.28);
-    vec3 hs = halfSize;
-    hs.yz *= (1.0 - 0.14 * along * along + 0.08 * sin(along * 3.1 + seed * 4.0));
-
-    // Base fractured prism
-    float d = sdRoundBox(q, hs, 0.014);
-
-    // Chipped/fractured angular facets so chunks look hand-broken
-    float chip = (noise3(q * 6.5 + vec3(seed * 19.3, seed * 7.1, seed * 11.7)) - 0.5) * 0.036;
-    // Diagonal shear cleave on ends
-    float cleave = dot(q, normalize(vec3(0.75, 0.45, -0.48))) - (hs.x * 0.92 + 0.02);
-    d = max(d, cleave - 0.035);
-    d += chip;
-
-    // Cubic-checkered wood charcoal fissures:
-    // Transverse checks (across grain, x) + longitudinal splits (along grain, y/z)
-    vec3 warp = vec3(
-        noise3(q * 11.0 + seed * 5.0) - 0.5,
-        noise3(q * 11.0 + seed * 5.0 + 17.3) - 0.5,
-        noise3(q * 11.0 + seed * 5.0 + 41.7) - 0.5
-    ) * 0.022;
-    vec3 cq = q + warp;
-
-    // Scale grid for rectangular/cubic charcoal alligatoring
-    vec3 cellFreq = vec3(19.0, 23.0, 23.0);
-    vec3 g = abs(fract(cq * cellFreq + vec3(seed * 3.1, seed * 5.7, seed * 2.3)) - 0.5);
-
-    // Sharp V-groove fissures along all three axes
-    float tx = 1.0 - smoothstep(0.0, 0.11, g.x); // transverse cross-grain cracks
-    float ty = 1.0 - smoothstep(0.0, 0.095, g.y);
-    float tz = 1.0 - smoothstep(0.0, 0.095, g.z);
-
-    // Dominant crack network
-    float crack = max(tx, max(ty, tz) * 0.88);
-    // Secondary finer hairline checks
-    vec3 g2 = abs(fract(cq * cellFreq * 2.1 + 0.37) - 0.5);
-    float fineCrack = 1.0 - smoothstep(0.0, 0.075, min(g2.x, min(g2.y, g2.z)));
-
-    // Subtle wood-fiber striation along x
-    float grain = (noise3(vec3(q.x * 9.0, q.y * 42.0, q.z * 42.0) + seed * 13.0) - 0.5) * 0.0045;
-
-    // Carve cracks inward into the charcoal SDF
-    float crackDepth = crack * 0.0145 + fineCrack * 0.0042;
-    d += crackDepth + grain;
-
-    return vec2(d, clamp(crack + fineCrack * 0.45, 0.0, 1.0));
+    return d;
 }
-
-// --- Powdery Wood Ash Mound SDF ---
-float mapAshMound(vec3 p) {
-    vec2 xz = p.xz;
-    // Slight organic elliptical asymmetry
-    vec2 q = vec2(xz.x * 0.94, xz.y * 1.05);
-    float r = length(q);
-
-    // Angular modulation of the hearth mound footprint
-    float ang = atan(q.y, q.x);
-    float rimWarp = 0.12 * sin(ang * 2.0 + 0.6)
-                  + 0.07 * cos(ang * 3.0 - 1.1)
-                  + 0.05 * sin(ang * 5.0 + 2.3);
-    float rEff = max(0.0, r + rimWarp * smoothstep(0.18, 1.15, r));
-
-    // Shallow brazier mound profile (broad, grounded, tapering smoothly to y=0)
-    float mound = 0.34 * exp(-rEff * rEff * 1.12);
-    // Gentle recessed central ember crater where chunks nestle
-    float crater = 0.085 * exp(-rEff * rEff * 4.4);
-    mound -= crater;
-
-    // Soft blown-ash drifts & powdery ridges
-    float drift = (fbm2(xz * 1.85 + vec2(2.4, -1.7)) - 0.46) * 0.115 * exp(-rEff * rEff * 0.82);
-    // Fine flocculent powdery ash clumps
-    float powder = (fbm2(xz * 8.5 + vec2(-5.2, 3.8)) - 0.5) * 0.022 * smoothstep(1.65, 0.25, rEff);
-    // Subtle micro-crumbly surface roughness
-    float crumb = (noise3(p * 26.0) - 0.5) * 0.0065 * smoothstep(1.55, 0.35, rEff);
-
-    // Low feathered ash apron tapering cleanly into the studio bench
-    float footprint = smoothstep(1.58, 0.52, rEff);
-    float h = max(0.0, (mound + drift + powder + crumb) * footprint);
-
-    // Subtle scattered ash-puff rim around the perimeter
-    float skirt = smoothstep(1.75, 1.08, rEff) * smoothstep(0.85, 1.32, rEff);
-    h += skirt * max(0.0, fbm2(xz * 4.2 + 9.1) - 0.42) * 0.032;
-
-    // True 3D vertical distance scaled conservatively for Lipschitz safety
-    return (p.y - h) * 0.82;
+float surface(vec3 p,int i){
+    if(i<0)return p.y-ash(p.xz);
+    return coal(local(p,i),extent(i),float(i)).x;
 }
-
-// --- Full Charcoal Bed (Hero Chunks + Buried Ember Nuggets) ---
-// Returns vec3(dCharcoal, crackMask, chunkId)
-vec3 mapCharcoalBed(vec3 p) {
-    float d = 1e5;
-    float crack = 0.0;
-    float id = 0.0;
-
-    // Bounding cull for the whole hearth
-    float hearthBound = length(p - vec3(0.0, 0.18, 0.0)) - 1.72;
-    if (hearthBound > 0.35) {
-        return vec3(hearthBound, 0.0, 0.0);
-    }
-
-    vec2 c;
-
-    // 1. Central hero bridge log — spans over the hottest sheltered ember cave
-    c = sdCharcoalChunk(p, vec3(-0.08, 0.28, 0.04), vec3(0.30, 0.095, 0.105), vec3(0.18, 0.42, -0.14), 1.13);
-    if (c.x < d) { d = c.x; crack = c.y; id = 1.0; }
-
-    // 2. Right-center propped hardwood billet — creates deep glowing notch with #1
-    c = sdCharcoalChunk(p, vec3(0.24, 0.25, -0.12), vec3(0.26, 0.09, 0.10), vec3(-0.22, -0.78, 0.26), 2.37);
-    if (c.x < d) { d = c.x; crack = c.y; id = 2.0; }
-
-    // 3. Front-left thick cubic-fractured oak chunk — half-buried in powdery ash
-    c = sdCharcoalChunk(p, vec3(-0.34, 0.21, 0.28), vec3(0.22, 0.095, 0.115), vec3(0.28, 1.12, 0.16), 3.71);
-    if (c.x < d) { d = c.x; crack = c.y; id = 3.0; }
-
-    // 4. Back-center charred split log — frames the silhouette and shelters core
-    c = sdCharcoalChunk(p, vec3(-0.02, 0.27, -0.34), vec3(0.29, 0.088, 0.098), vec3(-0.15, 0.16, -0.22), 4.59);
-    if (c.x < d) { d = c.x; crack = c.y; id = 4.0; }
-
-    // 5. Front-right angular chunk — tilted toward viewer, catches key light
-    c = sdCharcoalChunk(p, vec3(0.32, 0.19, 0.27), vec3(0.21, 0.082, 0.096), vec3(0.34, -0.45, -0.19), 5.23);
-    if (c.x < d) { d = c.x; crack = c.y; id = 5.0; }
-
-    // 6. Deep core coal nestled beneath #1 and #2 — intensely incandescent
-    c = sdCharcoalChunk(p, vec3(0.08, 0.17, 0.14), vec3(0.16, 0.075, 0.088), vec3(-0.31, 0.92, 0.11), 6.41);
-    if (c.x < d) { d = c.x; crack = c.y; id = 6.0; }
-
-    // 7. Far-left half-submerged charcoal block
-    c = sdCharcoalChunk(p, vec3(-0.62, 0.14, -0.06), vec3(0.19, 0.078, 0.095), vec3(0.14, -1.05, 0.24), 7.83);
-    if (c.x < d) { d = c.x; crack = c.y; id = 7.0; }
-
-    // 8. Back-left fractured stump
-    c = sdCharcoalChunk(p, vec3(-0.42, 0.19, -0.42), vec3(0.18, 0.082, 0.090), vec3(-0.26, 0.68, -0.18), 8.19);
-    if (c.x < d) { d = c.x; crack = c.y; id = 8.0; }
-
-    // 9. Far-right shoulder chunk partially veiled by ash drift
-    c = sdCharcoalChunk(p, vec3(0.64, 0.13, 0.02), vec3(0.18, 0.074, 0.088), vec3(0.21, 0.52, -0.25), 9.47);
-    if (c.x < d) { d = c.x; crack = c.y; id = 9.0; }
-
-    // 10. Front-center low ember chunk bridging into ash apron
-    c = sdCharcoalChunk(p, vec3(-0.02, 0.13, 0.54), vec3(0.16, 0.066, 0.078), vec3(0.19, -0.24, 0.12), 10.63);
-    if (c.x < d) { d = c.x; crack = c.y; id = 10.0; }
-
-    // 11. Back-right buried billet
-    c = sdCharcoalChunk(p, vec3(0.46, 0.16, -0.45), vec3(0.19, 0.075, 0.085), vec3(-0.18, -1.22, 0.15), 11.29);
-    if (c.x < d) { d = c.x; crack = c.y; id = 11.0; }
-
-    // 12. Fallen small charcoal nugget resting on front-left ash skirt
-    c = sdCharcoalChunk(p, vec3(-0.78, 0.055, 0.56), vec3(0.088, 0.048, 0.056), vec3(0.22, 0.85, -0.14), 12.77);
-    if (c.x < d) { d = c.x; crack = c.y; id = 12.0; }
-
-    // 13. Fallen small charcoal nugget resting on front-right bench edge
-    c = sdCharcoalChunk(p, vec3(0.84, 0.046, 0.48), vec3(0.074, 0.042, 0.052), vec3(-0.16, -0.62, 0.21), 13.51);
-    if (c.x < d) { d = c.x; crack = c.y; id = 13.0; }
-
-    // 14. Interstitial smaller glowing coals packed inside the central hearth pocket
-    float rXZ = length(p.xz);
-    if (rXZ < 1.05 && p.y < 0.42) {
-        vec2 cell = floor(p.xz * 4.2);
-        vec2 f = fract(p.xz * 4.2) - 0.5;
-        float hCell = hash12(cell + 31.7);
-        if (hCell > 0.28) {
-            vec2 jitter = (vec2(hash12(cell + 1.3), hash12(cell + 7.9)) - 0.5) * 0.42;
-            vec3 localP = vec3((f.x - jitter.x) / 4.2, p.y - (0.14 + 0.08 * hCell) * exp(-rXZ * rXZ * 1.4), (f.y - jitter.y) / 4.2);
-            localP.xz = rot2(hCell * 6.283) * localP.xz;
-            localP.xy = rot2((hCell - 0.5) * 0.7) * localP.xy;
-            vec3 hs = vec3(0.052, 0.036, 0.044) * (0.78 + 0.42 * hash12(cell + 19.1));
-            float dn = sdRoundBox(localP, hs, 0.008);
-            // Micro-check cracks on small coals
-            vec3 cg = abs(fract(localP * 32.0 + hCell * 5.0) - 0.5);
-            float nCrack = 1.0 - smoothstep(0.0, 0.12, min(cg.x, min(cg.y, cg.z)));
-            dn += nCrack * 0.0045;
-            if (dn < d) {
-                d = dn;
-                crack = nCrack;
-                id = 20.0 + hCell;
+vec3 normalAt(vec3 p,int i){
+    vec2 k=vec2(1,-1);
+    float e=.00074;
+    return normalize(k.xyy*surface(p+e*k.xyy,i)+k.yyx*surface(p+e*k.yyx,i)
+                    +k.yxy*surface(p+e*k.yxy,i)+k.xxx*surface(p+e*k.xxx,i));
+}
+float trace(vec3 o,vec3 v,out int idx){
+    idx=-1;
+    float best=(.30-o.y)/v.y,prior=best;
+    for(int j=0;j<240;j++){
+        float d=surface(o+best*v,-1);
+        if(d<.00017){
+            if(d<0.)for(int k=0;k<7;k++){
+                float mid=.5*(prior+best);
+                if(surface(o+mid*v,-1)<0.)best=mid;else prior=mid;
             }
+            break;
         }
+        prior=best;
+        best+=d*.29;
     }
-
-    return vec3(d, crack, id);
-}
-
-// --- Combined Hero SDF (Ash Mound + Charcoal Bed) ---
-float mapHero(vec3 p) {
-    float dAsh = mapAshMound(p);
-    vec3 ch = mapCharcoalBed(p);
-    // Soft powdery tuck where ash banks up against charcoal chunks
-    return smin(dAsh, ch.x, 0.016);
-}
-
-// --- Full Scene SDF (Bench at y = 0 + Hero) ---
-float mapScene(vec3 p) {
-    return min(p.y, mapHero(p));
-}
-
-// --- Unit-Weight Tetrahedral Normal (QA Contract Rule 1) ---
-vec3 calcHeroNormal(vec3 p) {
-    const float h = 0.0012;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapHero(p + k.xyy * h) +
-        k.yyx * mapHero(p + k.yyx * h) +
-        k.yxy * mapHero(p + k.yxy * h) +
-        k.xxx * mapHero(p + k.xxx * h)
-    );
-}
-
-// --- Clean Hero-Only Soft Shadow (QA Contract Rule 3) ---
-float calcSoftShadow(vec3 p, vec3 N, vec3 L) {
-    vec3 ro = p + N * 0.014;
-    float res = 1.0;
-    float t = 0.025;
-    const float k = 14.0;
-    for (int i = 0; i < 48; i++) {
-        float h = mapHero(ro + L * t);
-        if (h < 0.0008) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > 4.5) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-// --- Multi-Scale Ambient Occlusion ---
-float calcAO(vec3 p, vec3 N) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.018 + 0.055 * float(i) * float(i) * 0.45;
-        float d = mapScene(p + N * h);
-        occ += max(0.0, h - d) * sca;
-        sca *= 0.72;
-    }
-    return clamp(1.0 - 2.35 * occ, 0.06, 1.0);
-}
-
-// --- Physical Blackbody Ember Color Ramp ---
-// temp in [0..1.5]: 0 = dark carbon, 0.3 = cherry red, 0.7 = fiery orange,
-// 1.1+ = fanned incandescent yellow-orange
-vec3 blackbodyColor(float temp) {
-    float t = clamp(temp, 0.0, 1.45);
-    vec3 c0 = vec3(0.0);
-    vec3 c1 = vec3(0.42, 0.015, 0.002);  // deep cherry red (~950K)
-    vec3 c2 = vec3(1.15, 0.11, 0.008);   // glowing crimson-red (~1250K)
-    vec3 c3 = vec3(1.85, 0.52, 0.045);   // hot ember orange (~1550K)
-    vec3 c4 = vec3(2.45, 1.38, 0.24);    // fanned golden-orange (~1950K)
-    vec3 c5 = vec3(2.90, 2.35, 1.15);    // bright yellow-white core (~2400K)
-
-    vec3 col = mix(c0, c1, smoothstep(0.02, 0.22, t));
-    col = mix(col, c2, smoothstep(0.20, 0.46, t));
-    col = mix(col, c3, smoothstep(0.42, 0.74, t));
-    col = mix(col, c4, smoothstep(0.70, 1.06, t));
-    col = mix(col, c5, smoothstep(1.02, 1.42, t));
-    return col;
-}
-
-// --- Volumetric Sheltered Ember Heat Field ---
-// Evaluates how hot a point p in the hearth is, driven by:
-// - radial hearth core proximity
-// - sheltered crevice / pocket occlusion (ao + ash-charcoal seam + cubic cracks)
-// - slow convective breathing draft (uTime)
-// - fanning intensity (uOpen 0..1)
-float evalEmberHeat(vec3 p, vec3 N, float ao, float dAsh, float dChar, float crackMask, float isCharcoal) {
-    float fan = clamp(uOpen, 0.0, 1.0);
-    float r = length(p.xz * vec2(0.95, 1.05));
-
-    // Hearth core radius expands gently as uOpen fans the bed hotter
-    float coreRadius = mix(0.68, 0.92, fan);
-    float coreZone = smoothstep(coreRadius + 0.24, 0.14, r);
-
-    // Convective breathing wave across the coal bed (gentle oxygen draft)
-    float breath1 = 0.5 + 0.5 * sin(uTime * 0.95 + p.x * 2.8 - p.z * 2.1 + fbm2(p.xz * 2.3) * 3.5);
-    float breath2 = 0.5 + 0.5 * sin(uTime * 1.65 - p.x * 3.6 + p.z * 3.1 + 1.4);
-    float breath = mix(0.78, 1.14, 0.65 * breath1 + 0.35 * breath2);
-
-    // Sheltered crevices: low AO, undersides (low N.y), and deep seams between ash & charcoal
-    float shelter = smoothstep(0.86, 0.22, ao);
-    float underside = smoothstep(0.55, -0.35, N.y);
-    float seam = exp(-abs(dAsh - dChar) * 26.0);
-
-    // Cubic-checkered charcoal cracks glow strongly when inside the hot core
-    float crackGlow = crackMask * isCharcoal * (0.52 + 0.48 * shelter);
-
-    // Ash only glows right at deep sheltered coal-seam pockets, never on exposed upper crusts
-    float ashCore = (1.0 - isCharcoal) * seam * shelter * smoothstep(0.45, 0.05, p.y);
-    float charCore = isCharcoal * (shelter * 0.72 + underside * 0.46 + seam * 0.42 + crackGlow * 0.85);
-
-    // Fine ember granulation so glow has organic micro-hotspots
-    float micro = 0.72 + 0.52 * fbm3(p * 11.5 + vec3(0.0, uTime * 0.08, 0.0));
-
-    float rawHeat = coreZone * (charCore + ashCore * 0.85) * micro * breath;
-
-    // Fanning raises both baseline temperature and peak incandescent reach
-    float heat = rawHeat * mix(0.92, 1.52, fan) + coreZone * shelter * seam * fan * 0.26;
-    return clamp(heat, 0.0, 1.45);
-}
-
-// --- Studio Environment Map (Softboxes + Negative-Fill Flags) ---
-vec3 evalStudioEnv(vec3 dir, int mode) {
-    vec3 d = normalize(dir);
-    float up = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-
-    // Base studio cyclorama gradient
-    vec3 baseLow  = vec3(0.055, 0.056, 0.060);
-    vec3 baseHigh = vec3(0.165, 0.172, 0.185);
-    vec3 env = mix(baseLow, baseHigh, smoothstep(0.32, 0.95, up));
-
-    // Overhead main softbox
-    vec3 sbTop = normalize(vec3(-0.35, 0.88, 0.32));
-    float topBox = smoothstep(0.72, 0.96, dot(d, sbTop));
-
-    // Side fill softbox (cool studio daylight)
-    vec3 sbFill = normalize(vec3(0.82, 0.36, 0.44));
-    float fillBox = smoothstep(0.76, 0.96, dot(d, sbFill));
-
-    // Rim strip softbox behind mound
-    vec3 sbRim = normalize(vec3(-0.12, 0.42, -0.90));
-    float rimBox = smoothstep(0.80, 0.97, dot(d, sbRim));
-
-    // Negative-fill studio flags (carve crisp dark contrast on charcoal facets)
-    vec3 flagL = normalize(vec3(-0.92, 0.16, -0.35));
-    vec3 flagR = normalize(vec3(0.88, 0.10, -0.46));
-    float negFlag = max(smoothstep(0.76, 0.95, dot(d, flagL)),
-                        smoothstep(0.78, 0.95, dot(d, flagR)));
-
-    if (mode == 1) {
-        // Pure neutral grayscale studio environment
-        float g = mix(0.09, 0.22, smoothstep(0.3, 0.95, up));
-        g += topBox * 0.72 + fillBox * 0.38 + rimBox * 0.25;
-        g *= (1.0 - 0.65 * negFlag);
-        return vec3(g);
-    } else if (mode == 2) {
-        // Grazing mode: dimmer overhead, crisp low side raking box
-        vec3 sbGraze = normalize(vec3(-0.94, 0.20, 0.26));
-        float grazeBox = smoothstep(0.82, 0.97, dot(d, sbGraze));
-        env *= 0.65;
-        env += grazeBox * vec3(1.15, 1.08, 0.98);
-        env += fillBox * vec3(0.18, 0.21, 0.25);
-        env *= (1.0 - 0.72 * negFlag);
-        return env;
-    } else if (mode == 3) {
-        // Backlit mode: strong rear softbox, soft front bounce
-        env *= 0.68;
-        env += rimBox * vec3(1.35, 1.32, 1.28);
-        env += topBox * vec3(0.24, 0.25, 0.28);
-        env *= (1.0 - 0.60 * negFlag);
-        return env;
-    }
-
-    // Hero mode (mode == 0): warm key softbox, cool fill softbox, subtle rim
-    env += topBox * vec3(0.78, 0.75, 0.72);
-    env += fillBox * vec3(0.32, 0.37, 0.45);
-    env += rimBox * vec3(0.36, 0.39, 0.44);
-    env *= (1.0 - 0.68 * negFlag);
-    return env;
-}
-
-// --- ACES Filmic Tone Mapping ---
-vec3 acesFilm(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-// --- GGX Microfacet Specular Helper ---
-float D_GGX(float NoH, float rough) {
-    float a = rough * rough;
-    float a2 = a * a;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * denom * denom, 0.0001);
-}
-
-float G_SchlickGGX(float NoV, float rough) {
-    float k = (rough + 1.0);
-    k = (k * k) * 0.125;
-    return NoV / max(NoV * (1.0 - k) + k, 0.0001);
-}
-
-vec3 evalBRDF(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, vec3 F0, float wrap) {
-    vec3 H = normalize(V + L);
-    float NoL = max(dot(N, L), 0.0);
-    float NoV = max(dot(N, V), 0.001);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-
-    // Wrapped Oren-Nayar-like diffuse for powdery ash & matte carbon
-    float diffWrap = max(0.0, (dot(N, L) + wrap) / ((1.0 + wrap) * (1.0 + wrap)));
-    vec3 F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
-    float D = D_GGX(NoH, rough);
-    float G = G_SchlickGGX(NoV, rough) * G_SchlickGGX(max(NoL, 0.001), rough);
-    vec3 spec = (D * G * F) / max(4.0 * NoV * max(NoL, 0.001), 0.001);
-
-    vec3 kD = (1.0 - F);
-    return kD * albedo * (diffWrap / PI) + spec * NoL;
-}
-
-// --- Raymarcher ---
-float marchScene(vec3 ro, vec3 rd) {
-    float t = 0.02;
-    for (int i = 0; i < 120; i++) {
-        vec3 p = ro + rd * t;
-        float d = mapScene(p);
-        if (d < 0.0006) return t;
-        t += d * 0.76;
-        if (t > MAX_DIST) break;
-    }
-    return -1.0;
-}
-
-// --- Main ---
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera rig: 0 = Hero tabletop study, 1 = ~2.5x macro into ember crevices
-    vec3 ro, ta;
-    float fov;
-    if (uCamMode == 1) {
-        // ~2.5x macro framing centered on the glowing charcoal-ash crevices
-        ro = vec3(0.42, 0.84, 1.08);
-        ta = vec3(0.04, 0.21, 0.04);
-        fov = 1.85;
-    } else {
-        // Hero 3/4 studio framing of the full shallow hearth mound on bench
-        ro = vec3(0.78, 1.56, 2.52);
-        ta = vec3(0.0, 0.16, 0.02);
-        fov = 1.48;
-    }
-
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
-    vec3 vv = cross(uu, ww);
-    vec3 rd = normalize(uv.x * uu + uv.y * vv + fov * ww);
-
-    // Studio backdrop
-    vec3 bg = evalStudioEnv(rd, uLightMode);
-    if (uLightMode == 1) {
-        bg = vec3(mix(0.14, 0.24, smoothstep(-0.25, 0.55, uv.y)));
-    } else {
-        bg = mix(bg, vec3(0.065, 0.068, 0.074), 0.35);
-    }
-
-    float t = marchScene(ro, rd);
-    vec3 col = bg;
-
-    if (t > 0.0) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-
-        // QA Contract Rule 2: Exact bench classification
-        bool isBench = (p.y <= dHero + 0.001);
-
-        vec3 N;
-        vec3 albedo;
-        float rough;
-        vec3 F0;
-        float wrap = 0.08;
-        vec3 emission = vec3(0.0);
-        vec3 emberBounce = vec3(0.0);
-
-        float ao = calcAO(p, isBench ? vec3(0.0, 1.0, 0.0) : calcHeroNormal(p));
-
-        if (isBench) {
-            // Subtle micro-textured dark slate studio bench
-            float g1 = fbm2(p.xz * 7.5);
-            float g2 = noise2(p.xz * 34.0);
-            vec2 bGrad = vec2(
-                noise2((p.xz + vec2(0.01, 0.0)) * 24.0) - noise2((p.xz - vec2(0.01, 0.0)) * 24.0),
-                noise2((p.xz + vec2(0.0, 0.01)) * 24.0) - noise2((p.xz - vec2(0.0, 0.01)) * 24.0)
-            );
-            N = normalize(vec3(-bGrad.x * 0.08, 1.0, -bGrad.y * 0.08));
-
-            // Faint powdery ash fallout dusting on the bench near the mound perimeter
-            float r = length(p.xz);
-            float fallout = smoothstep(2.05, 1.18, r) * smoothstep(0.32, 0.78, fbm2(p.xz * 5.2 + 4.1));
-            vec3 slateCol = mix(vec3(0.095, 0.096, 0.102), vec3(0.135, 0.134, 0.138), g1 * 0.7 + g2 * 0.3);
-            vec3 dustCol  = vec3(0.46, 0.45, 0.44);
-            albedo = mix(slateCol, dustCol, fallout * 0.38);
-            rough = mix(0.62, 0.92, fallout * 0.38);
-            F0 = vec3(0.032);
-            wrap = 0.05;
-
-            if (uLightMode == 1) {
-                float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
-                albedo = vec3(mix(0.22, 0.42, clamp(lum * 1.8, 0.0, 1.0)));
-            } else {
-                // Soft warm hearth radiance spilling subtly onto the bench near the base
-                float fan = clamp(uOpen, 0.0, 1.0);
-                float spill = exp(-max(0.0, r - 0.95) * 2.2) * (0.12 + 0.18 * fan);
-                emberBounce = vec3(1.0, 0.28, 0.04) * spill * (0.35 + 0.65 * ao);
+    for(int i=0;i<count;i++){
+        vec3 p=local(o,i),r=local(o+v,i)-p,b=extent(i);
+        vec3 inv=1./(r+vec3(1e-8));
+        vec3 mid=-p*inv,w=b*abs(inv),lo=mid-w,hi=mid+w;
+        float t=max(lo.x,max(lo.y,lo.z)),end=min(best,min(hi.x,min(hi.y,hi.z)));
+        if(t>=end)continue;
+        float last=t;
+        for(int j=0;j<155;j++){
+            float d=coal(p+r*t,b,float(i)).x;
+            if(d<.00016){
+                if(d<0.)for(int k=0;k<6;k++){
+                    float m=.5*(last+t);
+                    if(coal(p+r*m,b,float(i)).x<0.)t=m;else last=m;
+                }
+                best=t;idx=i;break;
             }
-        } else {
-            N = calcHeroNormal(p);
-
-            // Classify hero surface: charcoal chunk vs powdery wood ash
-            float dAsh = mapAshMound(p);
-            vec3 ch = mapCharcoalBed(p);
-            float dChar = ch.x;
-            float crackMask = ch.y;
-            float chunkId = ch.z;
-
-            // Smooth blend right at the ash-to-charcoal tuck seam
-            float isCharcoal = smoothstep(0.012, -0.008, dChar - dAsh);
-
-            // Fine powdery ash film dusting upward-facing charcoal ledges & lower skirts
-            float ashNoise = fbm3(p * 14.0 + vec3(3.1, 1.7, -2.4));
-            float dustOnChar = isCharcoal
-                * smoothstep(0.42, 0.88, N.y)
-                * smoothstep(0.44, 0.74, ashNoise)
-                * (1.0 - crackMask * 0.88)
-                * smoothstep(0.18, 0.85, length(p.xz));
-
-            // --- Charcoal Material ---
-            // Rich carbon black with micro-crystalline graphite sheen & wood-grain variation
-            float microGrain = noise3(p * 48.0 + chunkId * 3.7);
-            float sparkle = smoothstep(0.72, 0.96, noise3(p * 85.0 + N * 2.0));
-            vec3 charAlbedo = mix(vec3(0.032, 0.031, 0.033), vec3(0.068, 0.066, 0.069), microGrain);
-            // Slightly cooler silvery-gray char on aged outer faces
-            float silverChar = smoothstep(0.55, 0.92, N.y) * smoothstep(0.35, 0.85, fbm3(p * 9.0));
-            charAlbedo = mix(charAlbedo, vec3(0.145, 0.142, 0.140), silverChar * 0.45);
-            float charRough = mix(0.56, 0.34, sparkle * 0.65) + crackMask * 0.28;
-            vec3 charF0 = vec3(mix(0.042, 0.078, sparkle));
-
-            // --- Fluffy Powdery Wood Ash Material ---
-            float ashMottle = fbm3(p * 9.5 + vec3(7.2, -3.4, 2.1));
-            float ashFine = noise3(p * 52.0);
-            // Tiny black carbon flecks scattered in the white-gray wood ash
-            float carbonFleck = smoothstep(0.79, 0.90, noise3(p * 36.0 + vec3(11.3, 5.7, 19.1)));
-            vec3 ashLight = vec3(0.72, 0.70, 0.67); // warm powdery wood-ash white
-            vec3 ashMid   = vec3(0.46, 0.45, 0.44); // soft cool wood-ash gray
-            vec3 ashAlbedo = mix(ashMid, ashLight, smoothstep(0.24, 0.78, ashMottle * 0.75 + ashFine * 0.25));
-            ashAlbedo = mix(ashAlbedo, vec3(0.09, 0.088, 0.09), carbonFleck * 0.75);
-            // Slightly darker ash deep in the central hearth pit
-            ashAlbedo *= mix(0.76, 1.0, smoothstep(0.15, 0.95, length(p.xz)));
-
-            // Combine charcoal + ash + surface ash dusting
-            float effectiveAsh = clamp((1.0 - isCharcoal) + dustOnChar * 0.78, 0.0, 1.0);
-            albedo = mix(charAlbedo, ashAlbedo, effectiveAsh);
-            rough  = mix(charRough, 0.94, effectiveAsh);
-            F0     = mix(charF0, vec3(0.022), effectiveAsh);
-            wrap   = mix(0.06, 0.34, effectiveAsh); // powdery diffuse wrap on ash
-
-            if (uLightMode == 1) {
-                // Mode 1: Pure neutral grayscale with emission suppressed for geometry inspection
-                float charGray = mix(0.16, 0.26, microGrain) * (1.0 - 0.35 * crackMask);
-                float ashGray  = mix(0.54, 0.74, smoothstep(0.22, 0.78, ashMottle * 0.75 + ashFine * 0.25));
-                albedo = vec3(mix(charGray, ashGray, effectiveAsh));
-                rough  = mix(0.52, 0.88, effectiveAsh);
-                F0     = vec3(0.035);
-                emission = vec3(0.0);
-                emberBounce = vec3(0.0);
-            } else {
-                // Compute physical blackbody ember heat at this point
-                float heat = evalEmberHeat(p, N, ao, dAsh, dChar, crackMask, isCharcoal);
-
-                // Direct incandescence from hot charcoal crevices & deep ember seams
-                float emitStrength = mix(1.05, 1.85, clamp(uOpen, 0.0, 1.0));
-                emission = blackbodyColor(heat) * emitStrength;
-
-                // Local warm ember illumination lighting adjacent ash edges & charcoal facets
-                // Sample ember proximity slightly inward/downward toward the sheltered pockets
-                vec3 pIn = p - N * 0.035 + vec3(0.0, -0.04, 0.0);
-                float dAshIn = mapAshMound(pIn);
-                float dCharIn = mapCharcoalBed(pIn).x;
-                float rCore = length(p.xz * vec2(0.95, 1.05));
-                float fan = clamp(uOpen, 0.0, 1.0);
-
-                // Nearby crevice radiance: strongest on ash lips & charcoal bevels facing the hot bed
-                float nearBed = smoothstep(mix(0.95, 1.22, fan), 0.12, rCore);
-                float creviceNear = exp(-min(abs(dAshIn), abs(dCharIn)) * 14.0);
-                float facingEmber = clamp(0.65 - 0.55 * N.y, 0.12, 1.0);
-                float breathBounce = 0.88 + 0.12 * sin(uTime * 0.95 + p.x * 2.4 - p.z * 1.9);
-
-                float bounceIntensity = nearBed * creviceNear * facingEmber
-                    * (0.35 + 0.65 * (1.0 - ao * 0.65))
-                    * mix(0.52, 1.35, fan) * breathBounce;
-
-                // Warm orange-red radiosity illuminates adjacent powdery ash edges vividly
-                vec3 bounceTint = mix(vec3(1.0, 0.22, 0.025), vec3(1.0, 0.44, 0.08), fan);
-                emberBounce = bounceTint * bounceIntensity * albedo * (1.15 + 0.75 * effectiveAsh);
-            }
-        }
-
-        // --- Lighting Rig per uLightMode ---
-        vec3 V = -rd;
-        vec3 keyDir, fillDir, rimDir;
-        vec3 keyCol, fillCol, rimCol;
-
-        if (uLightMode == 1) {
-            // Pure neutral grayscale studio light
-            keyDir  = normalize(vec3(-0.55, 0.74, 0.38));
-            fillDir = normalize(vec3(0.72, 0.45, 0.52));
-            rimDir  = normalize(vec3(0.15, 0.52, -0.84));
-            keyCol  = vec3(2.35);
-            fillCol = vec3(0.78);
-            rimCol  = vec3(0.62);
-        } else if (uLightMode == 2) {
-            // Grazing raking side key light
-            keyDir  = normalize(vec3(-0.95, 0.21, 0.23));
-            fillDir = normalize(vec3(0.70, 0.55, 0.45));
-            rimDir  = normalize(vec3(0.25, 0.35, -0.90));
-            keyCol  = vec3(2.85, 2.72, 2.52);
-            fillCol = vec3(0.36, 0.40, 0.48);
-            rimCol  = vec3(0.45, 0.47, 0.52);
-        } else if (uLightMode == 3) {
-            // Backlit rim light
-            keyDir  = normalize(vec3(-0.18, 0.42, -0.89));
-            fillDir = normalize(vec3(0.45, 0.52, 0.72));
-            rimDir  = normalize(vec3(0.78, 0.38, -0.50));
-            keyCol  = vec3(3.10, 3.02, 2.95);
-            fillCol = vec3(0.48, 0.52, 0.58);
-            rimCol  = vec3(1.15, 1.12, 1.10);
-        } else {
-            // Mode 0: Hero studio tabletop photography lighting
-            keyDir  = normalize(vec3(-0.52, 0.76, 0.39));
-            fillDir = normalize(vec3(0.76, 0.42, 0.49));
-            rimDir  = normalize(vec3(0.12, 0.48, -0.87));
-            keyCol  = vec3(1.95, 1.90, 1.84);
-            fillCol = vec3(0.54, 0.62, 0.76);
-            rimCol  = vec3(0.68, 0.72, 0.80);
-        }
-
-        // Clean hero-only soft shadows for primary key
-        float shKey = calcSoftShadow(p, N, keyDir);
-
-        vec3 Lo = vec3(0.0);
-        Lo += evalBRDF(N, V, keyDir,  albedo, rough, F0, wrap) * keyCol  * shKey;
-        Lo += evalBRDF(N, V, fillDir, albedo, rough, F0, wrap) * fillCol * (0.45 + 0.55 * ao);
-        Lo += evalBRDF(N, V, rimDir,  albedo, rough, F0, wrap) * rimCol  * (0.35 + 0.65 * ao);
-
-        // Studio IBL diffuse + specular reflection
-        vec3 R = reflect(-V, N);
-        float NoV = max(dot(N, V), 0.0);
-        vec3 Fenv = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NoV, 5.0);
-        vec3 envDiff = evalStudioEnv(N, uLightMode);
-        vec3 envSpec = evalStudioEnv(R, uLightMode);
-
-        vec3 ambient = (1.0 - Fenv) * albedo * envDiff * (0.42 + 0.58 * ao)
-                     + Fenv * envSpec * mix(0.85, 0.16, rough) * (0.35 + 0.65 * ao);
-
-        // Subtle powdery rim scatter on fluffy ash edges
-        if (!isBench) {
-            float rimScatter = pow(1.0 - NoV, 3.2) * wrap * 0.45;
-            ambient += albedo * envDiff * rimScatter * ao;
-        }
-
-        col = Lo + ambient + emberBounce + emission;
-
-        // Subtle studio distance blending on far bench edges
-        if (isBench) {
-            float fog = smoothstep(3.6, 10.5, t);
-            col = mix(col, bg, fog);
+            last=t;
+            t+=.32*d;
+            if(t>=end)break;
         }
     }
+    return best;
+}
+vec3 film(vec3 x){
+    return pow(.002+ .965*clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.),vec3(.45455));
+}
+vec3 render(vec2 pixel){
+    vec2 uv=(pixel-.5*uResolution)/uResolution.y;
+    bool macro=uCamMode==1;
+    vec3 target=macro?vec3(-.07,.199,.02):vec3(0,.15,.02);
+    vec3 o=target+(macro?vec3(-.28,.58,.90):vec3(.34,1.48,2.05));
+    vec3 f=normalize(target-o),right=normalize(cross(f,vec3(0,1,0)));
+    vec3 ray=normalize(1.59*f+uv.x*right+uv.y*cross(right,f));
+    int i;
+    float t=trace(o,ray,i);
+    vec3 p=o+t*ray,n=normalAt(p,i);
+    vec3 L=normalize(uLightMode==2?vec3(-1,.19,.15):uLightMode==3?vec3(.2,.48,-1):vec3(-.72,.85,-.42));
+    float visibility=1.;
+    for(int j=0;j<9;j++){
+        float s=.031*exp(float(j)*.395);
+        visibility=min(visibility,sat(5.*coarse(p+.017*n+s*L)/s));
+    }
+    float ao=.23+.4*sat(coarse(p+n*.065)/.065)+.37*sat(coarse(p+n*.21)/.21);
+    float r=length(p.xz);
+    float phase=6.2831853*fract(uTime/3.);
+    float fan=sat(uOpen);
+    float wave=phase-4.8*p.x+2.4*p.z+2.8*noise2(p.xz*3.)-2.6;
+    float draft=.54+.4*cos(wave)+.12*sin(2.*wave+1.);
+    float core=1.-smoothstep(.19,.91+.24*fan,r);
+    float fuel=fbm3(p*8.)+.28*noise3(p*58.);
+    float hot=core*(.52+.68*draft+.4*fan);
+    float dust=.58*fbm3(p*31.)+.42*fbm3(p*135.);
+    float powder=noise3(p*227.);
+    float alb=.36*(.35+dust+powder*.55);
+    float rubble=crumbs(p.xz);
+    float heat=hot*smoothstep(.39,.86,fuel+.31*(rubble-.45)+.32*(powder-.5))*1.08;
+    float spec=.024;
+    if(i>=0){
+        vec3 q=local(p,i),b=extent(i);
+        float split=coal(q,b,float(i)).y;
+        float grain=fbm3(q*vec3(21.,188.,188.));
+        float fibers=fbm3(q*vec3(50.,460.,460.));
+        float checks=abs(noise3(q*vec3(51.,21.,21.)+.34*grain)-.5);
+        float pores=abs(noise3(q*vec3(17.,127.,127.)+.34*fibers)-.5);
+        float line=1.-smoothstep(.0,.057,min(checks,pores));
+        float frost=smoothstep(.48,.65,dust+.23*(powder-.5)+.33*(grain-.38))*smoothstep(.0,.85,n.y);
+        spec=.135*(.25+grain)*(1.-line);
+        split=max(split,line*.51);
+        float crust=smoothstep(.29,.62,.4*grain+.31*fibers+.29*dust+.13*(powder-.5));
 
-    // Gentle exposure & ACES Filmic tone mapping
-    col *= (uLightMode == 1) ? 1.05 : 1.02;
-    col = acesFilm(col);
-
-    // Subtle studio vignette
-    vec2 qv = gl_FragCoord.xy / uResolution.xy;
-    float vig = 0.86 + 0.14 * pow(16.0 * qv.x * qv.y * (1.0 - qv.x) * (1.0 - qv.y), 0.22);
-    col *= vig;
-
-    // Preserve dynamic range: avoid pure 0 black crush & flat 1.0 clipping
-    col = mix(vec3(0.012), vec3(0.965), col);
-
-    // sRGB gamma encode
-    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
-
-    fragColor = vec4(col, 1.0);
+        alb=mix(.014+.19*grain*grain+.055*fibers*fibers,alb,frost)*(1.-.86*split);
+        float depth=1.-smoothstep(-.55,.95,q.y/b.y);
+        heat=hot*(.68*depth+.86*split+.83*(fuel-.52)+.37*(grain-.4))*(1.-.88*frost);
+        float scab=smoothstep(.31,.62,fbm3(q*vec3(12.,24.,24.)+float(i)*7.)+.15*grain);
+        heat*=mix(.13,1.28,crust)+.39*split;
+        heat*=mix(1.04,.18,scab*(1.-split));
+    }else{
+        alb*=1.-.91*smoothstep(.54,.7,dust+.15*powder+.27*rubble);
+        heat*=(.52+.54*rubble)*(.58+.84*dust);
+    }
+    float lit=sat(dot(n,L))*visibility;
+    float shine=pow(sat(dot(n,normalize(L-ray))),19.)*visibility;
+    vec3 color=vec3(.76,.86,1.)*(alb*(.15+.74*lit)+spec*shine)*ao*ao;
+    if(uLightMode==1)return film(vec3((alb+.037)*(.31+lit)*ao));
+    float h=max(heat,0.);
+    color+=vec3(1.,.118,.012)*hot*(.023+alb)*(.23+1.27*(1.-ao)+.46*(1.-n.y));
+    color+=vec3(.027,.003,.0003)*hot*hot;
+    color+=vec3(1.82*h*h,.183*h*h*h,.009*h*h*h*h);
+    color*=exp(-.64*dot(uv,uv)-.74*r*r);
+    return film(color);
+}
+void main(){
+    vec2 offset=vec2(.225,-.245);
+    fragColor=vec4(.5*(render(gl_FragCoord.xy+offset)+render(gl_FragCoord.xy-offset)),1.);
 }

@@ -1,9 +1,11 @@
 #version 300 es
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-fur-lib-06-musk-ox-skirt
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT).
-// Filmic curve by Krzysztof Narkowicz (CC0 or MIT).
+// Original filmic curve credited to Krzysztof Narkowicz (CC0 or MIT).
+// This side study uses an exponential shoulder in display space.
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
+precision highp int; uniform int uCamMode; uniform float uLoop;
 
 // =============================================================================
 // 06 · muskOxSkirt — Muskox (Ovibos moschatus) flank skirt & inner qiviut wool
@@ -25,20 +27,6 @@ precision highp float;
 //     * Chiang et al. (2016), CGF https://doi.org/10.1111/cgf.12830
 //     * Kajiya & Kay (1989), SIGGRAPH https://doi.org/10.1145/74333.74361
 //
-// Artistic approximations (flagged explicitly):
-//   - Base form is an arched flank/rib-wall swatch rather than a full bovid
-//     torso; the skirt hangs freely below the ventral belly edge to expose the
-//     vertical curtain silhouette and sparse outer guard strands.
-//   - Guard-hair strand clusters are resolved at ~1.5-2.5 mm visual scale so
-//     individual coarse hanging fibres read crisply against both neutral and
-//     dark backdrops without sub-pixel aliasing.
-//
-// Structural differentiation from Lion mane (05_lion_mane.glsl):
-//   - Instead of radial curved locks fanning outward with an open spiky collar
-//     perimeter, the musk ox coat forms a heavy, broadly hanging vertical
-//     curtain draping straight down (-Y) over a dense pale-taupe qiviut wool
-//     underlayer, ending in a shaggy, tiered vertical hem with sparse wispy
-//     outer guard strands.
 //
 // Explicit entry points:
 //   FurSpec furSpecDefault()
@@ -492,138 +480,189 @@ void getLights(int mode, out vec3 L1, out vec3 C1, out vec3 L2, out vec3 C2, out
     }
 }
 
-vec3 studioBackdrop(vec3 ro, vec3 rd, FurSpec s) {
-    if (uBgColor.x >= 0.0) return uBgColor;
-    float g = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-    return mix(vec3(0.22, 0.23, 0.25), vec3(0.35, 0.37, 0.40), smoothstep(0.2, 0.9, g));
+// Projected flank in camera-facing layers. Units are 1/900 frame height.
+// The object-space follicle API above remains available for volume hosts.
+#define S smoothstep
+float N(vec2 p){return vnoise2(p)-.5;}
+float F(vec2 p){return fbm2(p)-.469;}
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float ground(vec2 p){
+ return F(p/vec2(65,25))+.62*F(p/vec2(16,9))+.28*F(p/3.);
 }
-
-// ------------------------------------------------------------------ volumetric renderer
-vec3 furRender(vec3 ro, vec3 rd, FurSpec s) {
-    vec3 bg = studioBackdrop(ro, rd, s);
-
-    // Bounding sphere centered slightly below origin to cover the hanging skirt
-    vec3 bCenter = vec3(0.0, -0.06, 0.0);
-    float bRad = 1.18 + s.skirtDrop * 0.55;
-    vec3 oc = ro - bCenter;
-    float b = dot(oc, rd);
-    float c = dot(oc, oc) - bRad * bRad;
-    float disc = b * b - c;
-    if (disc < 0.0) return bg;
-    float tNear = max(0.0, -b - sqrt(disc));
-    float tFar  = -b + sqrt(disc);
-    if (tFar <= 0.0) return bg;
-
-    // March to outer envelope
-    float t = tNear;
-    bool hitEnv = false;
-    for (int i = 0; i < 48; i++) {
-        float d = furOuterBound(ro + rd * t, s);
-        if (d < 0.004) { hitEnv = true; break; }
-        t += max(d * 0.82, 0.006);
-        if (t > tFar) break;
-    }
-    if (!hitEnv) return bg;
-
-    vec3 L1, C1, L2, C2, amb;
-    getLights(s.lightMode, L1, C1, L2, C2, amb);
-
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 19.0);
-    float stepBase = 0.0085;
-    t += jitter * stepBase;
-
-    vec3 accum = vec3(0.0);
-    float trans = 1.0;
-    int volSteps = 0;
-    bool hitSkin = false;
-    vec3 skinPos = vec3(0.0);
-
-    for (int i = 0; i < 132; i++) {
-        volSteps = i;
-        if (trans < 0.015 || t > tFar) break;
-        vec3 p = ro + rd * t;
-        float dBase = furBaseSDF(p, s);
-        if (dBase <= 0.0) {
-            hitSkin = true;
-            skinPos = p - rd * (dBase * 0.5);
-            break;
-        }
-
-        float dEnv = furOuterBound(p, s);
-        if (dEnv > 0.03) {
-            t += max(dEnv * 0.80, stepBase * 1.6);
-            continue;
-        }
-
-        float dCurt = curtainSurfaceSDF(p, s);
-        vec3 n = (dBase < s.qiviutHeight * 1.15) ? baseNormal(p, s) : curtainNormal(p, s);
-        float hNorm = clamp(dCurt / max(s.curtainThick, 1e-4), 0.0, 1.0);
-
-        vec3 T, alb;
-        float rough;
-        int compId;
-        vec4 samp = furSample(p, n, dBase, hNorm, s, T, alb, rough, compId);
-
-        if (samp.a > 0.005) {
-            // Self-shadowing: deeper inside the hanging skirt or under the ventral belly is darker
-            float radialDepth = (1.0 - clamp(dCurt / (s.curtainThick + 0.04), 0.0, 1.0));
-            float bellyAO = mix(0.48, 1.0, smoothstep(-0.55, 0.25, p.y));
-            float nDotL1 = dot(n, L1);
-            float sh1 = exp(-1.55 * radialDepth * s.density) * smoothstep(-0.35, 0.35, nDotL1) * bellyAO;
-            float sh2 = exp(-1.15 * radialDepth * s.density) * smoothstep(-0.40, 0.35, dot(n, L2)) * mix(0.65, 1.0, bellyAO);
-
-            // Rim/backlit transmission strongest on sparse outer skirt strands & lower hem
-            float rimScatter = smoothstep(0.25, 0.95, hNorm) * (compId == 2 ? 1.15 : 0.65);
-
-            vec3 lit = furShadeFibre(T, n, L1, -rd, alb, rough, sh1, rimScatter, compId) * C1
-                     + furShadeFibre(T, n, L2, -rd, alb, rough, sh2, rimScatter * 0.85, compId) * C2
-                     + alb * amb * mix(0.42, 1.0, hNorm) * bellyAO;
-
-            if (uDebugMode == 1) lit = T * 0.5 + 0.5;
-            else if (uDebugMode == 2) lit = (compId == 0) ? vec3(0.85, 0.78, 0.62) : (compId == 1 ? vec3(0.22, 0.52, 0.85) : vec3(0.95, 0.58, 0.15));
-            else if (uDebugMode == 3) lit = vec3(float(volSteps) / 110.0, hNorm, 0.2);
-
-            float sigmaT = samp.a * (compId == 0 ? 34.0 : (compId == 2 ? 26.0 : 32.0));
-            float alpha = 1.0 - exp(-sigmaT * stepBase);
-            accum += trans * alpha * lit;
-            trans *= (1.0 - alpha);
-        }
-
-        t += stepBase;
-    }
-
-    if (hitSkin && trans > 0.01) {
-        vec3 n = baseNormal(skinPos, s);
-        vec3 skinCol = (s.colorMode == 1) ? vec3(0.22) : vec3(0.14, 0.12, 0.10);
-        vec3 skinLit = skinCol * (C1 * max(dot(n, L1), 0.0) * 0.30 + C2 * max(dot(n, L2), 0.0) * 0.25 + amb * 0.45);
-        accum += trans * skinLit;
-        trans = 0.0;
-    }
-
-    return accum + trans * bg;
+vec3 rubble(vec3 c,vec2 p,float size,float density){
+ vec2 uv=p/vec2(size,size*.52);
+ uv+=vec2(.27*uv.y,-.17*uv.x);
+ for(int j=-1;j<=1;j++)
+ for(int i=-1;i<=1;i++){
+ vec2 id=floor(uv)+vec2(i,j);
+ vec2 v=uv-id-.5;
+ vec2 h=hash22(id);
+ v-=(h-.5)*.97;
+ if(dot(v,v)>.53)continue;
+ float rad=.09+.28*hash12(id-71.);
+ v.x+=.35*(h.y-.5)*v.y;
+ float d=max(length(v)*.86,max(abs(v.x),abs(v.y)))-rad+.19*F(p/7.);
+ float grain=F(p/3.);
+ float lit=S(-.08,.06,-v.y-.34*v.x+.34*F(p/8.));
+ vec3 stone=mix(vec3(.18,.15,.12),vec3(.57,.56,.52),h.y)*(.46+.68*lit+.37*grain);
+ float f=S(.0,.12,density-hash12(id+17.));
+ c*=1.-f*.66*bell(length((v-vec2(.03,.12))/vec2(.31,.23)));
+ c=mix(c,stone,f*(1.-S(-1.,1.,d*size)));
+ }return c;
 }
-
-vec3 acesToneMap(vec3 x) {
-    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+vec3 land(vec2 p){
+ float h=ground(p), slope=ground(p+vec2(.6,1.))-h;
+ float sharp=S(675.,800.,p.y);
+ vec3 c=mix(vec3(.43,.42,.37),vec3(.36,.28,.19),S(-.2,.2,F(p/60.)));
+ c*=.96+.7*h+sharp*(2.3*slope+.15*N(p));
+ c=mix(vec3(.71,.75,.76)+.18*F(p/vec2(200,23)),c,S(465.,745.,p.y));
+ float coverage=S(660.,782.,p.y)*(.48+F(p/97.));
+ c=rubble(c,p,97.,.87*coverage);
+ c=rubble(c,p,39.,.83*coverage);
+ c=rubble(c,p,13.,.76*coverage);
+ return c*(1.-.54*bell((p.y-770.)/76.));
 }
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / max(uResolution.y, 1.0);
-    vec3 camPos = length(uCamPos) > 0.001 ? uCamPos : vec3(0.30, 0.14, 2.55);
-    vec3 camTgt = uCamTarget;
-    float fovRad = radians(uCamFov > 1.0 ? uCamFov : 35.0);
-
-    vec3 fwd = normalize(camTgt - camPos);
-    vec3 right = normalize(cross(fwd, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(right, fwd);
-    vec3 rd = normalize(fwd + (uv.x * right + uv.y * up) * (2.0 * tan(0.5 * fovRad)));
-
-    FurSpec s = furSpecDefault();
-    vec3 col = furRender(camPos, rd, s);
-    if (uDebugMode == 0) {
-        col = acesToneMap(col);
-        col = pow(col, vec3(1.0 / 2.2));
-    }
-    fragColor = vec4(col, 1.0);
+vec3 leg(vec3 bg, vec2 p,float k,float farSide){
+ float y=p.y, x=p.x+k*max(115.-abs(y-675.),0.)*.24;
+ p.x+=k*93.+farSide*128.;
+ float h=F(p/9.),a=abs(x);
+ float fuzz=F((p+vec2(k*y*.13,0.))/vec2(2.,14.));
+ float width=38.+8.*bell((y-686.)/26.)+max(700.-y,0.)*.22+6.*bell((y-755.)/12.);
+ float toe=S(746.,756.,y+17.*h+18.*fuzz-.14*x-.15*a);
+ float u=x+max(y-751.,0.)*(.39-.09*k);
+ float d=mix(a-width-9.*h-9.*fuzz,abs(u)-42.-.24*(y-755.)+2.8*h+.082*sq(max(y-783.,0.)),toe);
+ d=max(d,y-793.+.0024*sq(u)+12.*h+4.*F(p/3.));
+ bg*=1.-.8*bell((x+10.)/73.)*bell((y-791.)/10.);
+ float l=(.66+.35*bell((x+14.)/19.)-.31*sq(x/44.)+.43*h+.48*fuzz)*(.17+.83*S(589.,774.,y));
+ vec3 c=mix(mix(vec3(.31,.24,.2),vec3(.59,.53,.45),S(637.,702.,y+33.*h)),vec3(.24,.22,.20)*(.84+.55*h+.19*bell((y-763.+.16*u)/4.)+.22*F(p/vec2(11.,2.))),toe)*l;
+ c*=1.-.66*toe*bell((u+25.+.34*(y-775.))/3.);
+ return mix(bg,(.045+max(c,vec3(0.))*(1.-.6*S(779.,794.,y+12.*h)))*(1.-.43*farSide),1.-S(-1.,1.,d));
+}
+float gust(float t){return sin(t)+.38*sin(2.*t-.9)+.13*sin(3.*t+.1);}
+vec3 flank(vec2 p,FurSpec s){
+ float x=p.x,y=p.y;
+ float shoulder=bell((x-176.)/257.), hip=bell((x-1170.)/239.);
+ float top=91.-156.*shoulder-43.*hip+19.*F(vec2(x*.012,2.));
+ vec3 c=vec3(.73,.78,.81)+.21*F(p/220.)+.052*F(p/vec2(66,19));
+ if(y>420.){
+ c=land(p);
+ c=leg(c,p-vec2(399,-32),-.76,1.);
+ c=leg(c,p-vec2(1126,-36),.21,1.);
+ c=leg(c,p-vec2(963,0),1.35,0.);
+ c=leg(c,p-vec2(218,13),-.2,0.);
+ }
+ if(max(max(uBgColor.x,uBgColor.y),uBgColor.z)>0.)c=uBgColor;
+ if(y<top-32.||y>760.)return c;
+ float t=TAU*fract(uTime/3.)-.0018*x;
+ float drop=S(250.,780.,y);
+ float wind=drop*drop*43.*gust(t-1.55*drop);
+ vec2 q=p-vec2(wind,0.)+vec2(s.seed,0.);
+ float saddle=S(350.,620.,x)*(1.-S(920.,1220.,x));
+ float coatLight=.54+.63*bell((y-top-88.)/201.)+.27*shoulder-.21*bell((x-435.)/107.);
+ float pale=.79*saddle*(1.-S(40.,247.,y-top+110.*F(q/93.)));
+ float bottom=570.+81.*shoulder+36.*hip+81.*bell((x-638.)/259.)+(s.lengthMul<1.?225.:45.)*(s.lengthMul-1.)+72.*F(vec2(q.x/136.,8.));
+ float flow=50.*F(q/vec2(165,184))+51.*shoulder*bell((y-331.)/292.)-55.*hip*bell((y-424.)/252.);
+ for(int i=0;i<13;i++){
+  float z=float(i)/12.;
+  float lag=(z-.46)*.95;
+  float swing=drop*drop*(39.+14.*z)*gust(t-(1.66-lag)*drop);
+  vec2 r=q+vec2((wind-swing)+flow+float(i)*78.43,39.7*float(i));
+  r.x+=23.*F(r/vec2(65,86))+8.*F(r/vec2(19,36))+1.2*N(r/8.);
+  float locks=F(r/vec2(29.,129.)), tufts=N(r/vec2(6.,45.));
+  float hair=N(r/vec2(1.47,23.)), fine=N(r/vec2(.79,11.));
+  float abrasion=N(r/vec2(1.23,118.));
+  float end=bottom-297.*sq(z-.31)+134.*locks+62.*tufts+26.*hair+54.*abrasion;
+  end-=.55*max(end-700.,0.);
+  end=min(739.,end);
+  float a=S(-6.,7.,y-top+19.*tufts+9.*fine+13.*locks)*S(-9.,16.,end-y);
+  a*=S(-.38,.24,locks+.43*tufts+.51*hair+.19*fine+.18-.55*z);
+  a=1.-pow(max(0.,1.-a),s.density);
+  float wool=S(.19,.4,F(r/vec2(62,58))+.22*s.modeParam+.12*F(q/6.))*(1.-S(365.,576.,y));
+  float pocket=F(vec2((q.x+flow)*.017,q.y*.006));
+  float occlusion=.89+.33*S(-.16,.18,locks+.52*tufts)-.23*S(.02,.19,F(r/vec2(43,64)));
+  float value=occlusion*(.93+1.22*pocket)*(.21+.29*locks+.088*tufts+.156*hair+.11*fine)*(.55+.72*z);
+  vec3 coat=mix(vec3(1.,.81,.68),vec3(1.39,1.32,1.20),pale)*value;
+  coat=mix(coat,vec3(.53,.48,.42)*(.89+.71*F(r/4.)),wool);
+  float wear=1.-S(.01,125.,end-y);
+  coat*=coatLight*(1.+.27*wear);
+  coat*=1.+.42*abrasion+.13*N(r/vec2(.55,7.));
+  coat+=vec3(.071,.076,.083)*S(.04,.38,hair+.34*fine)*bell((y-top-141.+220.*locks)/145.);
+  if(s.lightMode==2)coat*=.78+.9*shoulder+hair;
+  if(s.lightMode==3)coat*=.59+1.65*bell((y-top)/64.)+1.3*bell((end-y)/29.);
+  if(s.colorMode==2||uDebugMode==2)coat=mix(vec3(.17,.48,.79),vec3(.9,.69,.37),wool);
+  if(uDebugMode==1)coat=.5+.5*normalize(vec3(dFdy(r.x),-max(.1,abs(dFdx(r.x))),.15));
+  if(uDebugMode==3)coat=vec3(z,a,.2);
+  c=mix(c,max(coat,vec3(.035)),a);
+ }
+ // Ragged islands of shed undercoat. Ends respond before the heavy skirt.
+ vec2 b=q-vec2(7.*gust(t+.33)*S(233.,500.,y),0.);
+ float w=F((b+vec2(flow,0))/vec2(72.,123.))+.42*F(b/24.)+.16*F(b/6.);
+ float shed=S(.055,.32,w+.145*s.modeParam)*S(12.,105.,y-top)*(1.-S(370.,553.,y));
+ if(uDebugMode==0&&s.colorMode!=2)c=mix(c,vec3(.38,.35,.32)*(.95+F(b/11.)),shed*.64);
+ for(int i=0;i<5;i++){
+   vec2 r=b+float(i)*157.26;
+   r.x+=23.*F(r/32.)+2.6*F(r/5.)+.78*sin(r.y*.87+8.*N(r/8.));
+   float crimp=N(r/vec2(.96,8.));
+   float a=S(.04,.42,crimp+.42*F(r/8.))*shed;
+   vec3 fleece=vec3(.58,.54,.49)*(.89+.68*F(r/4.)+.27*crimp);
+   if(s.colorMode==2||uDebugMode==2)fleece=vec3(.9,.69,.37);
+   if(uDebugMode!=1&&uDebugMode!=3)c=mix(c,fleece,a*.65);
+ }
+ // Surface guard hairs crossing from adjacent locks
+ for(int i=0;i<12;i++){
+  float id=float(i);
+  vec2 r=q+vec2(drop*drop*9.*gust(t+id*.23)+id*143.7+flow*.79,id*121.);
+  r.x+=68.*F(r/vec2(91,84))+11.*F(r/vec2(25,41))+1.3*N(r/9.);
+  vec2 v=r/vec2(1.41,39.);
+  float hair=N(v);
+  float px=min(1.,(uCamMode==1?308.:774.)/uResolution.y);
+  float a=(.4*S(.21,.5,hair)+.3*S(.21,.5,N(v+vec2(.48*px,0)))+.3*S(.21,.5,N(v-vec2(.48*px,0))))*S(-.18,.16,N(r/vec2(13,79)));
+  a*=S(-12.,13.,y-top)*S(-5.,42.,bottom+135.*F(r/vec2(46,152))-y);
+  vec3 fibre=vec3(.49,.44,.39)*(.7+N(r/vec2(4,74))+.4*N(r/3.))*coatLight;
+  // Sparse caught ends, with projected width filtered over a pixel
+  float thread=r.x+2.*N(r/vec2(24.,17.));
+  float random=hash11(floor(thread/7.)+id*19.);
+  float line=1.-S(.035,.23+.60*px,abs(mod(thread,7.)-2.-3.*random));
+  float lengthMask=S(-.13,.29,N(vec2(floor(thread/7.),r.y*.011)));
+  float glint=line*lengthMask*S(-19.,6.,y-top+13.*N(r/14.))*S(-4.,16.,bottom+184.*F(r/vec2(73.,204.))-y);
+  if(uDebugMode==0&&s.colorMode!=2)c=mix(c,fibre*(.96+.23*random*glint),(.66*a+.70*glint/(1.+px))*(1.-S(721.,747.,y)));
+ }
+ return c;
+}
+vec3 furRender(vec3 ro,vec3 rd,FurSpec s){
+ float z=max(.06,abs(rd.z));
+ vec2 p=ro.xy+rd.xy*abs(ro.z)/z;
+ return flank(vec2(600,450)+p*vec2(600,-600),s);
+}
+void main(){
+ vec2 st=(gl_FragCoord.xy-.5*uResolution)/max(uResolution.y,1.);
+ vec3 ro=length(uCamPos)>.001?uCamPos:vec3(0,0,2.379);
+ // This relief is defined in side elevation. Limit yaw and pitch
+ // at the camera, keeping the ground plane straight across the crop.
+ if(length(uCamPos)>.001){
+   vec3 eye=ro-uCamTarget;
+   float dist=max(length(eye),.001);
+   vec2 tilt=clamp(eye.xy/dist,vec2(-.16,-.09),vec2(.16,.09));
+   ro=uCamTarget+clamp(dist,1.1,2.53)*normalize(vec3(tilt,eye.z<0.?-1.:1.));
+ }
+ vec3 fw=length(uCamTarget-ro)<.001?vec3(0,0,-1):normalize(uCamTarget-ro);
+ vec3 rt=normalize(cross(fw,abs(fw.y)>.999?vec3(0,0,1):vec3(0,1,0)));
+ float scale=2.*tan(radians(uCamFov>1.?uCamFov:35.)*.5);
+ if(uCamMode==1)st=st*.4+vec2(-.093,.063);
+ vec3 c=vec3(0.);
+ int samples=uCamMode==1?2:4;
+ for(int i=0;i<samples;i++){
+   vec2 offset=samples==2?vec2(.245,.12)*(2.*float(i)-1.):mat2(.4,.2,-.2,.4)*(vec2(i%2,i/2)-.5);
+   vec2 uv=st+offset*(uCamMode==1?.4:1.)/max(1.,uResolution.y);
+   c+=furRender(ro,normalize(fw+scale*(uv.x*rt+uv.y*cross(rt,fw))),furSpecDefault());
+ }
+ c/=float(samples);
+ if(uLightMode==1||uColorMode==1)c=vec3(dot(c,vec3(.213,.715,.072)));
+ c=max(c,vec3(.021));
+ if(uDebugMode==0&&uColorMode!=2){
+  vec3 high=max(c-.64,vec3(0.));
+  c=min(c,vec3(.64))+.35*(1.-exp(-high/.35));
+ }
+ fragColor=vec4(c,1.);
 }

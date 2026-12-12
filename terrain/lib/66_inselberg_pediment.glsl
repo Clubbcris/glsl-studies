@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-66-inselberg-pediment
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT).
 // ACES fitted transform by Stephen Hill, published in Baking Lab (MIT).
 // SDF primitives, smooth minimum, Voronoi edge distance, and tetrahedral normals
@@ -158,25 +159,23 @@ const float HAZE = 1550.0;
 const vec2 DOME_CTR = vec2(18.0, 126.0);
 
 // Three isolated jointed granite tors standing on the gently sloping pediment
-const vec2 TOR1_CTR = vec2(-21.0,  16.0); // Hero foreground-left castle kopje tor
-const vec2 TOR2_CTR = vec2( 42.0,  38.0); // Midground-right perched corestone tor
-const vec2 TOR3_CTR = vec2(-52.0,  68.0); // Mid-left low fractured nubbin tor
+const vec2 TOR1_CTR = vec2(-8.0,  -8.0); // Hero foreground-left castle kopje tor
+const vec2 TOR2_CTR = vec2( 47.0,  23.0); // Midground-right perched corestone tor
+const vec2 TOR3_CTR = vec2(-68.0,  57.0); // Mid-left low fractured nubbin tor
 
 // Braided radial sheetwash rill & gravel fan network sweeping downslope from the bornhardt piedmont angle
 vec2 sheetwashField(vec2 p) {
   vec2 d = p - DOME_CTR;
   float r = length(d);
-  float ang = atan(d.y, d.x + 1e-4);
-
-  vec2 qFlow = vec2(ang * 24.0, r * 0.028);
-  float w1 = 1.0 - abs(sin(qFlow.x + 2.8 * fbm3(p * 0.026 + vec2(3.1, -1.7)) + qFlow.y));
-  float w2 = 1.0 - abs(sin(qFlow.x * 1.9 - 2.3 * fbm3(p * 0.055 - vec2(4.2, 2.8)) - qFlow.y * 1.6));
-  float w3 = 1.0 - abs(sin(qFlow.x * 3.6 + 1.8 * vnoise(p * 0.12)));
-  float braid = 0.46 * w1 + 0.34 * w2 + 0.20 * w3;
-  float rill = smoothstep(0.56, 0.88, braid);
-
-  float lobe = fbm3(vec2(ang * 3.5, r * 0.015) + vec2(1.4, -2.6));
-  float fan = smoothstep(0.28, 0.72, lobe + 0.30 * rill);
+  // Distributary channels wander around bars.
+  vec2 w=p+vec2(17.,9.)*(fbm3(ROT*p*.052)-.5);
+  float bar=fbm3(w*vec2(.093,.025)+vnoise(p*.31)*.21);
+  float course=d.x+.118*r-.42*max(0.,r-143.)+19.*(fbm3(p*.031)-.54)+2.*vnoise(w*.21);
+  float width=2.+4.*vnoise(p*.071)+.023*max(r-78.,0.);
+  float trunk=1.-band(.32,1.,abs(course)/width);
+  float branch=1.-band(.1,.93,abs(course+9.+.16*(r-150.)+9.*bar)/(width*.55));
+  float fan=sat(.45*vnoise(p*.019)+.55*bar+.36*(trunk+branch));
+  float rill=sat(.82*max(trunk,branch)+.7*band(.48,.73,bar)-.2*vnoise(p*.74));
   return vec2(rill, fan);
 }
 
@@ -192,7 +191,7 @@ float pedimentBedrockMask(vec2 p) {
 
   vec2 sw = sheetwashField(p);
   float rockNoise = fbm3(p * 0.028 + vec2(-2.1, 4.7));
-  float pavement = smoothstep(0.56, 0.74, rockNoise - 0.24 * sw.x);
+  float pavement = smoothstep(0.61, 0.77, rockNoise - 0.24 * sw.x);
 
   // Braided sheetwash gravel fans sweeping radially off the pediment apron across the foreground basin
   float washCut = smoothstep(0.42, 0.86, sw.x) * (1.0 - 0.62 * nearPiedmont);
@@ -200,6 +199,21 @@ float pedimentBedrockMask(vec2 p) {
   return sat(raw - 0.60 * washCut);
 }
 
+// Embedded clasts. Each footprint tapers out before its cell boundary.
+float clasts(vec2 p,float pitch,float cover){
+  vec2 q=p/pitch;
+  vec2 id=floor(q);
+  float seed=hash(id+28.);
+  vec2 a=fract(q)-.5-.41*(hash2(id)-.5);
+  float turn=5.7*hash(id+104.);
+  a=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*a;
+  float rad=.069+.215*seed*seed;
+  float d=max(length(a*vec2(1.,1.08+.76*hash(id+17.))),abs(a.y-.33*a.x)*1.49);
+  float tilt=hash(id-81.);
+  float h=min(.36+.53*tilt-(.19+.46*tilt)*a.x/rad,(1.48+1.1*seed)*(1.-d/rad));
+  h=min(h,.72+(.68-.66*tilt)*a.y/rad);
+  return pitch*rad*.64*max(0.,h)*band(.27,.79,hash(id-7.)+cover-.47);
+}
 // Identifiable concave-upward sloping pediment + graded bedrock/talus outwash aprons beneath dome & tors
 float pedimentHeight(vec2 p) {
   vec2 d = p - DOME_CTR;
@@ -223,37 +237,49 @@ float pedimentHeight(vec2 p) {
   float torRamp3 = 1.25 * exp(-sq(length(p - TOR3_CTR) /  8.5)) * (0.78 + 0.22 * fbm3(p * 0.15 - 2.4));
 
   // Partially embedded outwash talus boulders & coarse spalled scree seated in the piedmont & tor aprons
-  float talusZone = sat(exp(-sq((rDomeEll - 0.96) / 0.32))
+  // Irregular sectors of active spalling, with denuded rock in between.
+  float source=fbm3(p*.066+vec2(-1.,3.));
+  float talusZone = sat(band(.31,.65,source)*exp(-sq((rDomeEll - .84-.28*source) / (.09+.31*source)))
                   + 0.75 * exp(-sq((length(p - TOR1_CTR) - 7.8) / 4.2))
                   + 0.70 * exp(-sq((length(p - TOR2_CTR) - 6.8) / 3.8))
                   + 0.65 * exp(-sq((length(p - TOR3_CTR) - 6.5) / 3.6)));
   float talusBump = 0.0;
   if (talusZone > 0.03) {
-    vec3 tv = voronoi2(p * 0.38 + vec2(2.1, -4.3));
+    vec3 tv = voronoi2(p * 0.32 + .83*fbm3(p*.19) + vec2(2.1, -4.3));
     float blk = (1.0 - smoothstep(0.10, 0.42, tv.x)) * smoothstep(0.32, 0.78, tv.z);
-    talusBump = 0.95 * blk * talusZone * (0.65 + 0.35 * vnoise(p * 1.4));
+    talusBump = (.2+1.04*source)*blk*talusZone * (0.65 + 0.35 * vnoise(p * 1.4));
   }
 
   // Broad, gentle meandering sheetwash rills strictly in gravel fans (no sharp isolated dash-slits!)
   vec2 sw = sheetwashField(p);
   float bedM = pedimentBedrockMask(p);
-  float gravelOnly = smoothstep(0.55, 0.08, bedM);
-  float rillCut = -0.055 * sw.x * gravelOnly * smoothstep(64.0, 102.0, r);
-  float barLift =  0.095 * (1.0 - sw.x) * sw.y * gravelOnly * smoothstep(64.0, 102.0, r);
-  float rockLip =  0.08  * smoothstep(0.28, 0.88, bedM);
+  float gravelOnly = (1.-band(.08,.55,bedM));
+  float rillCut = -0.34 * sw.x * gravelOnly * smoothstep(64.0, 102.0, r);
+  float barLift =  0.24 * (1.0 - sw.x) * sw.y * gravelOnly * smoothstep(64.0, 102.0, r);
+  float rockLip =  0.26  * smoothstep(0.28, 0.88, bedM);
 
   // Distant desert inselbergs & arid mountain silhouettes along the far horizon (> 280 m)
-  float farMask = smoothstep(260.0, 480.0, r);
+  float farMask = smoothstep(310.0, 530.0, r);
   float farKopjes = 0.0;
   if (farMask > 0.0001) {
     float n1 = fbm3(p * 0.0030 + vec2(5.4, -2.8));
     float n2 = fbm3(p * 0.0074 - vec2(4.1, 7.3));
     float domes = pow(sat((n1 - 0.45) * 2.2), 1.65) * 96.0;
     float ridges = pow(sat((n2 - 0.49) * 2.4), 1.45) * 32.0;
-    farKopjes = farMask * (domes + ridges);
+    farKopjes = farMask * (.92*domes + 1.38*ridges + 24.*fbm3(p*.016)+ 64.*band(650.,1020.,r)*fbm3(p*.006));
   }
 
-  return conc + gentleUndul + domeRamp + torRamp1 + torRamp2 + torRamp3 + talusBump
+  float scatter=0.;
+  if(r<320.){
+    float pack=.58*exp(-sq(length(p-vec2(33.4,-44.8))/6.))+1.65*fbm3(p*.115)-.38+.54*talusZone-.57*sw.x;
+    scatter=clasts(ROT*p,3.9,pack-.255)+clasts(p+3.,1.29,pack)+clasts(ROT*p+.1,.57,pack-.04);
+    if(r>92.){
+      float lag=band(.14,.71,pack+.21*sw.x);
+      scatter+=band(92.,108.,r)*clasts(ROT*ROT*p+1.7,.247,.22+.69*lag);
+    }
+    scatter*=(1.-band(173.,266.,r))*(1.-.77*bedM);
+  }
+  return scatter+.054*fbm3(p*.91)+.35*fbm3(p*.22)+conc + gentleUndul + domeRamp + torRamp1 + torRamp2 + torRamp3 + talusBump
        + rillCut + barLift + rockLip + farKopjes;
 }
 
@@ -261,20 +287,21 @@ float pedimentHeight(vec2 p) {
 // stepped exfoliation slabs, and partially embedded piedmont talus blocks!
 // Returns vec2(signedDist, exfoliationEdgeMask)
 vec2 sdBornhardt(vec3 p) {
-  float pedBase = pedimentHeight(DOME_CTR) - 6.0;
+  float pedBase = 26.0 - 6.0;
   vec3 q = p - vec3(DOME_CTR.x, pedBase, DOME_CTR.y);
 
   float boundR = length(q) - 134.0;
   if (boundR > 16.0) return vec2(boundR, 0.0);
 
   // Outward basal flare so dome walls widen smoothly into rooted graded bedrock ramps (NEVER curving inward!)
-  float baseFlare = 1.0 + 0.42 * exp(-max(q.y + 4.0, 0.0) * 0.082);
+  float baseFlare = 1.0 + (.25+.18*vnoise(q.xz*.054)) * exp(-max(q.y + 12.0, 0.0) * 0.066);
   float hNorm = sat(max(q.y, 0.0) / 68.0);
 
   // Asymmetric plutonic whaleback dome (Spitzkoppe-inspired steep sculpted crown + flared basal buttresses)
   vec3 qMain = q;
+  qMain.x += 0.33*q.y + 4.8*vnoise(q.yz*.046);
   qMain.xz = (mat2(0.92, -0.39, 0.39, 0.92) * qMain.xz) / baseFlare;
-  vec3 rMain = vec3(50.0 - 14.0 * hNorm, 70.0, 37.0 - 8.0 * hNorm);
+  vec3 rMain = vec3(52.0 - 5.0 * hNorm, 76.0, 41.0 - 6.0 * hNorm);
   float dMain = sdEllipsoid(qMain - vec3(4.0, 2.0, 0.0), rMain) * baseFlare;
 
   // Long sweeping left whaleback granite ridge descending into the pediment ramp
@@ -283,9 +310,9 @@ vec2 sdBornhardt(vec3 p) {
   float dLeft = sdEllipsoid(qLeft, vec3(42.0, 35.0, 27.0));
 
   // Steep craggy right granite buttress nose flaring into right piedmont ramp
-  vec3 qRight = q - vec3(46.0, -3.0, -8.0);
+  vec3 qRight = q - vec3(40.0, -7.0, -12.0);
   qRight.xz = (mat2(0.82, 0.57, -0.57, 0.82) * qRight.xz) / (1.0 + 0.35 * exp(-max(q.y + 2.0, 0.0) * 0.095));
-  float dRight = sdEllipsoid(qRight, vec3(29.0, 46.0, 25.0));
+  float dRight = sdEllipsoid(qRight, vec3(25.0, 26.0, 26.0));
 
   // Sweeping lower front-left & front-right bedrock buttress spurs anchoring the dome into the pediment
   vec3 qSpurL = q - vec3(-24.0, -6.0, -34.0);
@@ -296,13 +323,37 @@ vec2 sdBornhardt(vec3 p) {
   qSpurR.xz = mat2(0.84, -0.54, 0.54, 0.84) * qSpurR.xz;
   float dSpurR = sdEllipsoid(qSpurR, vec3(24.0, 14.0, 17.0));
 
-  float dCore = smin(dMain, smin(dLeft, dRight, 11.0), 9.5);
+  // Two joints truncate the summit above the eastern scar.
+  float plane=dot(q,vec3(.72,.68,-.12))-45.;
+  dMain=-smin(-dMain,-plane,5.);
+  dMain=-smin(-dMain,68.-dot(q,vec3(-.23,.95,.15)),4.);
+  vec3 fin=q-vec3(32.,11.,-21.);
+  fin.x+=.37*fin.y+1.27*vnoise3(q*.057);
+  fin.z+=.14*fin.x;
+  float spur=sdEllipsoid(fin,vec3(18.,31.,19.));
+  float dCore=smin(dMain,smin(min(dLeft,spur),dRight,7.),6.);
   dCore = smin(dCore, smin(dSpurL, dSpurR, 10.0), 8.5);
 
   // Crisp granite buttress fluting & ridged rock shoulders
-  float flute = 2.6 * (ridge3(q * vec3(0.055, 0.022, 0.055) + vec3(1.2, 0.4, -2.3)) - 0.42);
+  float flute = 1.45 * (ridge3(q * vec3(0.055, 0.022, 0.055) + vec3(1.2, 0.4, -2.3)) - 0.42);
   float crag  = 1.15 * (ridge3(q * 0.13 - vec3(3.1, 1.7, 2.4)) - 0.45);
-  dCore += flute + crag;
+  // Oblique joint set. Deep weathering follows two master fractures.
+  vec3 f=q+vec3(flute,crag,flute)*.55;
+  float seam=f.x+.38*f.y-.18*f.z;
+  float erosionOffset=vnoise3(q*.097);
+  float cleft=min(abs(seam+8.+.034*f.y+1.65*vnoise3(q*.086))+5.*band(29.,60.,f.y),
+                  abs(seam-34.+.13*f.y+1.76*erosionOffset)+7.*(1.-band(9.,27.,f.y)+band(27.,44.,f.y)));
+  float erosion=vnoise3(f*vec3(.062,.037,.051)+4.);
+  float ribs=abs(vnoise3(f*vec3(.17,.047,.14))-.48);
+  dCore+=.57*(1.-band(.01,.11,ribs))*band(.28,.72,erosion)
+        +.32*ridge3(f*.39)+1.5*abs(erosion-.42);
+
+  // Fracture dies out where the east buttress curves away.
+  cleft+=band(21.,37.,q.x)*(.23+2.8*band(.22,.67,erosion));
+  float split=1.-band(.12,1.15,cleft);
+  dCore += flute + .48*crag + (1.2+1.65*erosion)*exp(-cleft*.65) + .48*split
+         + (2.3-1.46*band(5.,26.,q.x))*abs(vnoise3(q*vec3(.086,.025,.073))-.46);
+
 
   // OVERLAPPING DISCONTINUOUS CONCENTRIC EXFOLIATION SLABS (Spitzkoppe-style peeling granite shells):
   float warpA = 7.5 * (fbm3(q.xz * 0.024 + vec2(1.1, -2.3)) - 0.5) + 2.4 * (ridge3(q * 0.08) - 0.5);
@@ -321,43 +372,44 @@ vec2 sdBornhardt(vec3 p) {
   float slab2 = smoothstep(-0.4, 1.2, arch2) * (1.0 - smoothstep(13.0, 22.0, arch2)) * az2;
   float slab3 = smoothstep(-0.4, 1.1, arch3) * az3;
 
-  float dFinal = dCore - (2.15 * slab1 + 1.80 * slab2 + 1.45 * slab3);
+  vec3 shelf=vec3(az1,az2,az3)*smoothstep(vec3(.39),vec3(.65),vec3(vnoise3(q*.052),vnoise3(q*.037+11.),vnoise3(q*.035-5.)));
+  float dFinal = dCore - dot(vec3(slab1,slab2,slab3),shelf*1.37*band(.27,.58,erosion));
 
   float e1 = exp(-sq(arch1 / 1.1)) * az1;
   float e2 = exp(-sq(arch2 / 1.0)) * az2;
   float e3 = exp(-sq(arch3 / 0.9)) * az3;
-  float exEdge = sat(e1 + e2 + e3);
+  float exEdge = sat(dot(vec3(e1,e2,e3),shelf)*band(.27,.58,erosion));
 
   // Partially embedded spalled exfoliation blocks & talus slabs deeply seated in the piedmont outwash apron
-  vec3 t1 = p - vec3(-16.0, pedimentHeight(vec2(-16.0, 74.0)) + 0.7, 74.0);
+  vec3 t1 = p - vec3(-16.0, 12.6 + 0.7, 74.0);
   t1.xz = mat2(0.84, 0.54, -0.54, 0.84) * t1.xz;
   t1.xy = mat2(0.94, 0.34, -0.34, 0.94) * t1.xy;
   float dTal1 = sdRoundBox(t1, vec3(4.2, 1.5, 2.8), 0.55) + 0.45 * (ridge3(t1 * 0.52) - 0.4);
 
-  vec3 t2 = p - vec3(-9.5, pedimentHeight(vec2(-9.5, 68.0)) + 0.35, 68.0);
+  vec3 t2 = p - vec3(-9.5, 12.6 + 0.35, 68.0);
   t2.xz = mat2(0.68, -0.73, 0.73, 0.68) * t2.xz;
   float dTal2 = sdRoundBox(t2, vec3(2.6, 1.0, 1.9), 0.42) + 0.36 * (ridge3(t2 * 0.62) - 0.4);
 
-  vec3 t3 = p - vec3(32.0, pedimentHeight(vec2(32.0, 76.0)) + 0.65, 76.0);
+  vec3 t3 = p - vec3(32.0, 12.6 + 0.65, 76.0);
   t3.xz = mat2(0.76, -0.65, 0.65, 0.76) * t3.xz;
   t3.yz = mat2(0.95, -0.31, 0.31, 0.95) * t3.yz;
   float dTal3 = sdRoundBox(t3, vec3(3.8, 1.35, 2.5), 0.50) + 0.42 * (ridge3(t3 * 0.55) - 0.4);
 
-  vec3 t4 = p - vec3(12.0, pedimentHeight(vec2(12.0, 72.0)) + 0.30, 72.0);
+  vec3 t4 = p - vec3(12.0, 12.6 + 0.30, 72.0);
   t4.xz = mat2(0.91, 0.41, -0.41, 0.91) * t4.xz;
   float dTal4 = sdRoundBox(t4, vec3(3.1, 0.95, 2.2), 0.44) + 0.38 * (ridge3(t4 * 0.60) - 0.4);
 
-  vec3 t5 = p - vec3(-36.0, pedimentHeight(vec2(-36.0, 80.0)) + 0.55, 80.0);
+  vec3 t5 = p - vec3(-36.0, 12.6 + 0.55, 80.0);
   t5.xz = mat2(0.72, -0.69, 0.69, 0.72) * t5.xz;
   float dTal5 = sdRoundBox(t5, vec3(3.4, 1.25, 2.3), 0.48) + 0.40 * (ridge3(t5 * 0.56) - 0.4);
 
-  vec3 t6 = p - vec3(48.0, pedimentHeight(vec2(48.0, 84.0)) + 0.45, 84.0);
+  vec3 t6 = p - vec3(48.0, 12.6 + 0.45, 84.0);
   t6.xz = mat2(0.88, 0.47, -0.47, 0.88) * t6.xz;
   float dTal6 = sdRoundBox(t6, vec3(3.2, 1.15, 2.2), 0.46) + 0.38 * (ridge3(t6 * 0.58) - 0.4);
 
   float dTal = min(min(dTal1, dTal2), min(min(dTal3, dTal4), min(dTal5, dTal6)));
   dFinal = smin(dFinal, dTal, 1.4);
-  return vec2(dFinal * 0.72, exEdge);
+  return vec2(dFinal * 0.61, exEdge);
 }
 
 // Irregular spheroidally-weathered granite corestone block with crisp angular rock cleavage facets
@@ -367,17 +419,25 @@ float sdCorestone(vec3 p, vec3 ctr, vec3 halfSize, float roundR, float yaw, floa
   q.xz = mat2(cy, -sy, sy, cy) * q.xz;
   float ct = cos(tilt), st = sin(tilt);
   q.xy = mat2(ct, -st, st, ct) * q.xy;
-  float d = sdRoundBox(q, halfSize, roundR);
+  vec3 w=q;
+  w.x+=(.16+.25*sin(seed))*q.y+.16*q.z;
+  w.y+=.14*q.z;
+  float d=sdRoundBox(w,halfSize+.38*roundR,roundR*.59);
+  vec3 a=w/(halfSize+roundR);
+  float facet=max(dot(a,vec3(.62,.63,-.32)),dot(a,vec3(-.56,.51,-.48)));
+  d=max(d,(facet-1.03)*min(halfSize.x,halfSize.y));
+  float vein=abs(q.x-.4*q.y+.2*q.z+sin(seed*18.)+.31*vnoise3(p*1.25)+.07*vnoise3(p*6.));
+  d+=.057*(1.-band(.012,.085,vein))*band(.29,.63,vnoise3(p*.79));
   // Crisp multi-scale granite rock cleavage facets (never smooth dough!)
-  float warp = 0.44 * (ridge3(q * 0.52 + seed * 5.3) - 0.42)
-             + 0.16 * (vnoise3(q * 2.1 - seed * 3.1) - 0.5);
-  return d + warp;
+  float warp = 0.24 * (ridge3(w * 0.52 + seed * 5.3) - 0.42)
+             + 0.105 * (vnoise3(w * 1.56 - seed * 3.1) - 0.5);
+  return d + warp + .023*ridge3(w*4.2);
 }
 
 // Isolated spheroidally-weathered jointed granite tor (castle kopje / stacked woolsack corestones)
 // Rooted into a flared whaleback granite bedrock plinth surrounded by partially embedded talus corestones!
 vec2 sdJointedTor(vec3 p, vec2 ctr, float scale, float rotAng, float seed) {
-  float baseY = pedimentHeight(ctr) - 0.65;
+  float baseY = (seed<2.?7.7:seed<3.?10.6:9.4) - 0.65;
   vec3 q = p - vec3(ctr.x, baseY, ctr.y);
 
   float boundR = length(q - vec3(0.0, 3.8 * scale, 0.0)) - 16.5 * scale;
@@ -395,11 +455,11 @@ vec2 sdJointedTor(vec3 p, vec2 ctr, float scale, float rotAng, float seed) {
   float b2 = sdCorestone(qs, vec3( 1.9, 1.25, -0.3), vec3(2.0, 1.25, 1.8), 0.54, -0.18, -0.05, seed + 2.3);
   float b3 = sdCorestone(qs, vec3(-0.3, 1.05, -2.5), vec3(1.8, 1.05, 1.4), 0.50,  0.32,  0.06, seed + 3.7);
 
-  float m1 = sdCorestone(qs, vec3(-1.4, 3.85,  0.5), vec3(1.85, 1.05, 1.65), 0.62, -0.10,  0.07, seed + 5.1);
-  float m2 = sdCorestone(qs, vec3( 1.7, 3.45, -0.4), vec3(1.55, 0.95, 1.45), 0.56,  0.22, -0.08, seed + 6.4);
+  float m1 = sdCorestone(qs, vec3(-2.03, 3.82,  0.5), vec3(1.37, 1.31, 1.74), 0.62, -0.10,  0.07, seed + 5.1);
+  float m2 = sdCorestone(qs, vec3( 1.19, 3.21, -0.4), vec3(1.74, 0.69, 1.55), 0.42,  0.12, -0.29, seed + 6.4);
 
-  float c1 = sdCorestone(qs, vec3(-0.5 + 0.55 * sin(seed * 4.0), 5.95, 0.25),
-                         vec3(1.55, 0.92, 1.35), 0.64, 0.16, 0.11, seed + 8.2);
+  float c1 = sdCorestone(qs, vec3(-1.59 + 0.35 * sin(seed * 4.0), 5.69, 0.38),
+                         vec3(2.41, 0.58, 1.76), 0.54, 0.21, -0.19, seed + 8.2);
 
   // Partially embedded outwash/talus corestones half-buried in the flared plinth & pediment apron
   float f1 = sdCorestone(qs, vec3(-5.8, 0.55, -2.1), vec3(1.55, 0.95, 1.25), 0.50, -0.45, -0.14, seed + 9.7);
@@ -407,6 +467,17 @@ vec2 sdJointedTor(vec3 p, vec2 ctr, float scale, float rotAng, float seed) {
   float f3 = sdCorestone(qs, vec3( 1.6, 0.22, -5.2), vec3(1.45, 0.78, 1.15), 0.46, -0.28,  0.12, seed + 12.8);
   float f4 = sdCorestone(qs, vec3(-2.8, 0.18,  4.8), vec3(1.30, 0.72, 1.10), 0.44,  0.64, -0.10, seed + 14.3);
 
+  // Differential stripping leaves a low broken pavement to the west
+  // and a single leaning remnant on the eastern bench.
+  if(seed>3.){
+    c1=m1=m2=100.;
+    b1=sdCorestone(qs,vec3(-3.,.72,.3),vec3(3.6,.88,1.7),.55,.59,-.23,seed);
+    b2+=.36;
+  }else if(seed>2.){
+    m1=m2=c1=b3=100.;
+    b2=sdCorestone(qs,vec3(1.6,2.1,.7),vec3(.94,2.7,1.36),.48,.37,.36,seed);
+    b1=sdCorestone(qs,vec3(-1.,.61,-.71),vec3(2.,.84,2.3),.48,-.33,.09,seed);
+  }
   float d1 = b1, d2 = 1e5;
   float cand;
   cand = b2; if (cand < d1) { d2 = d1; d1 = cand; } else d2 = min(d2, cand);
@@ -421,7 +492,9 @@ vec2 sdJointedTor(vec3 p, vec2 ctr, float scale, float rotAng, float seed) {
 
   float gap = d2 - d1;
   float crevice = 1.0 - smoothstep(0.02, 0.52, gap);
-  float dFinal = smin(d1, plinth, 1.15);
+  // undercut along basal moisture line
+  float notch=.25*exp(-sq((qs.y-.92+.29*vnoise3(qs))/.42));
+  float dFinal=smin(d1+notch,plinth,.12);
   return vec2(dFinal * scale * 0.74, crevice);
 }
 
@@ -431,22 +504,33 @@ vec4 mapScene(vec3 p) {
   float dPed = (p.y - pedH) * 0.86;
 
   vec2 born = sdBornhardt(p);
-  vec2 t1 = sdJointedTor(p, TOR1_CTR, 1.18,  0.38, 1.3);
+  vec2 t1 = sdJointedTor(p, TOR1_CTR, 1.18,  -0.16, 1.3);
   vec2 t2 = sdJointedTor(p, TOR2_CTR, 0.94, -0.82, 2.7);
   vec2 t3 = sdJointedTor(p, TOR3_CTR, 0.86,  1.15, 4.1);
 
+  // Fallen flakes at the downstream tip of the bedrock bench.
+  vec3 fl=p-vec3(33.4,4.87,-44.8);
+  float pile=length(fl)-6.;
+  if(pile<3.){
+    float a=sdCorestone(fl,vec3(0.),vec3(1.44,.59,1.19),.24,-.4,-.23,8.);
+    float b=sdCorestone(fl,vec3(-1.88,-.25,-1.14),vec3(.84,.41,.73),.12,.3,.24,2.);
+    float c=sdCorestone(fl,vec3(.88,-.03,-1.64),vec3(.57,.5,.49),.12,.39,.61,4.);
+    float e=sdCorestone(fl,vec3(-3.94,-.47,-.47),vec3(.55,.34,.82),.14,-.4,-.32,7.);
+    pile=.69*min(min(a,b),min(c,e));
+  }
+  if(pile<t1.x)t1=vec2(pile,0.);
   float dTor = t1.x;
   float jTor = t1.y;
   if (t2.x < dTor) { dTor = t2.x; jTor = t2.y; }
   if (t3.x < dTor) { dTor = t3.x; jTor = t3.y; }
 
-  // Broad concave bedrock fillet grounding bornhardt (k = 4.6 m) & isolated tors (k = 2.0 m) into the pediment!
+  // Broad concave bedrock fillet grounding bornhardt (k = 4.6 m) & isolated tors (k = 0.148 m) into the pediment!
   float dBornPed = smin(dPed, born.x, 4.6);
-  float d = smin(dBornPed, dTor, 2.0);
+  float d = smin(dBornPed, dTor, .148);
 
   float matClass = 0.0;
   if (born.x < dPed + 1.8 && born.x <= dTor + 0.1) matClass = 1.0;
-  else if (dTor < dPed + 0.95) matClass = 2.0;
+  else if (dTor < dPed + 0.03) matClass = 2.0;
 
   return vec4(d, matClass, born.y, jTor);
 }
@@ -459,14 +543,14 @@ float mapDist(vec3 p) {
 float calcContactAO(vec3 p, vec3 n) {
   float occ = 0.0;
   float w = 1.0;
-  const float radii[5] = float[5](0.55, 1.45, 3.2, 6.5, 12.0);
+  const float radii[5] = float[5](0.17, .52, 1.6, 4.5, 11.0);
   for (int i = 0; i < 5; i++) {
     float h = radii[i];
     float d = mapDist(p + n * h);
     occ += sat((h - d) / h) * w;
     w *= 0.62;
   }
-  return sat(1.0 - 0.62 * occ);
+  return sat(1.0 - 0.43 * occ);
 }
 
 // Tetrahedral SDF normals (Inigo Quilez, MIT — unit-sign k)
@@ -482,6 +566,7 @@ vec3 calcNormal(vec3 p, float e) {
 
 // Sparse xerophytic desert scrub & dry bunchgrass strictly rooted in transported sheetwash gravel!
 // Airy multi-stem branching silhouette with sky/gravel gaps between twigs (never solid green lumps).
+vec3 eyePosition;
 struct ScrubHit {
   bool hit;
   float t;
@@ -489,17 +574,19 @@ struct ScrubHit {
   vec3 normal;
   vec3 albedo;
   float species;
+  float coverage;
 };
 
 ScrubHit tracePedimentScrub(vec3 ro, vec3 rd, float tMax, float animAngle) {
   ScrubHit best;
   best.hit = false;
+  best.coverage=0.;
   best.t = min(tMax, 110.0);
   best.species = 0.0;
 
   if (ro.y > 46.0 && rd.y > -0.05) return best;
 
-  const float CELL = 5.4;
+  const float CELL = 2.87;
   vec2 p0 = ro.xz;
   vec2 d2 = rd.xz;
   if (length(d2) < 1e-4) return best;
@@ -510,12 +597,12 @@ ScrubHit tracePedimentScrub(vec3 ro, vec3 rd, float tMax, float animAngle) {
   vec2 tDelta = CELL * invD;
 
   float tCurr = 0.0;
-  for (int iter = 0; iter < 24; iter++) {
+  for (int iter = 0; iter < 58; iter++) {
     if (tCurr > best.t) break;
 
     float h0 = hash(cell + vec2(13.7, -4.2));
-    if (h0 > 0.44) {
-      vec2 jitter = 0.16 + 0.68 * hash2(cell + vec2(3.1, 9.4));
+    if (h0 > 0.23) {
+      vec2 jitter = 0.19 + 0.62 * hash2(cell + vec2(3.1, 9.4));
       vec2 rootXZ = (cell + jitter) * CELL;
       float bedM = pedimentBedrockMask(rootXZ);
       float rDome = length(rootXZ - DOME_CTR);
@@ -523,60 +610,58 @@ ScrubHit tracePedimentScrub(vec3 ro, vec3 rd, float tMax, float animAngle) {
       float rT2 = length(rootXZ - TOR2_CTR);
       float rT3 = length(rootXZ - TOR3_CTR);
       vec2 sw = sheetwashField(rootXZ);
-      float suit = smoothstep(0.42, 0.10, bedM) * smoothstep(0.20, 0.64, sw.x + 0.42 * sw.y)
+      float suit = (1.-band(.10,.42,bedM)) * smoothstep(0.20, 0.64, sw.x + 0.42 * sw.y)
                  * smoothstep(66.0, 80.0, rDome)
                  * smoothstep(9.0, 14.0, rT1) * smoothstep(8.0, 12.5, rT2) * smoothstep(7.5, 11.5, rT3);
-      if (suit > 0.24 && hash(cell + vec2(27.3, 1.9)) < suit * 0.80) {
+      float habitat=fbm3(ROT*rootXZ*.089);
+      suit*=band(.27,.62,habitat+.18*sw.x)*(1.-.73*band(.74,.98,sw.x));
+      if (suit > 0.18 && hash(cell + vec2(27.3, 1.9)) < suit * 1.12) {
         float rootY = pedimentHeight(rootXZ);
         float ageSeed = hash(cell + vec2(41.2, -17.5));
-        float species = step(0.45, hash(cell + vec2(-9.1, 22.8))); // 0 = dry desert stipa grass, 1 = gnarled creosote scrub
+        float species = step(.91-.82*habitat, hash(cell + vec2(-9.1, 22.8))); // 0 = dry desert stipa grass, 1 = gnarled creosote scrub
 
-        float radXZ = mix(0.42 + 0.44 * ageSeed, 0.78 + 0.92 * ageSeed, species);
-        float radY  = mix(0.32 + 0.30 * ageSeed, 0.64 + 0.72 * ageSeed, species);
-        vec2 sway = vec2(cos(animAngle + h0 * TAU), sin(animAngle + h0 * TAU)) * (0.048 * radY);
-        vec3 ctr = vec3(rootXZ.x + sway.x * 0.45, rootY + radY * 0.56, rootXZ.y + sway.y * 0.45);
-        vec3 invR = 1.0 / vec3(radXZ, radY, radXZ);
-
-        vec3 oc = (ro - ctr) * invR;
-        vec3 rds = rd * invR;
-        float a = dot(rds, rds);
-        float b = dot(oc, rds);
-        float c = dot(oc, oc) - 1.0;
-        float disc = b * b - a * c;
-        if (disc > 0.0) {
-          float sqd = sqrt(disc);
-          float t0 = max(0.05, (-b - sqd) / a);
-          float t1 = min(best.t, (-b + sqd) / a);
-          if (t0 < t1) {
-            float dt = (t1 - t0) / 8.0;
-            for (int k = 0; k < 8; k++) {
-              float ts = t0 + (float(k) + 0.5) * dt;
-              vec3 ps = ro + rd * ts;
-              if (ps.y < rootY - 0.02) break;
-              vec3 loc = (ps - ctr) * invR;
-              float r2 = dot(loc, loc);
-              float angS = atan(loc.z, loc.x);
-              // Radiating wispy blades / irregular gnarly desert branches with airy gaps
-              float stems = 0.5 + 0.5 * sin(angS * (species > 0.5 ? 6.0 : 13.0) + h0 * 21.0 + loc.y * 5.0);
-              float twigs = vnoise3(ps * (species > 0.5 ? 6.8 : 11.5) + vec3(h0 * 11.0));
-              float fineLeaf = vnoise3(ps * 18.0 - vec3(h0 * 7.0));
-              float dens = 0.62 * twigs + 0.38 * fineLeaf + 0.24 * stems;
-              float thresh = mix(0.64, 0.72, species) + 0.36 * r2;
-              if (dens > thresh) {
-                best.hit = true;
-                best.t = ts;
-                best.pos = ps;
-                best.normal = normalize(loc * invR + 0.55 * vec3(vnoise3(ps * 11.0) - 0.5, 0.35, vnoise3(ps * 11.0 + 4.2) - 0.5));
-                vec3 grassCol = mix(vec3(0.46, 0.36, 0.17), vec3(0.30, 0.25, 0.14), ageSeed);
-                vec3 scrubCol = mix(vec3(0.17, 0.20, 0.11), vec3(0.27, 0.25, 0.16), ageSeed);
-                float heightFrac = sat((ps.y - rootY) / max(radY * 1.4, 0.1));
-                // Weathered grey-brown woody base transitioning to muted sage/straw tips
-                best.albedo = mix(vec3(0.16, 0.13, 0.10), mix(grassCol, scrubCol, species), smoothstep(0.12, 0.52, heightFrac));
-                best.species = species;
-                break;
-              }
-            }
+        vec3 root=vec3(rootXZ.x,rootY-.045,rootXZ.y);
+        float size=(.29+.96*ageSeed*ageSeed)*(.62+.65*habitat);
+        vec3 o=root-ro;
+        if(length(o-rd*dot(rd,o))<size*1.3){
+        vec3 drift=vec3(.122+.119*sin(animAngle-.33*root.x-.14*root.z)+.026*sin(2.*animAngle-.53*root.x),0.,.03)*size;
+        float crown=.27+.54*hash(cell+12.);
+        float spread=.36+.53*h0;
+        for(int k=0;k<46;k++){
+          vec2 h=hash2(cell+float(k)*.736);
+          float a=TAU*h.x;
+          float fork=hash(cell+floor(float(k)/5.)*1.73);
+          float lean=hash(cell-6.)-.5;
+          a=mix(a,TAU*fork+.74*(h.x-.5),.82*species);
+          float reach=(.22+.78*h.y)*spread;
+          vec3 tip=root+size*vec3(cos(a)*reach+.52*lean,crown*(.62+.68*hash(h*43.))-.14*reach,sin(a)*reach)+drift*(.58+.52*h.y);
+          vec3 elbow=mix(root,tip,.47)+size*vec3(.07*(fork-.5),.21*reach,-.06*h.x)-.31*drift;
+          for(int part=0;part<2;part++){
+          vec3 start=part==0?root:elbow;
+          vec3 axis=(part==0?elbow:tip)-start;
+          vec3 b=axis-rd*dot(rd,axis);
+          float f=sat(-dot(b,start-ro)/max(dot(b,b),.00001));
+          vec3 c=start+f*axis;
+          f=.5*(float(part)+f);
+          float t=dot(c-ro,rd);
+          vec3 d=ro+rd*t-c;
+          float radius=size*(.006+.009*h.y+species*(.014+.029*fork)*band(.32,.68,f))*(1.-.83*band(.78,1.,f));
+          float blur=max(.004,.62*max(t,length(root-eyePosition))/uResolution.y);
+          float opacity=1.-band(radius-blur,radius+blur,length(d));
+          opacity*=min(1.,1.85*radius/blur);
+          if(t>0.&&t<best.t+.95&&t<tMax&&opacity>0.){
+            best.coverage+=opacity*(1.-best.coverage);
+            if(best.hit&&t>best.t)continue;
+            best.hit=true;
+            best.t=t;
+            best.pos=ro+rd*t;
+            best.normal=normalize(d/radius-rd*.64+vec3(0.,.54,0.));
+            vec3 leaf=mix(vec3(.52,.36,.127),mix(vec3(.24,.16,.052),vec3(.138,.19,.078),band(.29,.64,habitat)),species);
+            best.albedo=mix(vec3(.095,.053,.024),leaf*(.54+.82*h.y),f);
+            best.species=species;
           }
+          }
+        }
         }
       }
     }
@@ -599,23 +684,29 @@ vec3 skyColor(vec3 v, vec3 sun, float animAngle, bool neutral, float sunDiskScal
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
 
-  vec3 zenith = vec3(0.048, 0.168, 0.45);
-  vec3 midSky = vec3(0.24, 0.44, 0.71);
-  vec3 horizon = mix(vec3(0.84, 0.73, 0.58), vec3(0.98, 0.75, 0.48), pow(s, 3.0));
-  vec3 c = mix(horizon, midSky, pow(sat(y), 0.42));
+  vec3 zenith = vec3(0.022, 0.117, 0.29);
+  vec3 midSky = vec3(0.102, 0.258, 0.392);
+  vec3 horizon = mix(vec3(0.89, 0.684, 0.47), vec3(0.98, 0.75, 0.48), pow(s, 3.0));
+  vec3 c = mix(horizon, midSky, band(.0,.36,y));
   c = mix(c, zenith, pow(sat(y), 0.90));
 
   c += vec3(0.54, 0.32, 0.13) * pow(s, 5.0) * (1.0 - 0.55 * sat(y));
 
   vec2 q = v.xz / (y + 0.070);
-  q = ROT * q * vec2(0.56, 1.42) + vec2(24.0, 11.0);
-  vec2 drift = vec2(0.18 * cos(animAngle), 0.18 * sin(animAngle));
-  float w1 = fbm3(q * 0.58 + drift);
-  float w2 = fbm3(q * 1.80 - drift * 1.4 + vec2(3.8, -5.1));
-  float cloud = band(0.50, 0.75, 0.66 * w1 + 0.34 * w2) * band(0.02, 0.20, y) * (1.0 - band(0.58, 0.95, y));
-  vec3 cCol = mix(vec3(0.82, 0.78, 0.74), vec3(1.18, 1.00, 0.80), 0.45 + 0.55 * pow(s, 2.0));
-  c = mix(c, cCol, cloud * (neutral ? 0.22 : 0.50));
-
+  q = ROT * q * vec2(.92, 1.24) + vec2(31.21, -7.77);
+  // Two overlapping advected cloud parcels, each dissolves at its reset.
+  float phase=fract(uTime/3.);
+  float density=0.;
+  for(int i=0;i<2;i++){
+    float age=fract(phase+float(i)*.5);
+    vec2 a=q*vec2(2.2,1.48)-vec2(.92,-.39)*(age-.5)+vec2(.33,-.145)*float(i);
+    a+=.52*fbm3(.74*a);
+    a+=.136*fbm3(4.2*a);
+    float mass=.58*fbm3(a)+.28*fbm3(3.12*a)+.14*mix(.5,fbm3(11.7*a),band(.08,.32,y));
+    density+=sq(sin(PI*age))*band(.544,.761,mass);
+  }
+  float cloud=density*band(.055,.21,y);
+  c=mix(c,mix(vec3(.51,.455,.412),vec3(1.58,1.21,.85),band(.14,.56,density)),.69*cloud);
   float aureole = pow(s, 28.0) * 0.38 * sunDiskScale;
   float disc = band(0.9995, 0.99993, s) * 1.35 * sunDiskScale;
   c += vec3(0.95, 0.68, 0.38) * aureole + vec3(1.80, 1.42, 1.00) * disc;
@@ -644,18 +735,18 @@ void main() {
   // Hero: intentional elevated 3/4 oblique pediment vantage revealing the unmistakable concave-upward
   // sloping pediment ramp sweeping radially down from the sharp piedmont angle beneath the granite bornhardt,
   // exposing the beveled granite bedrock apron & tor pedestals against braided golden-ochre sheetwash gravel fans!
-  vec3 eye = vec3(-34.0, 22.0, -52.0);
-  vec3 look = vec3(12.0, 21.0, 96.0);
+  vec3 eye = vec3(29.0, 12.8, -73.0);
+  vec3 look = vec3(6.0, 25.5, 96.0);
   if (camMode == 1) {
     // Close/Macro: tight framing on Tor 1's stacked corestones, beveled granite bedrock plinth,
     // and sharp contact with braided sheetwash gravel & rooted xerophytic scrub
     float ty = pedimentHeight(TOR1_CTR);
-    eye = vec3(-5.0, ty + 3.6, -2.5);
-    look = vec3(-21.0, ty + 3.5, 17.0);
+    eye = vec3(-12.0, ty + 4.45, -29.5);
+    look = vec3(-8.0, ty + 3.65, -8.0);
   } else if (camMode == 2) {
     // Reverse: elevated eastern vista looking across the bornhardt whaleback down the broad pediment & tors
-    eye = vec3(124.0, 48.0, 198.0);
-    look = vec3(-12.0, 16.0, 36.0);
+    eye = vec3(174.0, 68.0, 244.0);
+    look = vec3(-9.0, 31.0, 54.0);
   }
   if (length(uEye - uTarget) > 0.001) {
     eye = uEye;
@@ -670,7 +761,7 @@ void main() {
   eye += uSlide * right;
 
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(1.0, uResolution.y);
-  vec3 v = normalize(fwd + 0.56 * (uv.x * right + uv.y * up));
+  vec3 v = normalize(fwd + 0.485 * (uv.x * right + uv.y * up));
 
   // Dramatic side-raking desert sunlight carving half-lit/half-shadowed sculptural granite relief
   vec3 sun;
@@ -687,7 +778,7 @@ void main() {
     sun = normalize(vec3(0.32, 0.90, -0.29));
   } else {
     // Hero warm golden side-raking sun: left half of bornhardt & tors blaze gold, right half deep cool shadow!
-    sun = normalize(vec3(-0.94, 0.25, 0.23));
+    sun = normalize(vec3(-0.97, 0.275, -0.105));
   }
 
   float t = 0.0, lo = 0.0;
@@ -711,14 +802,14 @@ void main() {
       break;
     }
     vec4 res = mapScene(p);
-    float hitEps = max(0.004, t * (uReference ? 0.0005 : 0.00085));
+    float hitEps = max(0.004, t * (uReference ? 0.00018 : 0.00029));
     if (res.x <= hitEps) {
       hit = true;
       hitInfo = res;
       break;
     }
     lo = t;
-    float minS = (t > 190.0) ? max(0.10, t * (uReference ? 0.0024 : 0.0048)) : (0.42 * hitEps);
+    float minS = (t > 310.0) ? max(0.10, t * (uReference ? 0.0024 : 0.0048)) : (0.38 * hitEps);
     float farBoost = (t > 210.0) ? 1.15 : 1.0;
     t += max(minS, min(res.x * stepMul * farBoost, FAR * 0.030));
   }
@@ -726,7 +817,7 @@ void main() {
   float terrainT = FAR;
   if (hit) {
     float hi = t;
-    if (mapDist(eye + hi * v) > 0.0) hi = min(FAR, t + max(0.02, t * 0.0025));
+    if (mapDist(eye + hi * v) > 0.0) hi = min(FAR, t + max(0.02, t * 0.00094));
     if (mapDist(eye + hi * v) <= 0.0) {
       for (int i = 0; i < 5; i++) {
         float m = 0.5 * (lo + hi);
@@ -739,22 +830,24 @@ void main() {
     hitInfo = mapScene(eye + t * v);
   }
 
+  eyePosition=eye;
   ScrubHit scrub = tracePedimentScrub(eye, v, terrainT, animAngle);
 
   vec3 sunCol = neutral        ? vec3(1.62)
               : lightMode == 2 ? vec3(2.62, 1.46, 0.72)
               : lightMode == 3 ? vec3(2.38, 1.62, 0.94)
               : lightMode == 4 ? vec3(1.72, 1.64, 1.48)
-                               : vec3(2.48, 1.62, 0.92);
+                               : vec3(2.82, 1.81, 1.08);
   vec3 skyAmb = neutral        ? vec3(0.30)
               : lightMode == 2 ? vec3(0.18, 0.28, 0.48)
               : lightMode == 3 ? vec3(0.22, 0.34, 0.56)
-                               : vec3(0.18, 0.30, 0.54);
-  vec3 bounceCol = neutral ? vec3(0.20) : vec3(0.50, 0.32, 0.17);
+                               : vec3(0.154, 0.25, 0.395);
+  vec3 bounceCol = neutral ? vec3(0.20) : vec3(0.41, 0.30, 0.23);
 
   float sunDiskScale = neutral ? 0.15 : (lightMode == 3 ? 0.52 : 0.85);
   vec3 color = skyColor(v, sun, animAngle, neutral, sunDiskScale);
 
+  vec3 leafColor=vec3(0.);
   if (scrub.hit) {
     vec3 p = scrub.pos;
     float vis = 1.0;
@@ -778,11 +871,13 @@ void main() {
 
     float haze = 1.0 - exp(-scrub.t / HAZE);
     vec3 dustCol = mix(vec3(0.76, 0.64, 0.48), skyColor(vec3(v.x, 0.028, v.z), sun, animAngle, neutral, 0.2) * 0.90, 0.48);
-    color = mix(color, dustCol, haze);
+    color = mix(color,mix(vec3(.32,.35,.448),dustCol,band(505.,1380.,length(eye.xz-DOME_CTR)+haze*900.)),haze);
 
     if (uDebug == 1) color = vec3(0.38, 0.78, 0.26) * (0.55 + 0.45 * nd);
     if (uDebug == 2) color = mix(vec3(0.72, 0.95, 0.20), vec3(0.18, 0.85, 0.32), scrub.species) * (0.55 + 0.45 * nd);
-  } else if (hit) {
+    leafColor=color;
+  }
+  if (hit) {
     vec3 p = eye + terrainT * v;
     vec2 q = p.xz;
     float footprint = max(0.0002, terrainT / max(1.0, uResolution.y));
@@ -812,7 +907,7 @@ void main() {
     float jW2 = 1.65 * fbm3(q * 0.075 - vec2(4.7,  1.9));
     float f1 = abs(fract((dot(q, jDir1) + jW1) * 0.13) - 0.5) * 2.0;
     float f2 = abs(fract((dot(q, jDir2) + jW2) * 0.10) - 0.5) * 2.0;
-    float cW = max(0.006, groundPx * 0.085);
+    float cW = max(0.002, groundPx * 0.066);
     float crack1 = (1.0 - smoothstep(cW * 0.4, cW * 1.8, f1)) * smoothstep(0.36, 0.68, fbm3(q * 0.08 + vec2(6.1, -1.2)));
     float crack2 = (1.0 - smoothstep(cW * 0.4, cW * 1.8, f2)) * smoothstep(0.42, 0.72, fbm3(q * 0.09 - vec2(2.8,  5.4)));
     float pedCrack = sat(max(crack1, crack2)) * pedBedMask * (1.0 - band(0.18, 0.65, groundPx));
@@ -828,14 +923,15 @@ void main() {
     // Transported sheetwash gravel & sub-angular feldspathic grus cobble texture
     vec2 radDir = normalize(q - DOME_CTR + vec2(1e-4));
     vec2 crossDir = vec2(-radDir.y, radDir.x);
-    float flowU = dot(q, crossDir);
+    float flowU = q.x+4.*sw.y;
     float flowV = dot(q, radDir);
     float washStreak = fbm3(vec2(flowU * 0.72, flowV * 0.13));
 
     vec3 cobbleV = (fMed > 0.01 && isGravel > 0.01) ? voronoi2(q * 1.75) : vec3(0.5, 0.5, 0.5);
     float cobbleH = (1.0 - smoothstep(0.16, 0.42, cobbleV.x)) * step(0.40, cobbleV.z) * (1.0 - 0.65 * sw.x);
     float pebble = vnoise(q * 5.2 + vec2(washStreak * 1.6, 0.0));
-    float fineGrus = vnoise(q * 15.0);
+    float fineGrus = vnoise(ROT*q * 9.0);
+    float grusDetail=(1.-band(.025,.083,groundPx))*vnoise(ROT*q*26.+.4*pebble);
 
     // Crisp angular granite rock normal perturbation (transforms smooth SDF into rough fractured granite!)
     vec3 rockBump = vec3(
@@ -858,53 +954,66 @@ void main() {
       vnoise(q * 12.5 + vec2(0.0, 0.07)) - vnoise(q * 12.5 - vec2(0.0, 0.07))
     ) * fFine;
 
-    vec3 normal = normalize(macroN + rockBump * (0.42 * fMed) * isRock + gravelBump * (0.38 * fMed) * isGravel);
+    vec3 normal = normalize(macroN + rockBump * (.52 * fMed) * isRock + gravelBump * (.68 * fMed) * isGravel);
 
     // ALBEDO PALETTE:
     // 1. In-situ plutonic granite bedrock (warm Spitzkoppe rose-buff feldspar, pale fresh spall, dark water runnels)
     vec3 freshGranite = vec3(0.75, 0.62, 0.50);
-    vec3 weatheredGranite = mix(vec3(0.56, 0.35, 0.23), vec3(0.42, 0.29, 0.22), 0.55 * gMed + 0.45 * gMacro);
+    vec3 weatheredGranite = mix(vec3(0.59, 0.36, 0.25), vec3(0.32, 0.195, 0.153), 0.55 * gMed + 0.45 * gMacro);
     // Brighten freshly spalled granite right along peeling exfoliation lips (NO dark painted bands!)
     vec3 rockAlb = mix(weatheredGranite, freshGranite, sat(exEdge * 0.56 + 0.20 * (gFine - 0.5)));
 
     // Vertical dark manganese-iron water-runnel streaks (Tintenstriche) running down steep bornhardt flanks
-    float domeAng = atan(q.y - DOME_CTR.y, q.x - DOME_CTR.x);
-    float runnelN = fbm3(vec2(domeAng * 24.0, p.y * 0.016) + vec2(2.1, 0.4)) * 0.65
-                  + 0.35 * vnoise(vec2(domeAng * 64.0, p.y * 0.028));
-    float steepFace = smoothstep(0.78, 0.22, macroN.y) * float(matClass > 0.5 && matClass < 1.5);
-    float runnelMask = smoothstep(0.48, 0.76, runnelN) * steepFace * smoothstep(5.0, 20.0, p.y - pedimentHeight(DOME_CTR));
-    rockAlb = mix(rockAlb, vec3(0.14, 0.12, 0.13), runnelMask * 0.72);
+    vec2 catchment=q-DOME_CTR+vec2(.21,-.06)*(p.y-20.);
+    float domeAng = atan(catchment.y,catchment.x+1.e-4);
+    float runnelN = fbm3(vec2(domeAng * 32.0+gMacro*.32, p.y * 0.036) + vec2(2.1, 0.4)) * 0.65
+                  + 0.35 * vnoise(vec2(domeAng * 77.0+.34*gMed, p.y * 0.028));
+    float steepFace = (1.-band(.19,.88,macroN.y)) * float(matClass > 0.5 && matClass < 1.5);
+    float runnelMask = smoothstep(0.38, 0.7, runnelN) * steepFace * smoothstep(5.0, 20.0, p.y - 26.0);
+    // Drainage collects into broad aprons below weathered lips.
+    float discharge=vnoise3(p*vec3(.094,.018,.082)+.17*gMed);
+    runnelMask*=band(.32,.61,discharge)*(1.-band(.42,.84,groundPx));
+    float stripped=band(.48,.65,vnoise3(p*.069)+.12*(macroN.y-.45)-.22*runnelMask);
+    rockAlb=mix(rockAlb,vec3(.73,.51,.344),stripped*.68);
+    rockAlb=mix(rockAlb,vec3(.084,.073,.079),runnelMask*.87);
 
     // Rich copper-ochre weathered granite patina on isolated tor corestones
     if (matClass > 1.5) {
       vec3 torPatina = mix(vec3(0.48, 0.29, 0.18), vec3(0.68, 0.44, 0.27), smoothstep(0.32, 0.85, macroN.y));
-      rockAlb = mix(rockAlb, torPatina, 0.58);
-      rockAlb *= (1.0 - 0.62 * torJoint);
+      float skin=band(.38,.59,.65*vnoise3(p*.45)+.23*gMacro+.12*gFine+.13*macroN.y);
+      rockAlb=mix(vec3(.26,.164,.117),mix(torPatina,freshGranite,.24),.23+.73*skin);
+      rockAlb *= (1.0 - 0.52 * torJoint);
     }
     // Cooler silver-rose beveled bedrock pediment pavement with crisp hairline fractures & grus-filled seams
     if (matClass < 0.5) {
       vec3 pavCol = mix(vec3(0.38, 0.35, 0.34), vec3(0.55, 0.48, 0.43), 0.60 * gMed + 0.40 * gMacro);
-      rockAlb = mix(pavCol, vec3(0.24, 0.20, 0.17), pedCrack * 0.78);
+      rockAlb = mix(pavCol, vec3(0.24, 0.20, 0.17), pedCrack * 0.49);
     }
+    float rind=band(.32,.7,.52*gMed+.32*ridge3(p*1.7)+.16*gFine);
+    float crystals=vnoise3(p*vec3(18.,23.,16.)+gFine);
+    rockAlb*=mix(vec3(.86,.84,.81),vec3(1.04,1.03,1.06),rind);
+    rockAlb*=1.+.36*(gFine-.5)*fMed+.50*(crystals-.5)*fFine;
     rockAlb *= (0.90 + 0.18 * (micaSparkle - 0.5) * fFine + 0.10 * (gMacro - 0.5));
 
     // 2. Transported sheetwash gravel & feldspathic grus: warm ochre-tan braided gravel bars & bright sandy rills
     float rDome = length(q - DOME_CTR);
     float proxCoarse = 1.0 - smoothstep(60.0, 160.0, rDome);
-    vec3 gravelBar = mix(vec3(0.44, 0.31, 0.19), vec3(0.64, 0.46, 0.28), 0.30 + 0.70 * pebble);
+    vec3 gravelBar = mix(vec3(0.175, 0.087, 0.063), vec3(0.58, 0.335, 0.138), 0.52*sw.y + 0.48 * pebble);
     vec3 rillSand  = mix(vec3(0.70, 0.56, 0.38), vec3(0.80, 0.66, 0.47), washStreak);
     vec3 gravelAlb = mix(gravelBar, rillSand, smoothstep(0.36, 0.80, sw.x));
     vec3 cobbleCol = mix(vec3(0.28, 0.22, 0.18), vec3(0.66, 0.52, 0.38), cobbleV.z);
     gravelAlb = mix(gravelAlb, cobbleCol, cobbleH * fMed * 0.74);
     gravelAlb = mix(gravelAlb, vec3(0.52, 0.37, 0.24), proxCoarse * 0.24 * (1.0 - sw.x));
-    gravelAlb *= (0.86 + 0.22 * (fineGrus - 0.5) * fFine + 0.10 * (washStreak - 0.5));
+    gravelAlb*=1.+(.79*grusDetail-.395*(1.-band(.025,.083,groundPx)))*(.5+pebble);
+    gravelAlb *= (0.84 + 0.59 * (fineGrus - 0.5) * (1.-band(.044,.157,footprint)) + 0.10 * (washStreak - 0.5));
 
+    if(matClass<.5) gravelAlb=mix(gravelAlb,rockAlb*.65,band(.06,.43,1.-macroN.y));
     vec3 albedo = mix(gravelAlb, rockAlb, isRock);
 
     // Soft terrain & tor self-shadowing (prompt.md H.4)
     float vis = 1.0;
-    float reach = 0.28;
-    vec3 shOrig = p + macroN * 0.09;
+    float reach = .029+.11*footprint;
+    vec3 shOrig = p + macroN * (.016+.098*footprint+.24*band(240.,700.,terrainT));
     float shK = (lightMode == 2) ? 14.0 : 10.5;
     for (int i = 0; i < 64; i++) {
       vec3 a = shOrig + sun * reach;
@@ -912,16 +1021,21 @@ void main() {
       if (g <= 0.0) { vis = 0.0; break; }
       vis = min(vis, shK * g / reach);
       if (vis < 0.004 || reach > 290.0) break;
-      reach += clamp(g * 0.58, 0.18 + 0.025 * reach, 2.0 + 0.18 * reach);
+      reach += clamp(g * 0.58, 0.045 + 0.025 * reach, 2.0 + 0.18 * reach);
     }
     vis = sat(vis);
 
-    // Seamless 3.0s drifting arid cloud-shadow modulation
-    vec2 cloudProj = q * 0.0048 + vec2(0.18 * cos(animAngle), 0.18 * sin(animAngle));
-    float cloudShade = 0.87 + 0.13 * band(0.32, 0.72, fbm3(cloudProj + vec2(5.2, -3.1)));
+    // Thin high cloud, nearly clear direct light.
+
+    float cloudShade = .98;
 
     // Broad multi-scale SDF contact AO grounding bornhardt buttresses, talus blocks & tor plinths into the pediment!
     float contactAO = calcContactAO(p, macroN);
+    if(matClass>1.5){
+      float edge=band(.012,.095,p.y-pedimentHeight(q));
+      vec3 pavementTone=mix(vec3(.38,.35,.34),vec3(.55,.48,.43),.60*gMed+.40*gMacro)*(.77+.25*gFine);
+      albedo=mix(pavementTone,albedo,edge);
+    }
     float ao = contactAO * (1.0 - 0.46 * torJoint * float(matClass > 1.5) - 0.08 * exEdge);
     ao *= (0.78 + 0.22 * smoothstep(-0.2, 0.8, macroN.y));
 
@@ -931,7 +1045,11 @@ void main() {
 
     // Modulate direct-to-ambient balance cleanly so broad contact shadows anchor every rock base naturally
     float contactShade = mix(0.62, 1.0, contactAO);
-    vec3 illum = skyAmb * (0.38 + 0.62 * normal.y) * ao
+    if(matClass<.5 && terrainT<116. && pedBedMask<.5){
+      ScrubHit stems=tracePedimentScrub(p+macroN*.014,sun,6.,animAngle);
+      if(stems.hit)vis*=1.-.71*stems.coverage;
+    }
+    vec3 illum = skyAmb * (0.43 + 0.57 * normal.y) * ao
                + bounceCol * (0.62 - 0.38 * normal.y) * (0.45 + 0.55 * vis) * ao
                + sunCol * nd * vis * cloudShade * contactShade;
     color = albedo * illum;
@@ -939,9 +1057,9 @@ void main() {
     // Distinct specular response: crystalline granite feldspar & dark water-runnel sheen vs matte sheetwash gravel
     vec3 hv = normalize(sun - v);
     float nh = max(dot(normal, hv), 0.0);
-    float rockSpec = pow(nh, 34.0) * (0.14 + 0.24 * runnelMask) * isRock * shadowTerm;
-    float micaGlint = pow(nh, 110.0) * band(0.70, 0.90, micaSparkle) * fFine * isRock * 0.62 * shadowTerm;
-    float gravelSpec = pow(nh, 14.0) * 0.045 * isGravel * shadowTerm;
+    float rockSpec = pow(nh, 34.0) * (0.018 + 0.026 * runnelMask) * isRock * shadowTerm;
+    float micaGlint = pow(nh, 110.0) * band(0.70, 0.90, micaSparkle) * fFine * isRock * 0.08 * shadowTerm;
+    float gravelSpec = pow(nh, 14.0) * 0.007 * isGravel * shadowTerm;
     color += sunCol * (rockSpec + micaGlint + gravelSpec);
 
     if (uOpen > 0.5 && uDebug == 0) {
@@ -951,9 +1069,9 @@ void main() {
       color = mix(color, ov * (0.65 + 0.35 * nd), 0.50 * max(cont, contact * (1.0 - float(matClass > 0.5))));
     }
 
-    float haze = 1.0 - exp(-terrainT / HAZE);
+    float haze = 1.0 - exp(-terrainT / HAZE-.00188*max(terrainT-255.,0.));
     vec3 dustCol = mix(vec3(0.76, 0.64, 0.48), skyColor(vec3(v.x, 0.028, v.z), sun, animAngle, neutral, 0.2) * 0.90, 0.48);
-    color = mix(color, dustCol, haze);
+    color = mix(color,mix(vec3(.32,.35,.448),dustCol,band(505.,1380.,length(eye.xz-DOME_CTR)+haze*900.)),haze);
 
     // Diagnostic Mode 1 (Mechanism-specific: Bedrock vs Transported Sheetwash Gravel + Exfoliation & Joints):
     if (uDebug == 1) {
@@ -980,6 +1098,7 @@ void main() {
     color = vec3(float(steps) / float(maxSteps), 0.12, 0.22);
   }
 
+  if(scrub.hit)color=mix(color,leafColor,scrub.coverage);
   if (uDebug == 0) {
     color = aces(color * 1.04);
   }

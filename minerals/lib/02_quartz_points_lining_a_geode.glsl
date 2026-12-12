@@ -32,120 +32,215 @@ float stone(vec2 p) {
     return v+.06*field(octave*p);
 }
 float pixel() { return 2./min(uResolution.x,uResolution.y); }
-float inside(float d,float w) { return 1.-smoothstep(-w,w,d); }
-
-// Intersect the viewing line (x,y,z) with n·point <= offset.
-// Upper and lower bounds on z retain the nearest visible facet.
-void clipPlane(vec2 xy,vec3 n,float offset,inout float top,inout float bottom,inout vec3 face) {
-    float room=offset-dot(xy,n.xy);
-    if(abs(n.z)<.00001) { if(room<0.) bottom=10000.; }
-    else if(n.z>0.) {
-        float z=room/n.z;
-        if(z<top) {top=z;face=n;}
-    } else bottom=max(bottom,room/n.z);
+uniform int uLightMode,uCamMode;
+uniform float uOpen;
+// ACES fit by Krzysztof Narkowicz, see THIRD_PARTY_NOTICES.md.
+vec3 film(vec3 x){return sqrt(clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.));}
+float sat(float x){return clamp(x,0.,1.);}
+float sq(float x){return x*x;}
+vec3 L;
+float rim(vec2 p){
+ vec2 q=p/vec2(1.14,.755);
+ float a=atan(q.y,q.x+1.e-7);
+ return length(q)-.855-.084*cos(3.*a-.6)-.052*sin(4.*a+.1)-.027*cos(7.*a)-.016*sin(10.*a+.7);
 }
-
-float rim(vec2 q){
-    float a=atan(q.y,q.x);
-    return length(q)-(.87+.082*cos(3.*a-.5)+.051*sin(4.*a)+.027*cos(7.*a));
+struct Point{vec3 root,axis,U,V;float w,h,seed;};
+Point growth(vec2 id,float scale,float e,vec2 p){
+ float a=randCell(id+11.),b=randCell(id+52.),s=randCell(id-14.);
+ vec2 inward=-p*vec2(.79,1.54);
+ float wall=smoothstep(-.65,.0,e);
+ vec3 A=normalize(vec3(inward*(.43+wall)+.64*(vec2(randCell(id-1.),randCell(id+6.))-.5),1.-.65*wall));
+ vec3 T=normalize(cross(A,vec3(0,1,0))),B=cross(A,T);
+ float phi=TAU*s;
+ float w=scale*(.29+.42*a);
+ float z=-.39*(1.-exp(4.9*min(0.,e))) - .56*w;
+ return Point(vec3(p,z),A,T*cos(phi)+B*sin(phi),B*cos(phi)-T*sin(phi),w,w*(1.95+1.51*b),s);
 }
-void prism(vec2 id,out vec3 root,out vec3 axis,out float w,out float len){
-    float a=randCell(id+3.),b=randCell(id+19.);
-    vec2 xy=(id+.18+.64*vec2(a,b))/8.;
-    float edge=rim(xy);
-    float basin=sqrt(max(.035,1.-pow(clamp(1.+edge/.87,0.,1.),2.)));
-    root=vec3(xy,-.48*basin+.04*a);
-    axis=normalize(vec3(-xy*(.95+.43*b)+.68*vec2(randCell(id-9.)-.5,a-.5),basin+.14+.41*a));
-    w=(.043+.043*pow(a,1.4))*(.83+.24*smoothstep(-.66,-.22,edge));
-    len=w*(1.28+2.03*b);
+// Plane distances in the crystal's own orthonormal frame.
+void plane(vec3 o,vec3 d,vec3 n,float k,inout float lo,inout float hi,inout vec3 entry,inout vec3 leave){
+ float a=dot(d,n),t=(k-dot(o,n))/(abs(a)<1.e-7?1.e-7:a);
+ if(a<0.){if(t>lo){lo=t;entry=n;}}
+ else if(t<hi){hi=t;leave=n;}
+}
+float trace(Point c,vec3 o,vec3 d,out float hi,out vec3 en,out vec3 ex){
+ float lo=-100.;hi=100.;en=ex=c.axis;
+ plane(o,d,-c.axis,0.,lo,hi,en,ex);
+ vec3 side=c.U;
+ for(int i=0;i<6;i++){
+  float k=(i%2==0?.0:.145)*c.w;
+  plane(o,d,side,c.w,lo,hi,en,ex);
+  plane(o,d,side+.91*c.axis,.91*c.h+k,lo,hi,en,ex);
+  side=.5*side+.8660254*cross(c.axis,side);
+ }
+ en=normalize(en);ex=normalize(ex);
+ return lo;
+}
+void layer(vec2 p,float scale,inout float z,inout vec3 N,inout Point win){
+ vec2 base=floor(p/scale);
+ for(int i=-3;i<=3;i++)for(int j=-3;j<=3;j++){
+  vec2 id=base+vec2(i,j);
+  vec2 r=(id+.10+.80*vec2(randCell(id),randCell(id+3.)))*scale;
+  if(length(p-r)>2.78*scale)continue;
+  float e=rim(r)+.111;
+  if(e>-.20*scale)continue;
+  Point c=growth(id,scale,e,r);
+  if(c.root.z+c.h+.3*c.w<z)continue;
+  vec3 en,ex;float farT;
+  float t=trace(c,vec3(p,0)-c.root,vec3(0,0,-1),farT,en,ex);
+  if(t<farT&&-t>z){z=-t;N=en;win=c;}
+ }
+}
+float occlusion(vec3 P,float scale){
+ float v=1.;
+ vec2 base=floor(P.xy/scale);
+ for(int i=-3;i<=3;i++)for(int j=-3;j<=3;j++){
+  vec2 id=base+vec2(i,j);
+  vec2 r=(id+.10+.80*vec2(randCell(id),randCell(id+3.)))*scale;
+  float e=rim(r)+.111;
+  if(e>-.20*scale)continue;
+  Point c=growth(id,scale,e,r);
+  vec3 a=c.root-P;
+  if(length(a)<.001||length(a+c.axis*dot(-a,c.axis))<1.16*c.w&&dot(-a,c.axis)<c.h+.2*c.w&&dot(-a,c.axis)>-.0001)continue;
+  vec3 b=c.axis-L*dot(c.axis,L);
+  vec3 q=a+c.axis*clamp(-dot(a,b)/max(.001,dot(b,b)),.2*c.w,c.h-.55*c.w);
+  float t=dot(q,L);
+  float d=length(q-L*t);
+  v*=1.-.74*smoothstep(0.,c.w,t)*(1.-smoothstep(.52*c.w,c.w*1.35+max(0.,t)*.22,d))*(1.-smoothstep(2.*scale,3.*scale,length(a.xy)));
+ }
+ return v;
+}
+vec3 sky(vec3 R,vec3 P){
+ vec3 V=normalize(L-.42*P);
+ vec3 side=normalize(cross(V,vec3(0,0,1)));
+ vec2 uv=vec2(dot(R,side),dot(R,cross(side,V)));
+ float strip=exp(-sq(uv.x/.15)-sq(uv.y/.59))*smoothstep(.25,.75,dot(R,V));
+ float fill=exp(-sq((R.y+.34)/.16))*smoothstep(.2,.85,R.x);
+ return vec3(1.,.91,.84)*strip*32.+vec3(.58,.78,1.)*fill*6.+vec3(.35,.4,.58)*(.24+.37*R.z+.25*R.z*R.z);
+}
+vec3 crystal(Point c,vec3 P,vec3 N,float vis){
+ vec3 Q=P-c.root;
+ float h=dot(Q,c.axis)/c.h;
+ vec3 D=refract(vec3(0,0,-1),N,1./1.545);
+ vec3 en,E;float t;
+ trace(c,Q,D,t,en,E);
+ t=max(0.,t);
+ vec3 I=Q+D*t;
+ vec3 R=reflect(D,E);
+ float f=smoothstep(.70,.79,dot(E,D));
+ vec3 ret=sky(R,P)*(.2+.8*vis);
+ vec2 uv=(Q.xy+.6*Q.z+c.seed)/c.w;
+ float veil=stone((I.xy+I.z*.7)*31.+c.seed);
+ float zone=smoothstep(.15,.95,h+.23*(veil-.5));
+ float fog=stone(uv*2.6);
+ // Growth zones run parallel to the terminating rhombohedra.
+ vec2 local=vec2(dot(Q,c.U),dot(Q,c.V))/c.w;
+
+ float ridge=10.;
+ vec3 side=c.U;
+ for(int j=0;j<6;j++){
+  float x=dot(Q,side);
+  float d=c.w-x;
+  float k=.91*(c.h-dot(Q,c.axis))-x+(j%2==0?0.:.145*c.w);
+  if(dot(side,N)<.999)ridge=min(ridge,d);
+  if(dot(normalize(side+.91*c.axis),N)<.999)ridge=min(ridge,k*.74);
+  side=.5*side+.8660254*cross(c.axis,side);
+ }
+ float edge=exp(-max(0.,ridge)/.00096);
+ // Partially healed fractures on oblique planes inside each prism.
+ float flash=0.,milk=0.;
+ for(int j=0;j<3;j++){
+  float b=float(j)+c.seed;
+  if(fract(7.73*b)>.43)continue;
+  vec3 m=normalize(vec3(sin(21.*b),cos(37.*b),.47));
+  float den=dot(D,m);
+  if(abs(den)<.0001)continue;
+  float dist=dot(c.axis*c.h*(.35+.205*float(j))-Q,m)/den;
+  if(dist>0.&&dist<t){
+   vec3 A=(Q+dist*D)/c.w;
+   vec2 v=vec2(dot(A,c.axis),dot(A,c.U)+.45*dot(A,c.V));
+   vec2 u=rot(13.*b)*v*vec2(1.,1.42)+b*37.;
+   float crack=stone(u*2.3);
+   float rough=field(u*11.);
+   float island=smoothstep(.43,.69,crack+.12*(rough-.5));
+   milk+=island*(.054+.17*rough);
+   flash+=exp(-abs(crack-.57)*65.)*(.08+rough)*(.25+.75*abs(dot(m,L)));
+  }
+ }
+ float line=field(vec2(h*c.h*460.+.85*fog,c.seed*82.+local.x));
+ float strain=stone(uv*8.);
+ float frost=smoothstep(.43,.82,strain+.36*(fog-.5));
+ float cloud=.062*frost+.29*milk+.16*(1.-zone);
+ vec3 dye=exp(-vec3(.89,1.58,.52)*(.42+1.04*zone)*(.5+.74*c.seed)*(.36+.70*t/c.w));
+ dye=mix(dye,vec3(.83,.76,.9),sat(cloud));
+ float key=max(0.,dot(N,L));
+ float depth=.51+.49*smoothstep(-.39,.03,P.z);
+ vec3 bed=mix(vec3(.36,.29,.44),vec3(.84,.77,.72),veil);
+ vec3 body=bed*(.21+.79*vis)*(.23+.89*key)*(.36+fog*.88);
+ body+=(1.-f)*ret*.62;
+ body+=vec3(.74,.66,.88)*(.026+.086*veil+.14*milk+.084*flash);
+ vec3 C=body*dye*depth;
+ C*=.86+.21*strain+.14*(line-.5);
+ C+=vec3(.79,.74,.95)*depth*(.24+.76*vis)*(.16*edge*(.27+key)+.052*flash);
+ vec3 refl=reflect(vec3(0,0,-1),N);
+ C+=sky(refl,P)*(.83+.21*line-.26*frost)*(.045+.6*pow(1.-sat(N.z),5.))*(.17+.83*vis)*depth;
+ return C;
 }
 vec3 study(vec2 p){
-    vec2 q=rot(-.22)*(p-vec2(.01,.095))/vec2(1.18,.825);
-    float edge=rim(q),grain=stone(q*72.);
-    float front=edge+.017*(grain-.5);
-    float rear=rim(q+vec2(.072,.22));
-    vec3 table=vec3(.27,.253,.239)*(.95+.05*field(p*67.));
-    table*=1.-.48*exp(-max(0.,rim(q+vec2(.105,.255)))*13.);
-    vec3 crust=mix(vec3(.145,.134,.143),vec3(.488,.41,.334),stone(q*19.)*.56+grain*.44);
-    vec3 color=mix(table,crust*(.69+.23*q.y+.34*grain),inside(rear-.043,pixel()));
-    float rind=inside(front-.057,pixel());
-    color=mix(color,crust+vec3(.14,.105,.082),rind);
-    vec3 rindQuartz=mix(vec3(.52,.50,.51),vec3(.79,.74,.66),grain);
-    color=mix(color,rindQuartz,inside(front+.012,.007));
-    vec3 bed=mix(vec3(.19,.143,.212),vec3(.40,.306,.43),stone(q*42.));
-    vec2 granular=q*46.;
-    float nearest=9.,flare=0.;
-    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-        vec2 id=floor(granular)+vec2(x,y);
-        vec2 d=granular-id-vec2(randCell(id),randCell(id+6.));
-        float dist=dot(d,d);
-        if(dist<nearest){
-            nearest=dist;float facet=floor(atan(d.y,d.x)*.96+5.);
-            flare=randCell(id+facet*vec2(31.,7.));
-        }
-    }
-    bed=mix(bed,vec3(.38,.28,.44),.25)*(.62+.67*flare);
-    bed+=.12*pow(flare,7.);
-    color=mix(color,bed,inside(front+.055,.012));
-    if(front>.010)return color;
-    vec2 home=floor(q*8.);
-    vec3 hit=vec3(q,-5.);vec3 normal=vec3(0,0,1);
-    float thickness=0.,seed=0.,elevation=0.;vec2 owner=vec2(-99.);
-    for(int j=-3;j<=3;j++)for(int i=-3;i<=3;i++){
-        vec2 id=home+vec2(i,j);vec3 root,axis;float w,len;
-        prism(id,root,axis,w,len);
-        vec2 xy=q-root.xy;
-        if(rim(root.xy)>-.038||length(xy)>len+2.5*w)continue;
-        vec3 tangent=normalize(cross(axis,vec3(0,1,0))),bitangent=cross(axis,tangent);
-        float top=9.,bottom=-9.;vec3 face=axis;
-        clipPlane(xy,-axis,0.,top,bottom,face);
-        float roll=randCell(id+20.)*TAU;
-        for(int n=0;n<6;n++){
-            float phi=float(n)*TAU/6.+roll;
-            vec3 side=tangent*cos(phi)+bitangent*sin(phi);
-            clipPlane(xy,side,w,top,bottom,face);
-            float slope=1.05+.21*float(n%2);
-            clipPlane(xy,side+axis*slope,w+len*slope,top,bottom,face);
-        }
-        if(top<bottom||root.z+top<hit.z)continue;
-        hit.z=root.z+top;normal=normalize(face);seed=randCell(id+17.);
-        elevation=dot(vec3(xy,top),axis)/len;thickness=top-bottom;owner=id;
-    }
-    if(hit.z< -4.)return color;
-    vec3 light=normalize(vec3(-.48,.72,.68));
-    float visibility=1.;
-    for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){
-        vec2 id=home+vec2(i,j);
-        if(all(equal(id,owner)))continue;
-        vec3 root,axis;float w,len;prism(id,root,axis,w,len);
-        if(rim(root.xy)>-.038)continue;
-        vec3 middle=root+axis*(.56*len)-hit;
-        float path=dot(middle,light);
-        if(path<=0.)continue;
-        float miss=length(middle-path*light);
-        visibility*=mix(.37,1.,smoothstep(w*.55,w*1.55,miss));
-    }
-    vec3 refr=refract(vec3(0,0,-1),normal,1./1.545);
-    float path=thickness/max(.39,-refr.z);
-    float cloud=stone((q+refr.xy*path)*39.+seed);
-    vec3 absorb=exp(-vec3(4.3,8.1,2.3)*path*(.7+.9*seed));
-    vec3 transmitted=mix(vec3(.37,.311,.412),vec3(.92,.88,.90),cloud)*absorb;
-    float diffuse=.35+.54*max(0.,dot(normal,light));
-    vec3 crystal=transmitted*(diffuse*visibility+.19);
-    vec3 reflection=reflect(vec3(0,0,-1),normal);
-    float window=exp(-pow(abs((reflection.x+.39*reflection.y+.23*sin(uTime)+.21)*2.7),4.))
-                *smoothstep(-.43,.17,reflection.y);
-    crystal+=vec3(.47,.45,.50)*window*(.22+.78*pow(abs(1.-normal.z),2.))*(.62+.38*visibility);
-    crystal+=vec3(.16,.148,.17)*pow(max(0.,dot(normal,normalize(light+vec3(.18*sin(uTime),0,1)))),31.);
-    crystal*=.71+.27*smoothstep(-.64,-.09,edge)+.057*cloud;
-    crystal*=.97+.046*cos(elevation*29.+3.*cloud)*smoothstep(.34,.94,elevation);
-    return mix(color,crystal,inside(front+.044,.013));
+ float e=rim(p);
+ float g=stone(p*48.);
+ float lip=e+.014*(g-.5)+.018*(stone(p*12.)-.5);
+ vec2 shift=vec2(.106,.24);
+ float rear=rim(p+shift)+.041;
+ float sh=rim(p+shift+.086*L.xy);
+ vec3 floorC=vec3(.031,.039,.047)*(.79+.32*stone(p*3.)+.09*g)*(.16+.84*smoothstep(-.05,.22,sh));
+ if(lip>0.){
+  float wall=lip;
+  for(int j=1;j<=10;j++){
+    float f=float(j)*.1;
+    wall=min(wall,rim(p+shift*f)+.042*f*f);
+  }
+  if(wall+.036*(g-.5)>0.&&lip>.006)return floorC;
+  float a=stone(p*17.+.86*g);
+  float rough=stone(p*118.);
+  vec2 d=vec2(.0025,0.);
+  vec2 normal=vec2(stone((p-d)*48.)-stone((p+d)*48.),stone((p-d.yx)*48.)-stone((p+d.yx)*48.));
+  vec3 face=normalize(vec3(p*vec2(.74,1.5)+normal*3.,.16+rough-.5));
+  float side=.14+.42*sat(dot(face,L))+.25*sat(-p.x);
+  return mix(vec3(.087,.078,.082),vec3(.38,.218,.097),smoothstep(.42,.93,a))*side*(.19+2.55*rough*rough)*(.62+.75*field(p*280.))*(.44+.56*smoothstep(-.04,.13,-rear));
+ }
+ float r=-lip;
+ float band=r+.021*(stone(p*16.)-.5)+.007*(stone(p*132.)-.5);
+ float fine=field(vec2(band*360.,stone(p*9.)*3.));
+ vec3 agate=mix(vec3(.19,.114,.065),vec3(.73,.64,.49),smoothstep(.022,.042,band));
+ agate=mix(agate,vec3(.23,.21,.24),smoothstep(.046,.068,band));
+ agate=mix(agate,vec3(.81,.75,.74),smoothstep(.07,.104,band));
+ agate*=(.34+.34*g+.36*fine)*(.64+.48*L.z)*(.69+.61*stone(p*6.));
+ if(r<.085)return agate;
+ float z=-3.;vec3 N=vec3(0,0,1);Point c;
+ layer(p,.114,z,N,c);
+ layer(p,.039,z,N,c);
+ float bed=-.39*(1.-exp(4.9*min(0.,.111+e)));
+ if(z<bed+.085)layer(p,.016,z,N,c);
+ vec3 col=vec3(.082,.056,.095)*(.25+g)*(.5+field(p*312.));
+ if(z> -2.){
+  vec3 P=vec3(p,z);
+  float embed=smoothstep(-.025,.011,z-bed+.015*(g-.5))*smoothstep(.01,.24,dot(P-c.root,c.axis)/c.h);
+  col=mix(col,crystal(c,P,N,occlusion(P,.114)),embed);
+ }
+ return mix(agate,col,smoothstep(.085,.135,r+.032*(g-.5)));
 }
-
-void main() {
-    vec2 p = (2.0 * gl_FragCoord.xy - uResolution) / min(uResolution.x, uResolution.y);
-    // Two diagonally staggered samples soften subpixel grain and crystal boundaries.
-    vec2 offset = vec2(0.28, -0.19) * pixel();
-    vec3 rgb = (study(p - offset) + study(p + offset)) * 0.5;
-    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+void main(){
+ float a=TAU*fract(uTime/3.);
+ L=normalize(vec3(-.46+.98*sin(a),.69+.28*cos(a),.76+.22*cos(a)));
+ if(uLightMode==2)L=normalize(vec3(-1.,.21,.14));
+ if(uLightMode==3)L=normalize(vec3(.34,1.,-.35));
+ vec2 p=(2.*gl_FragCoord.xy-uResolution)/min(uResolution.x,uResolution.y);
+ vec3 col=vec3(0);
+ for(int i=0;i<2;i++){
+  vec2 q=rot(-.23)*(p+vec2(.27,-.18)*pixel()*(2.*float(i)-1.)-vec2(.007,.148));
+  if(uCamMode==1)q=q*.39+vec2(.26,-.21);
+  col+=film(study(q))*.5;
+ }
+ if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+ fragColor=vec4(col,1.);
 }

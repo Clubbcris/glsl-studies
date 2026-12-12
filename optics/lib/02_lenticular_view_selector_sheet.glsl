@@ -32,113 +32,159 @@ float cloud(vec2 p) {
     return n;
 }
 
-float inside(float d) {
-    float w=max(.0001,.65*fwidth(d));
-    return 1.-smoothstep(-w,w,d);
+uniform float uTime;
+uniform int uLightMode;
+uniform int uCamMode;
+const float TAU=6.28318530718;
+const float P=.0048, R=.0055, H=.0135, B=.0018;
+const vec2 S=vec2(.48,.304);
+float px;
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float disk(float d){return 1.-smoothstep(-px*.6,px*.6,d);}
+float outline(float d,float w){return disk(abs(d)-w);}
+float edge(vec2 p){
+    vec2 b=abs(p)-S+.026;
+    return length(max(b,0.))+min(max(b.x,b.y),0.)-.026;
 }
-
-vec2 coord() {
-    return (gl_FragCoord.xy-.5*uResolution)/min(uResolution.x,uResolution.y);
+mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+// Local crater profiles, with raised lips and opposing floor / rim lighting.
+float impact(vec2 p,float scale){
+    vec2 v=p*scale;
+    ivec2 id=ivec2(floor(v));
+    float h=hashCell(id);
+    float r=.078+.265*h*h;
+    vec2 q=fract(v)-.5+(.91-2.6*r)*(vec2(hashCell(id+31),hashCell(id-42))-.5);
+    float d=length(q)/r;
+    float a=dot(q,vec2(-.82,.57))/r;
+    return (bell((d-1.04)*7.)*(.18+.33*a)-bell((d-.73)*4.)*(.115+.41*a)-.09*disk(d-.83))*smoothstep(.5,1.5,r/(px*scale*5.));
 }
-
-mat2 rotate(float a) {
-    return mat2(cos(a),sin(a),-sin(a),cos(a));
+float moon(vec3 n){
+    vec2 t=n.xy/(.71+.29*n.z);
+    vec2 radial=t;
+    t+=.011*vec2(noise2(t*29.),noise2(t*30.+55.));
+    float rock=cloud(t*21.);
+    float sea=cloud(t*3.8+7.)+.17*(rock-.5);
+    float basalt=smoothstep(.51,.59,sea-.16*smoothstep(.2,.85,-t.y));
+    float relief=impact(t,4.3)+.72*impact(t+1.,10.)+.47*impact(t,22.);
+    vec2 v=radial-vec2(-.18,-.56);
+    float r=length(v);
+    float jets=noise2(v/max(r,.005)*49.);
+    float ejecta=exp(-r*2.7)*(.047+(.15+.38*rock)*smoothstep(.57,.95,jets))+.21*bell((r-.044)*89.)-.19*disk(r-.034);
+    float stone=.54+.69*(rock-.5)-.24*basalt+relief*(.76-.48*basalt)+ejecta;
+    return max(.03,stone)*(.068+1.55*max(0.,dot(n,normalize(vec3(-.54,.34,.84)))));
 }
-
-vec3 cameraRay(vec2 p,vec3 eye,vec3 aim,float focal) {
-    vec3 forward=normalize(aim-eye);
-    vec3 right=normalize(cross(forward,vec3(0.,0.,1.)));
-    return normalize(forward*focal+right*p.x+cross(right,forward)*p.y);
-}
-
-vec3 studio(vec3 dir) {
-    float sky=smoothstep(-.32,.80,dir.z);
-    vec3 c=mix(vec3(.097,.107,.105),vec3(.50,.57,.61),sky);
-    float strip=dot(dir,normalize(vec3(-.58,-.21,.74)));
-    float bar=smoothstep(.83,.88,strip)*(1.-smoothstep(.13,.20,abs(dir.y+.24)));
-    float panel=smoothstep(.915,.971,dot(dir,normalize(vec3(.69,.20,.66))));
-    c+=vec3(.93,.92,.85)*bar+vec3(.75,.83,.86)*panel;
-    c*=.63+.37*smoothstep(.09,.25,abs(dir.x+.25*dir.z));
-    return c;
-}
-
-float rectangle(vec2 p,vec2 halfSize,float bevel) {
-    vec2 q=abs(p)-halfSize+bevel;
-    return min(max(q.x,q.y),0.)+length(max(q,0.))-bevel;
-}
-
-float square(float x){return x*x;}
-// Original astronomical flip print: the two printed strips under each
-// cylindrical lens carry a lit lunar disk and an eclipsed disk respectively.
-vec3 lunarPrint(vec2 uv,float eclipse){
-    vec2 q=uv-vec2(-.026,.004);
-    float r=length(q)/.199;
-    float z=sqrt(max(0.,1.-r*r));
-    vec3 n=vec3(q/.199,z);
-    vec2 terrain=q*4.7/(.56+.44*z);
-    float maria=cloud(terrain*4.+7.);
-    float stone=.53+.23*cloud(terrain*26.)-.29*smoothstep(.45,.64,maria);
-    for(int j=0;j<44;j++){
-        vec2 center=vec2(hashCell(ivec2(j,9)),hashCell(ivec2(j,5)))*1.84-.92;
-        float size=.018+.13*square(hashCell(ivec2(j,6)));
-        vec2 v=terrain-center;
-        float d=length(v)-size;
-        float relief=exp(-abs(d)/(size*.18))*(.38+.58*dot(normalize(v+vec2(.0001)),vec2(-.8,.6)));
-        stone+=.22*relief-.14*(1.-smoothstep(-size*.30,0.,d));
+vec3 printArt(vec2 p,float flip){
+    float r=length(p);
+    vec2 dir=p/max(r,.0001);
+    float a=atan(p.y,p.x+1e-7);
+    float gas=cloud(rot(-.48)*p*vec2(4.,13.)+6.);
+    vec3 sky=vec3(.032,.059,.123)+vec3(.095,.25,.39)*sq(gas)*(.4+bell((p.y-.51*p.x)*6.));
+    vec2 grid=p*41.;
+    ivec2 id=ivec2(floor(grid));
+    float star=hashCell(id);
+    vec2 delta=fract(grid)-.5+.63*(vec2(hashCell(id+71),hashCell(id+29))-.5);
+    sky+=vec3(1.,.89,.76)*smoothstep(.68,1.,star)*bell(length(delta)/(.032+.047*star));
+    float limb=r-.2;
+    if(limb<px){
+        vec3 n=vec3(p/.2,sqrt(max(0.,1.-sq(r/.2))));
+        float albedo=moon(n);
+        vec3 rock=vec3(1.,.949,.84)*albedo;
+        sky=mix(sky,mix(rock,vec3(.03,.032,.056)+albedo*.011,flip),disk(limb));
     }
-    vec3 sky=vec3(.070,.101,.141);
-    float star=hashCell(ivec2(floor(uv*107.)));
-    sky+=step(.983,star)*(1.-smoothstep(.05,.15,length(fract(uv*107.)-.5)))*.44;
-    float angle=atan(q.y,q.x+1e-6);
-    float corona=exp(-abs(r-1.)*14.)+(.12+.07*sin(angle*13.)+.045*cos(angle*21.))*exp(-abs(r-1.)*4.);
-    vec3 outside=mix(sky,sky*.54+vec3(.93,.59,.24)*corona,eclipse);
-    float illum=max(0.,dot(n,normalize(vec3(-.50,.26,.72))));
-    vec3 lunar=vec3(.93,.89,.78)*stone*(.16+1.40*illum);
-    lunar=mix(lunar,vec3(.068,.072,.081)+.043*stone,eclipse);
-    return mix(outside,lunar,inside(r-1.));
+    float rays=cloud(dir*vec2(24.,39.)+r*4.);
+    float glow=exp(-max(limb,0.)*(18.+58.*(1.-rays)))*(.2+1.2*rays);
+    sky+=flip*(vec3(1.,.43,.104)*glow*smoothstep(-.002,.001,limb)+vec3(1.,.86,.58)*bell(limb/.0038)*(1.05+.55*rays));
+    // Brass ink ephemeris around both images.
+    float arc=outline(r-.264,.00055)+outline(r-.259,.00034);
+    float tick=abs(fract(a/TAU*120.+.5)-.5);
+    arc+=disk(tick*.0136-.00056)*disk(abs(r-.251)-mix(.003,.007,step(.98,cos(a*24.))));
+    vec2 q=abs(p)-vec2(.35,0.);
+    float m=length(q);
+    arc+=outline(m-.047,.0009)+outline(m-.056,.0004);
+    arc+=disk(m-.032)*smoothstep(-px,px,sign(p.x)*q.x+.58*sqrt(max(0.,sq(.032)-sq(q.y))));
+    arc+=outline(q.x,.00045)*disk(abs(abs(q.y)-.155)-.087);
+    vec2 k=abs(vec2(q.x,abs(q.y)-.202));
+    arc+=disk(k.x+.4*k.y-.010);
+    arc+=outline(max(abs(p.x)-.435,abs(p.y)-.283),.0007);
+    return mix(sky,vec3(.97,.747,.417)*(.78+.32*bell((p.x+.57*p.y+.19)*6.)+.16*bell((p.x-p.y-.25)*8.)),clamp(arc,0.,1.)*.89);
 }
-vec3 cardView(vec2 p){
-    vec3 eye=vec3(.205+.37*uOpen,-.94,1.38);
-    vec3 rd=cameraRay(p,eye,vec3(0.,0.,.035),1.59);
-    vec2 floorPos=(eye-rd*eye.z/rd.z).xy;
-    vec2 floorLocal=rotate(.19)*floorPos;
-    vec2 sz=vec2(.481,.302);
-    float sh=rectangle(floorLocal-vec2(.013,.011),sz,.027);
-    vec3 c=vec3(.407,.367,.294)*(.62+.38*smoothstep(-.006,.016,sh));
-    c+=.05*(cloud(floorPos*25.)-.5);
-    vec2 back=rotate(.19)*(eye+rd*((.013-eye.z)/rd.z)).xy;
-    float backMask=inside(rectangle(back,sz,.023));
-    c=mix(c,vec3(.464,.549,.534),backMask);
-    vec2 q=rotate(.19)*(eye+rd*((.048-eye.z)/rd.z)).xy;
-    float d=rectangle(q,sz,.025);
-    float pitch=.0114;
-    float lane=fract(q.x/pitch)-.5;
-    vec2 slope=vec2(lane*1.03,0.);
-    vec3 n=normalize(vec3(rotate(-.19)*slope,sqrt(1.-dot(slope,slope))));
-    vec3 under=refract(rd,n,1./1.57);
-    vec2 landing=q+rotate(.19)*under.xy*(-.034/under.z);
-    // Locate the two interlaced views relative to the pitch of the extrusion.
-    // Adjacent half-pitch printed strips select each view. The slight pitch
-    // correction registers the print at the design viewing distance.
-    float phase=landing.x/pitch+.28-1.28*q.x;
-    float strip=sin(6.2831853*phase);
-    float choose=1.-smoothstep(-.16,.16,strip);
-    vec3 ink=lunarPrint(landing,choose);
-    float seam=smoothstep(.421,.493,abs(lane));
-    float reflection=.077+.29*pow(1.-max(0.,dot(-rd,n)),3.);
-    vec3 face=mix(ink,studio(reflect(rd,n)),reflection);
-    face+=.105*exp(-square((lane+.29)/.10))+.015*seam;
-    // At the trimmed edge the clear extrusion extends past the printed insert.
-    float margin=smoothstep(.437,.446,abs(q.x));
-    vec3 clearBase=vec3(.45,.407,.335)+.045*cloud(landing*29.);
-    face=mix(face,mix(clearBase,studio(reflect(rd,n)),.23)+.091*seam,margin);
-    float trimmed=inside(-d-.004);
-    face=mix(face,vec3(.43,.53,.55)+.20*studio(reflect(rd,n)),trimmed*.78);
-    return mix(c,face,inside(d));
+vec3 surface(vec2 p){
+    float grain=noise2(p*460.);
+    float slate=cloud(p*6.)+.37*(grain-.5)+.19*noise2(rot(.32)*p*vec2(70.,650.));
+    vec2 lamp=uLightMode==2?vec2(-.78,-.24):uLightMode==3?vec2(.16,.74):vec2(-.55,.38);
+    float lit=bell(length(p-lamp)*.92);
+    vec3 c=mix(vec3(.119,.129,.15),vec3(.51,.475,.435),lit)*(.68+.5*slate);
+    float d=edge(p);
+    float shadow=edge(p+lamp*(uLightMode==2?.066:.027));
+    return c*(.46+.54*smoothstep(-.023,.021,shadow))*(.31+.69*smoothstep(-.002,.023,d));
+}
+vec3 studio(vec3 r){
+    if(uLightMode==2)return vec3(.11,.13,.18)+vec3(2.,1.65,1.25)*bell((r.x+.81)/.13);
+    if(uLightMode==3)return vec3(.13,.16,.21)+vec3(1.46,1.77,2.)*bell((r.y-.56)/.085);
+    float strip=bell((r.x+.56)/.18)*smoothstep(.31,.74,r.y+.22*r.x);
+    float side=bell((r.x-.84)/.13)*smoothstep(.28,.43,r.y);
+    float panel=bell((r.y+.24*r.x-.65)/.105);
+    return vec3(.08,.107,.15)+vec3(.8,.92,1.)*(strip*2.+panel*.9)+side*vec3(1.4,1.13,.82);
+}
+vec3 render(vec3 eye,vec3 rd){
+    vec3 slope=rd/(-rd.z);
+    vec2 ground=eye.xy+slope.xy*eye.z;
+    float valley=B+H-R+sqrt(R*R-.25*P*P);
+    vec2 base=ground-slope.xy*valley;
+    float cx=(floor(base.x/P)+.5)*P;
+    vec2 o=vec2(base.x-cx,valley-B-H+R);
+    vec2 v=vec2(-slope.x,1.);
+    float h=(R*R-dot(o,o))/(dot(o,v)+sqrt(max(0.,sq(dot(o,v))+dot(v,v)*(R*R-dot(o,o)))));
+    vec2 q=base-slope.xy*h;
+    float d=edge(q);
+    if(d>0.){
+        if(edge(ground)>0.)return surface(ground);
+        float lo=0.,hi=valley+h;
+        for(int j=0;j<10;j++){
+            float z=.5*(lo+hi);
+            if(edge(ground-slope.xy*z)>0.)hi=z;else lo=z;
+        }
+        vec2 wall=ground-slope.xy*lo;
+        vec2 n=normalize(wall-clamp(wall,-S+.026,S-.026));
+        float glint=bell((n.x+.56)/.19)+.54*bell((n.x-.84)/.11);
+        float flutes=cos(TAU*wall.x/P);
+        return mix(vec3(.067,.074,.09),vec3(.22,.34,.41)*(.72+.37*lo/valley+.09*flutes)+.45*glint+.23*bell((lo-.003)/.00065)+.18*bell((lo-valley)/.0014),smoothstep(B-.0005,B+.0005,lo));
+    }
+    vec3 normal=vec3(q.x-cx,0.,o.y+h)/R;
+    vec3 ray=refract(rd,normal,1./1.57);
+    vec2 uv=q-ray.xy*((valley+h-B)/ray.z);
+    // Finite conjugate correction for the central row.
+    float phase=uv.x/(P*1.003815)-.5;
+    float flip=smoothstep(-.87,.87,-sin(TAU*phase));
+    // Continuous registered overprint for the foil and star field.
+    vec3 ink=printArt(vec2(mix(q.x,uv.x,.12*(1.-smoothstep(.20,.23,length(q)))),uv.y),flip);
+    float clear=smoothstep(.448,.450,abs(uv.x));
+    ink=mix(ink,surface(uv)*.64+vec3(.18,.23,.25)+.085*cos(TAU*q.x/P),clear);
+    vec3 reflected=studio(reflect(rd,normal));
+    float f=.047+.953*pow(max(0.,1.+dot(rd,normal)),5.);
+    vec3 c=sqrt(mix(ink*ink,reflected*reflected,f));
+    c+=.034*bell((abs(q.x-cx)/P-.5)/.061);
+    return mix(c,vec3(.66,.76,.77)+.14*reflected,.79*smoothstep(-.0018,0.,d));
 }
 void main(){
-    vec2 p=coord(),px=1./vec2(min(uResolution.x,uResolution.y));
-    vec3 c=vec3(0.);
-    for(int j=0;j<2;j++)for(int i=0;i<2;i++)c+=cardView(p+(vec2(i,j)-.5)*px*.5);
-    fragColor=vec4(c*.25,1.);
+    float phase=TAU*fract(uTime/3.);
+    // The alternate control advances the inspection by half a cycle.
+    float travel=cos(phase-.8*TAU+3.14159265*uOpen);
+    vec3 eye=vec3(.27*travel,-1.05,2.1);
+    vec3 f=normalize(vec3(0.,0.,.015)-eye);
+    vec3 x=normalize(cross(f,vec3(0.,1.,0.))),y=cross(x,f);
+    float span=(uCamMode==1?.355:.923)*max(1.,1.31*uResolution.y/uResolution.x);
+    px=span/uResolution.y;
+    vec3 col=vec3(0.);
+    for(int i=0;i<4;i++){
+        vec2 sub=vec2(i,(i*3+1)%4)*.25-.375;
+        vec2 p=rot(.188)*(gl_FragCoord.xy+sub-.5*uResolution)*px;
+        col+=render(eye,normalize(length(eye)*f+x*p.x+y*p.y));
+    }
+    col*=.25;
+    vec3 excess=max(col-.73,0.);
+    col=min(col,.73)+.265*(1.-exp(-excess/.265));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

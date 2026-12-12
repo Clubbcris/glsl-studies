@@ -22,10 +22,6 @@ float noise2(vec2 p) {
                mix(hashCell(i+ivec2(0,1)),hashCell(i+ivec2(1)),f.x),f.y);
 }
 
-float inside(float d) {
-    float w=max(.0001,.65*fwidth(d));
-    return 1.-smoothstep(-w,w,d);
-}
 
 vec2 coord() {
     return (gl_FragCoord.xy-.5*uResolution)/min(uResolution.x,uResolution.y);
@@ -41,130 +37,202 @@ vec3 cameraRay(vec2 p,vec3 eye,vec3 aim,float focal) {
     return normalize(forward*focal+right*p.x+cross(right,forward)*p.y);
 }
 
-vec3 studio(vec3 dir) {
-    float sky=smoothstep(-.32,.80,dir.z);
-    vec3 c=mix(vec3(.097,.107,.105),vec3(.50,.57,.61),sky);
-    float strip=dot(dir,normalize(vec3(-.58,-.21,.74)));
-    float bar=smoothstep(.83,.88,strip)*(1.-smoothstep(.13,.20,abs(dir.y+.24)));
-    float panel=smoothstep(.915,.971,dot(dir,normalize(vec3(.69,.20,.66))));
-    c+=vec3(.93,.92,.85)*bar+vec3(.75,.83,.86)*panel;
-    c*=.63+.37*smoothstep(.09,.25,abs(dir.x+.25*dir.z));
+uniform float uTime;
+uniform int uLightMode,uCamMode;
+const float TAU=6.283185307;
+const float pitch=.014, aperture=.448, top=.105, base=.075;
+float px;
+float sq(float x){return x*x;}
+float ink(float d){return 1.-smoothstep(-.46*px,.46*px,d);}
+float box(vec2 p,vec2 h){return max(abs(p.x)-h.x,abs(p.y)-h.y);}
+float repeatD(float p,float period){return abs(mod(p+.5*period,period)-.5*period);}
+vec3 chart(vec2 x){
+    vec2 p=rotate(-.18)*x;
+    float d=box(p,vec2(.843,.616));
+    float fibre=noise2(p*588.)-.5;
+    float pool=exp(-1.45*dot(p+vec2(.26,-.18),p+vec2(.26,-.18)));
+    vec3 mat=vec3(.021,.034,.052)*(.35+.65*pool)*(.5+.6*noise2(p*7.)+.37*noise2(p*64.)+.36*fibre);
+    mat*=.52+.48*smoothstep(0.,.01,d);
+    if(d>px)return mat;
+    vec3 paper=vec3(.73,.677,.55), black=vec3(.006,.009,.013), red=vec3(.88,.105,.022);
+    vec2 q=p+vec2(.085,.024);
+    float r=length(q);
+    float a=atan(q.y,q.x+1.e-8);
+    float star=smoothstep(-1.,1.,sin(24.*a)*r/(14.*px));
+    float mask=star*ink(r-.202)*ink(.009-r);
+    mask=max(mask,ink(abs(r-.209)-.002));
+    mask=max(mask,ink(abs(r-.225)-.0008));
+    mask=max(mask,ink(max(abs(r-.217)-.004,abs(sin(48.*a))*.0045-.0008)));
+    mask=max(mask,ink(max(abs(r-.241)-.011,min(abs(q.x),abs(q.y))-.0014)));
+    // Triplets of decreasing spatial period, in both print directions.
+    vec2 b=p-vec2(.294,0.);
+    for(int i=0;i<4;i++){
+        float w=.012-.0025*float(i);
+        vec2 v=vec2(abs(b.x)-.054,b.y+.132-float(i)*.09);
+        if(b.x<0.)v=v.yx;
+        mask=max(mask,ink(max(abs(v.y)-3.*w,min(abs(v.x),abs(abs(v.x)-2.*w))-.5*w)));
+    }
+    vec2 edges=abs(p);
+    mask=max(mask,ink(abs(box(p,vec2(.761,.54)))-.0012));
+    vec2 reg=edges-vec2(.691,.463);
+    mask=max(mask,ink(min(abs(length(reg)-.023)-.001, min(box(reg,vec2(.037,.001)),box(reg,vec2(.001,.037))))));
+    float major=step(repeatD(p.x,.1),.005);
+    float tick=ink(repeatD(p.x,.01)-(.00058+.00048*major));
+    mask=max(mask,tick*ink(max(edges.x-.601,abs(edges.y-.449)-.011-major*.012)));
+    mask=max(mask,ink(max(edges.x-.601,abs(edges.y-.48)-.0012)));
+    vec3 c=mix(paper,black,mask);
+    c=mix(c,red,ink(box(p+vec2(0,.325),vec2(.76,.012))));
+    for(int j=0;j<2;j++){
+        vec2 k=vec2(edges.x-.572,p.y-.006);
+        if(j==1)k=vec2(p.x-.02,p.y-.313).yx;
+        float n=floor(k.y/.047+.5);
+        float val=(n+5.)/10.;
+        vec3 sw=mix(black,paper*.85,val*val);
+        if(p.x<0. && j==0)sw=mix(vec3(.009,.055,.115),vec3(.06,.58,.72),val);
+        if(j==1 && n>2.)sw=red;
+        c=mix(c,sw,ink(box(vec2(k.x,k.y-.047*n),vec2(.029,.022)))*step(abs(n),5.));
+    }
+    float rad=length(x);
+    float contact=smoothstep(.0,.038,abs(rad-.465));
+    float shade=smoothstep(.417,.565,length(x-vec2(.084,-.061)));
+    float lamp=.22+.79*pool;
+    if(uLightMode==2)lamp=.25+.87*pool*pool;
+    if(uLightMode==3)lamp=.73+.51*smoothstep(-.3,.6,x.y);
+    c*=lamp*(.075+.925*contact)*(.28+.72*shade)*(.99+.14*fibre+.04*(noise2(x*93.)-.5));
+    return mix(mat,c,ink(d));
+}
+vec3 studio(vec3 v){
+    v.xy=rotate(uLightMode==2?1.15:uLightMode==3?-.79:0.)*v.xy;
+    float sky=smoothstep(-.28,.84,v.z);
+    vec3 c=mix(vec3(.015,.019,.024),vec3(.075,.115,.17),sky);
+    float key=abs(v.x-.04*v.z+.17*v.y);
+    float cut=smoothstep(.04,.33,v.z)*smoothstep(-.98,-.78,v.y);
+    c+=vec3(.69,.86,1.)*cut*(1.6*exp(-sq(key/.12))+7.*exp(-sq((key-.184)/.025)));
+    c+=vec3(1.,.83,.58)*smoothstep(.24,.58,v.x)*2.8*exp(-sq((v.y+.31)/.092));
+    c+=vec3(.65,.86,1.)*smoothstep(.14,.45,v.y)*3.4*exp(-sq((v.z-.3)/.13));
     return c;
 }
-
-vec3 metal(vec3 pos,vec3 n,vec3 ray,vec3 base) {
-    vec3 L=normalize(vec3(-.56,-.20,.83));
-    vec3 reflected=reflect(ray,n);
-    return base*(.42+.52*max(0.,dot(n,L)))+.54*studio(reflected)
-        +.023*(noise2(pos.xy*431.+pos.z*91.)-.5);
+float cylinder(vec3 p,vec3 d,float R,float s){
+    float a=dot(d.xy,d.xy),b=dot(p.xy,d.xy);
+    float det=b*b-a*(dot(p.xy,p.xy)-R*R);
+    return det<0.?100.:(-b+s*sqrt(det))/max(a,1.e-9);
 }
-
-float rectangle(vec2 p,vec2 halfSize,float bevel) {
-    vec2 q=abs(p)-halfSize+bevel;
-    return min(max(q.x,q.y),0.)+length(max(q,0.))-bevel;
-}
-
-float square(float x){return x*x;}
-// The ray enters a sawtooth annulus, propagates through PMMA, then exits
-// its planar back toward the same printed resolving target seen outside.
-vec3 chart(vec2 p){
-    p=rotate(.12)*p-vec2(.11,-.045);
-    float card=rectangle(p,vec2(.86,.51),.012);
-    vec3 substrate=mix(vec3(.153,.19,.194),vec3(.83,.81,.715),inside(card));
-    vec2 q=p-vec2(-.165,.045);
-    float r=length(q), a=atan(q.y,q.x+1.e-7);
-    float star=smoothstep(-.2,.2,sin(21.*a));
-    float contrast=inside(r-.183)*smoothstep(.004,.012,r);
-    substrate=mix(substrate,vec3(.078,.105,.11),star*contrast);
-    float rings=inside(abs(r-.190)-.002)+inside(abs(r-.207)-.0011);
-    substrate=mix(substrate,vec3(.21,.245,.233),clamp(rings,0.,1.));
-    float bars=inside(abs(q.y+.027)-.069)*inside(abs(q.x-.380)-.136);
-    float cycle=sin(245.*q.x);
-    substrate=mix(substrate,vec3(.185,.205,.202),bars*smoothstep(-.25,.25,cycle));
-    substrate=mix(substrate,vec3(.80,.35,.16),inside(abs(p.y+.285)-.016)*inside(card));
-    float ruler=inside(abs(p.y+.354)-(.009+.009*step(.85,fract(p.x*8.+.05))))*inside(abs(fract(p.x*40.+.5)-.5)-.032);
-    return mix(substrate,vec3(.27),ruler*inside(card))+.016*(noise2(p*430.)-.5);
-}
-vec3 renderLens(vec2 pixel){
-    vec3 eye=vec3(.67+.57*uOpen,-1.02+.29*uOpen,1.49);
-    vec3 rd=cameraRay(pixel,eye,vec3(0.,0.,.08),1.43);
-    vec2 ground=(eye-rd*eye.z/rd.z).xy;
-    vec3 c=chart(ground);
-    float softShadow=length((ground-vec2(.057,.04))/vec2(1.05,1.));
-    c*=.67+.33*smoothstep(.42,.58,softShadow);
-    float zTop=.115,zBase=.071,R=.471;
-    // Intersect the outside wall before the faces, retaining the closest hit.
-    vec2 ro=eye.xy;
-    float A=dot(rd.xy,rd.xy),B=dot(ro,rd.xy),C=dot(ro,ro)-R*R;
-    float delta=B*B-A*C,sideT=(-B-sqrt(max(0.,delta)))/A;
-    vec3 side=eye+rd*sideT;
-    if(delta>0. && side.z>.003 && side.z<zTop){
-        vec3 normal=normalize(vec3(side.xy,0.));
-        float rings=.5+.5*cos((side.z-zBase)*2060.);
-        c=.38*studio(reflect(rd,normal))+vec3(.073,.159,.161)*(.71+.29*rings);
-        c+=.30*exp(-abs(side.z-zTop+.002)*550.);
-        if(side.z<zBase){
-            c=metal(side,normal,rd,vec3(.06,.068,.071))*(.65+.12*rings);
-            c+=.13*exp(-abs(side.z-.009)*520.);
-        }
+vec3 mount(vec3 p,vec3 d,vec3 n){
+    vec2 radial=normalize(p.xy);
+    float a=atan(p.y,p.x+1.e-8);
+    float r=length(p.xy);
+    float h=p.z;
+    float grip=smoothstep(.014,.018,h)*(1.-smoothstep(.063,.067,h))*(1.-abs(n.z));
+    float tooth=sin(240.*a);
+    float turned=noise2(vec2(950.*(h+r),a*3.))-.5;
+    vec3 tangent=vec3(-radial.y,radial.x,0);
+    n=normalize(n+grip*.41*tooth*tangent+.022*turned);
+    vec3 v=reflect(d,n);
+    vec3 light=studio(v);
+    float broad=sq(max(0.,dot(radial,vec2(-.82,-.57))));
+    vec3 metal=vec3(.017,.024,.034)*(.46+2.3*broad+turned*.24)+.056*light;
+    metal*=1.-.39*grip*(.5+.5*cos(240.*a));
+    if(abs(h-.072)<.0017||abs(h-.008)<.0012||abs(r-.461)<.0015)
+        metal=(.13+light*.38)*vec3(.95,.76,.48);
+    if(abs(n.z)>.9){
+        metal*=.27;
+        metal+=.009*(1.+turned)*(.65+.35*cos(10.*a));
+        metal+=vec3(.58,.71,.83)*exp(-sq((r-.472)/.0016))*(.19+broad+3.*pow(max(0.,dot(radial,vec2(.84,.54))),14.));
     }
-    float t=(zTop-eye.z)/rd.z;
-    vec3 top=eye+t*rd;
-    float rr=length(top.xy);
-    if(rr<R){
-        float pitch=.0125;
-        vec2 xy=top.xy;
-        float hitT=t+.08;
-        vec3 n=vec3(0,0,1);
-        float riser=0.;
-        // Test nearby annuli explicitly. A discontinuous height iteration
-        // can hop repeatedly from a ramp to the adjoining vertical riser.
-        for(int j=-2;j<=2;j++){
-            float ri=(floor(rr/pitch)+float(j))*pitch;
-            if(ri<0.)continue;
-            float slope=.045+(ri+.5*pitch)*1.64;
-            vec2 radial=top.xy/max(rr,.0001);
-            float faceT=t-(rr-ri)*slope/(rd.z+slope*dot(radial,rd.xy));
-            vec2 trial=(eye+rd*faceT).xy;
-            float radius=length(trial);
-            faceT-=(eye.z+rd.z*faceT-zTop+(radius-ri)*slope)/(rd.z+slope*dot(trial/max(radius,.0001),rd.xy));
-            trial=(eye+rd*faceT).xy;radius=length(trial);
-            if(radius>=ri && radius<ri+pitch && faceT<hitT){
-                hitT=faceT;xy=trial;n=normalize(vec3(trial/max(radius,.0001)*slope,1.));riser=0.;
-            }
-            float det=B*B-A*(dot(ro,ro)-ri*ri);
-            if(det>=0.){
-                for(int sideIndex=0;sideIndex<2;sideIndex++){
-                    float wallT=(-B+(sideIndex==0?-1.:1.)*sqrt(det))/A;
-                    vec3 wall=eye+wallT*rd;
-                    if(wallT>=t-.00001 && wallT<hitT && wall.z>zTop-pitch*slope){
-                        hitT=wallT;xy=wall.xy;n=normalize(vec3(-wall.xy,.0007));riser=1.;
-                    }
-                }
-            }
-        }
-        if(rr>.458)n=normalize(vec3(top.xy/max(rr,.0001)*(rr-.458)*58.,1.));
-        vec3 inner=refract(rd,n,1./1.49);
-        float entryZ=eye.z+hitT*rd.z;
-        vec2 base=xy+inner.xy*(zBase-entryZ)/min(-.012,inner.z);
-        vec3 outRay=refract(inner,vec3(0,0,1),1.49);
-        vec2 samplePos=base+outRay.xy*(-zBase)/min(-.016,outRay.z);
-        vec3 trans=chart(samplePos)*vec3(.91,.985,.98);
-        float fresnel=.047+.68*pow(1.-clamp(dot(-rd,n),0.,1.),4.);
-        if(dot(outRay,outRay)<.2)fresnel=.89;
-        c=mix(trans,studio(reflect(rd,n)),fresnel);
-        float flute=fract(length(xy)/pitch);
-        float crest=exp(-square((flute-.069)/.063));
-        float lamp=.30+.70*max(0.,dot(normalize(xy+vec2(.0001)),vec2(-.87,.49)));
-        c+=vec3(.15,.20,.21)*riser+vec3(.16,.19,.18)*crest*lamp;
-        c*=1.-.095*exp(-abs(flute-.98)*21.);
-        c=mix(c,vec3(.52,.68,.65),.45*exp(-abs(rr-.466)*470.));
+    return metal*(.31+.69*smoothstep(0.,.02,h));
+}
+vec3 trace(vec3 eye,vec3 d){
+    vec3 p=eye+d*((top-eye.z)/d.z);
+    float r=length(p.xy);
+    if(r>=.474){
+        float t=cylinder(p,d,.474,-1.);
+        vec3 wall=p+t*d;
+        if(t>=0.&&wall.z>0.)return mount(wall,d,vec3(normalize(wall.xy),0));
+        return chart(p.xy-p.z*d.xy/d.z);
     }
-    return c;
+    if(r>=aperture)return mount(p,d,vec3(0,0,1));
+    // At the crest plane, a ray can reach either the local conical face
+    // or its outer reset wall first. Solve depth = slope*(radius-ri).
+    float ri=floor(r/pitch)*pitch;
+    float m=ri+.5*pitch;
+    float sn=m/sqrt(1.25*1.25+m*m);
+    float slope=sn/(sqrt(1.49*1.49-sn*sn)-1.);
+    vec2 k=d.xy/(-d.z);
+    float b=ri-slope*dot(p.xy,k);
+    // Test the base of this groove before solving the cone. At grazing
+    // incidence the infinite cone can have no forward root.
+    bool reset=length(p.xy+k*(slope*pitch))>=ri+pitch;
+    float u=pitch;
+    if(!reset){
+        float c0=max(0.,r*r-ri*ri);
+        u=c0/max(1.e-10,sqrt(max(0.,b*b+(1.-slope*slope*dot(k,k))*c0))+b);
+    }
+    vec3 hit=p+vec3(k,-1.)*(u*slope);
+
+    if(reset)hit=p+d*cylinder(p,d,ri+pitch,1.);
+    vec2 radial=hit.xy/max(length(hit.xy),.000001);
+    if(reset&&ri+pitch>=aperture-.00001)return mount(hit,d,vec3(-radial,0));
+    vec3 n=reset?vec3(-radial,0):normalize(vec3(radial*slope,1));
+    vec3 v=reflect(d,n);
+    vec3 reflected=studio(v);
+    float F=.039+.961*pow(1.-clamp(dot(-d,n),0.,1.),5.);
+    vec3 g=refract(d,n,1./1.49);
+    vec2 back=hit.xy+g.xy*((base-hit.z)/min(-.0001,g.z));
+    vec3 outDir=refract(g,vec3(0,0,1),1.49);
+    // A return from the planar back takes a second pass through the facets.
+    vec3 bounce=reflect(g,vec3(0,0,1));
+    vec2 exitXY=back+bounce.xy*(top-base)/max(.001,bounce.z);
+    vec3 exitN=normalize(vec3(-exitXY*.85,-1));
+    vec3 skyRay=refract(bounce,exitN,1.49);
+    float escape=smoothstep(0.,.56,-dot(skyRay,exitN));
+    vec3 ghost=mix(vec3(.025,.053,.085),studio(skyRay),escape);
+    vec3 c=vec3(.007,.021,.038)+.18*ghost;
+    if(length(back)>.448)c=vec3(.012,.019,.023);
+    if(outDir.z<-.0001 && length(back)<.443){
+        vec2 target=back-base*outDir.xy/outDir.z;
+        if(length(target)<.443){
+            // Resolve a small red/blue separation across high-contrast printed edges.
+            vec3 blue=refract(d,n,1./1.496);
+            vec3 ob=refract(blue,vec3(0,0,1),1.496);
+            vec2 shift=hit.xy+blue.xy*((base-hit.z)/blue.z)-base*ob.xy/min(-.001,ob.z)-target;
+            shift*=min(1.,.003/max(1.e-6,length(shift)));
+            c=vec3(chart(target-.59*shift).r,chart(target).g,chart(target+shift).b)*vec3(.84,.95,.98);
+            c=mix(c,ghost,.039+.96*pow(max(0.,1.+outDir.z),5.));
+        }else{
+            // Stop at the blackened bore before the chart, including grazing exits.
+            vec3 start=vec3(back,base);
+            vec3 wall=start+outDir*cylinder(start,outDir,.443,1.);
+            float fill=smoothstep(0.,base,wall.z);
+            c=vec3(.009,.013,.019)*(.32+.85*fill);
+        }
+    }else if(!reset)c=vec3(.009,.014,.019);
+    float edge=exp(-sq(u/.00076))+exp(-sq((pitch-u)/.00042));
+    if(reset)edge=.17;
+    vec3 scatter=vec3(.26,.42,.53)*(.24+1.3*sq(dot(radial,vec2(-.89,.456))));
+    float cut=noise2(vec2(ri*531.,length(hit.xy)*1300.));
+    return mix(c,reflected,F)+edge*scatter*(.71+.57*cut);
+}
+// ACES fit by Krzysztof Narkowicz
+vec3 film(vec3 x){
+    x=max(x,.002);
+    return pow(clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.),vec3(.45455));
 }
 void main(){
-    vec2 p=coord(),px=1./vec2(min(uResolution.x,uResolution.y));
-    vec3 c=vec3(0.);
-    for(int j=0;j<3;j++)for(int i=0;i<3;i++)c+=renderLens(p+(vec2(i,j)-1.)*px/3.);
-    fragColor=vec4(c/9.,1.);
+    float phase=TAU*fract(uTime/3.);
+    float az=.42+.21*sin(phase)+.43*uOpen;
+    float tilt=.636+.119*cos(phase-2.12)+.11*uOpen;
+    vec3 eye=vec3(2.35*sin(tilt)*vec2(sin(az),-cos(az)),.057+2.35*cos(tilt));
+    vec3 aim=uCamMode==1?vec3(-.235,-.188,.098):vec3(0,0,.031);
+    float size=min(uResolution.x,uResolution.y);
+    float focal=uCamMode==1?4.85:2.05;
+    px=2.35/(size*focal);
+    vec3 c=vec3(0);
+    for(int i=0;i<9;i++){
+        vec2 offset=vec2(float(i%3),float(i/3))-1.;
+        vec2 uv=coord()+rotate(.31)*offset/(3.*size);
+        c+=film(trace(eye,cameraRay(uv,eye,aim,focal)));
+    }
+    c/=9.;
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

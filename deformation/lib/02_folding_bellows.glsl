@@ -6,163 +6,158 @@ precision highp int;
 uniform vec2 uResolution;
 uniform float uTime;
 out vec4 fragColor;
-const float PI=3.14159265;
-const float FAR=24.;
+uniform int uLightMode,uCamMode;
+// Filmic mapping after Krzysztof Narkowicz.
+const float PI=3.14159265, TAU=6.2831853;
+float halfPitch,H,press;
 float sq(float x){return x*x;}
-
-float extrude(float profile,float cap,float bevel){
-    vec2 q=vec2(profile,cap)+bevel;
-    return length(max(q,0.))+min(max(q.x,q.y),0.)-bevel;
+float hash(vec2 p){
+    uvec2 v=floatBitsToUint(p+312.78);
+    uint k=v.x*1597334677u+v.y*3812015801u;
+    k=(k^(k>>16))*2246822519u;
+    return float(k^(k>>13))/4294967296.;
 }
-
-vec2 nearer(vec2 a,vec2 b){return a.x<b.x?a:b;}
-
-struct Finish {vec3 base;float metal;float rough;};
-struct View {vec3 eye;vec3 at;float focal;};
-float span(){return .753-.247*sin(uTime);}
-View view(){return View(vec3(2.36,1.98,3.48),vec3(0,.45,0),4.01);}
+float grain(vec2 p){
+    vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+}
+float bevel(float a,float b,float w){
+    vec2 q=vec2(a,b)+w;
+    return length(max(q,0.))+min(max(q.x,q.y),0.)-w;
+}
+vec2 joinPart(vec2 m,float d,float id){return d<m.x?vec2(d,id):m;}
 vec2 scene(vec3 p){
-    float h=span(),axis=p.x,r=length(vec2(p.y-.52,p.z));
-    float period=2.*h/12.;
-    float local=abs(fract((axis+h)/period+.5)-.5)*period;
-    // Each section joins an inner valley weld to the next outer crest
-    // weld. Distance to the sheet section preserves thickness at any pitch.
-    vec2 sheet=vec2(.5*period,.152);
-    vec2 q=vec2(local,r-.282);
-    float fraction=clamp(dot(q,sheet)/dot(sheet,sheet),0.,1.);
-    float skin=length(q-fraction*sheet)-.0105;
-    skin=max(skin,abs(axis)-h);
-    vec2 m=vec2(skin,2);
-    float xx=abs(axis)-h;
-    float collar=extrude(max(r-.315,.247-r),abs(xx-.061)-.076,.009);
-    m=nearer(m,vec2(collar,3));
-    float flange=extrude(max(r-.52,.25-r),abs(xx-.189)-.081,.016);
-    float angle=atan(p.z,p.y-.52);
-    float holeAngle=mod(angle+PI/6.,PI/3.)-PI/6.;
-    float hole=length(vec2(r*cos(holeAngle)-.412,r*sin(holeAngle)))-.047;
-    float entrance=.012*smoothstep(.244,.269,xx);
-    flange=max(flange,-hole+entrance);
-    float recess=extrude(max(r-.350,.277-r),.257-xx,.004);
-    flange=max(flange,-recess);
-    return nearer(m,vec2(flange,3));
+    float r=length(p.yz),x=abs(p.x)-H;
+    float bound=max(r-.52,x-.246);
+    if(bound>.08)return vec2(bound,0);
+    vec2 m=vec2(2.,0.);
+    if(x<.06){
+        // Fold the cross section from one root weld to the next.
+        float u=halfPitch-abs(mod(min(x,0.),2.*halfPitch)-halfPitch);
+        float t=clamp((r-.282)/.152,0.,1.);
+        float a=2.*TAU*t;
+        float dx=u-halfPitch*t-press*sin(a);
+        float slope=(halfPitch+2.*TAU*press*cos(a))/.152;
+        float skin=length(vec2(dx,r-.282-.152*t))-.004*sqrt(1.+slope*slope);
+        skin=max(skin,x)*.66;
+        float seam=min(length(vec2(u,r-.282)),length(vec2(u-halfPitch,r-.434)))-.008;
+        m=vec2(skin,1.);
+        m=joinPart(m,max(x-.006,seam),2.);
+    }else m.x=x;
+    if(x<-.065)return joinPart(m,-x,0.);
+    float neck=bevel(abs(r-.257)-.029,abs(x-.06)-.06,.004);
+    m=joinPart(m,neck,3.);
+    float rim=bevel(abs(r-.374)-.146,abs(x-.174)-.072,.010);
+    vec2 v=abs(p.yz);
+    float hole=sqrt(max(0.,dot(v,v)+sq(.419)-.838*max(v.x,dot(v,vec2(.5,.8660254)))));
+    rim=max(rim,max(.046-hole,.70710678*(.046+abs(x-.174)-.063-hole)));
+    float seat=bevel(abs(r-.299)-.035,.231-x,.003);
+    rim=max(rim,-seat);
+    // Narrow tool relief on the circumference.
+    rim=max(rim,.004-length(vec2(x-.147,r-.521)));
+    m=joinPart(m,rim,4.);
+    return joinPart(m,bevel(abs(r-.299)-.029,abs(x-.241)-.010,.003),5.);
 }
-vec3 floorColor(vec3 p){return vec3(.049,.069,.087);}
-Finish material(vec3 p,float id){
-    float r=length(vec2(p.y-.52,p.z));
-    if(id==3.){
-        float turning=cos(r*790.);
-        return Finish(vec3(.62,.651,.671)*(.972+.028*turning),.89,.20);
+vec3 normalAt(vec3 p){
+    vec2 k=vec2(.00043,0.);
+    return normalize(vec3(scene(p+k.xyy).x-scene(p-k.xyy).x,scene(p+k.yxy).x-scene(p-k.yxy).x,scene(p+k.yyx).x-scene(p-k.yyx).x));
+}
+float card(vec3 r,vec3 d,float w,float h,float b){
+    d=normalize(d);
+    vec3 t=normalize(cross(d,vec3(0,1,0)));
+    vec2 q=abs(vec2(dot(r,t),dot(r,cross(t,d))))-vec2(w,h)*dot(r,d);
+    return 1.-smoothstep(-b,b,max(q.x,q.y));
+}
+vec3 studio(vec3 r,vec3 p,float b){
+    r=normalize(r+.28*p);
+    if(uLightMode==2)r.xz=mat2(.6,.8,-.8,.6)*r.xz;
+    if(uLightMode==3)r.z=-r.z;
+    vec3 c=mix(vec3(.036,.044,.057),vec3(.18,.22,.27),smoothstep(-.45,.85,r.y));
+    c+=vec3(2.6,2.45,2.1)*card(r,vec3(-.48,1,.42),1.25,.32,b);
+    c+=vec3(1.7,2.25,3.)*card(r,vec3(.4,.46,-1),1.5,.14,b);
+    c+=vec3(1.4,1.18,.94)*card(r,vec3(.95,.18,.56),.12,.85,b);
+    c+=vec3(.62,.75,.9)*card(r,vec3(-1,.13,-.6),.24,.75,b);
+    // Low reflector caught in the turned end face, with a dark flag below.
+    c+=vec3(.93,.97,1.04)*card(r,vec3(.92,-.115,-1.),.46,.104,b*.81);
+    return c;
+}
+vec3 shade(vec3 p,vec3 rd,float id){
+    vec3 n=normalAt(p);
+    float r=length(p.yz),x=abs(p.x)-H;
+    float angle=atan(p.z,p.y+.000001);
+    float axial=abs(n.x);
+    vec2 uv=vec2(angle*.4,id<2.5?r:x);
+    if(id>2.5 && axial>.86)uv.y=r;
+    float lathe=grain(uv*vec2(6.,580.))-.5;
+    float brush=grain(uv*vec2(70.,230.))-.5;
+    float grit=grain(uv*440.)-.5;
+    vec3 metal=vec3(.52,.575,.62);
+    float rough=.19;
+    if(id<2.5){
+        float tint=smoothstep(.385,.434,r);
+        metal=mix(vec3(.39,.445,.52),vec3(.72,.455,.21),tint);
+        metal=mix(metal,vec3(.255,.19,.31),.83*exp(-sq((r-.423)/.006)));
+        rough=.123;
+        if(id==2.)metal=vec3(.75,.64,.47);
     }
-    float crest=smoothstep(.412,.44,r);
-    vec3 oxide=mix(vec3(.38,.397,.434),vec3(.56,.442,.292),smoothstep(.38,.43,r));
-    return Finish(mix(oxide,vec3(.72,.70,.625),crest),.90,.19);
-}
-vec3 sky(vec3 d,vec3 p,float rough){
-    vec3 c=mix(vec3(.045,.052,.066),vec3(.30,.36,.42),smoothstep(-.20,.8,d.y));
-    // Finite-distance strip and window banks give flat faces a changing reflection.
-    vec3 a=normalize(d+vec3(.07*p.x,.025*p.y,.08*p.z));
-    vec2 uv=a.xz/max(.15,a.y);
-    float blur=.085+rough*.89;
-    float panel=1.-smoothstep(-blur,blur,max(abs(uv.x+.55)-.63,abs(uv.y+.33)-.83));
-    float strip=1.-smoothstep(-blur,blur,max(abs(uv.x-1.32)-.17,abs(uv.y-.27)-1.55));
-    float flag=1.-smoothstep(-blur,blur,max(abs(uv.y-1.7)-.23,abs(uv.x)-1.75));
-    float above=smoothstep(.05,.25,a.y);
-    float azimuth=atan(a.z,a.x);
-    float vertical=exp(-sq((azimuth+.95)/(.095+rough*.54)))*
-                   smoothstep(-.65,-.15,a.y)*(1.-smoothstep(.39,.78,a.y));
-    float window=exp(-sq((azimuth-2.45)/(.20+rough*.6)))*
-                 smoothstep(-.26,-.03,a.y)*(1.-smoothstep(.48,.8,a.y));
-    c+=vec3(1.95,2.08,2.19)*vertical+vec3(1.36,1.14,.90)*window;
-    return c*(1.-.79*flag*above)+above*(vec3(1.85,1.78,1.67)*panel+vec3(1.47,1.77,2.16)*strip);
-}
-vec3 surfaceNormal(vec3 p){
-    const vec2 e=vec2(.0012,0);
-    return normalize(vec3(scene(p+e.xyy).x-scene(p-e.xyy).x,scene(p+e.yxy).x-scene(p-e.yxy).x,scene(p+e.yyx).x-scene(p-e.yyx).x));
-}
-vec2 trace(vec3 o,vec3 d,float limit){
-    float t=.002;
-    for(int j=0;j<190;j++){
-        vec2 m=scene(o+t*d);
-        if(m.x<.00066)return vec2(t,m.y);
-        t+=max(.00045,m.x*.85);
-        if(t>limit)break;
+    if(id==5.)metal=vec3(.96,.385,.151);
+    vec3 tangent=vec3(0,-p.z,p.y)/r;
+    n=normalize(n+cross(n,tangent)*(.065*lathe+.024*brush)+.012*tangent*grit);
+    vec3 refl=reflect(rd,n);
+    float vis=1.,ao=1.;
+    for(int j=1;j<=5;j++){
+        float s=.009*float(j*j);
+        float occ=scene(p+n*s).x/s;
+        ao-=.15*max(0.,.83-occ);
+        vis=min(vis,smoothstep(.0,.48,scene(p+.002*n+refl*s).x/s));
     }
-    return vec2(limit,-1);
+    float nv=clamp(-dot(rd,n),0.,1.);
+    vec3 f=mix(metal,vec3(.98),pow(1.-nv,5.));
+    vec3 env=studio(refl,p,rough);
+    vec3 bounce=vec3(.08,.092,.115)*(.7+.45*n.y);
+    if(id<2.5)bounce+=vec3(.134,.117,.102)*smoothstep(.3,.44,r)*(.7+.45*n.y);
+    if(r<.242)env*=.29+.5*smoothstep(.15,.246,x);
+    vec3 c=f*(env*mix(.085,1.,vis)+bounce)*ao;
+    c*=1.+.24*lathe+.14*brush+.11*grit;
+    return c*(.16+.84*smoothstep(-.54,-.19,p.y));
 }
-float shadow(vec3 p,vec3 l){
-    float t=.018,visibility=1.;
-    for(int j=0;j<33;j++){
-        vec2 m=scene(p+l*t);
-        if(m.y==1.){
-            // The translucent penumbra changes continuously across the edge.
-            visibility=min(visibility,.69+.31*clamp(m.x*4.4/t,0.,1.));
-            t+=clamp(abs(m.x)*.79,.045,.25);
-        }else{
-            visibility=min(visibility,clamp(4.1*m.x/t,.055,1.));
-            if(visibility<.065)break;
-            t+=clamp(m.x*.85,.013,.23);
-        }
-        if(t>2.35)break;
-    }
-    return visibility;
+vec3 floorAt(vec3 p){
+    vec2 q=p.xz;
+    float edge=abs(q.x)-H-.174;
+    float contact=length(vec2(max(0.,abs(edge)-.063),q.y));
+    float ambient=exp(-4.*max(0.,edge-.065)-3.5*sq(q.y));
+    float sh=exp(-5.*max(0.,abs(q.x-.22)-H-.17)-3.*sq(q.y+.32));
+    float textureValue=.75+.25*grain(q*6.)+.24*grain(q*37.)+.16*grain(q*315.);
+    vec3 base=vec3(.058,.08,.101)*textureValue*(.28+.83*exp(-.32*dot(q,q)));
+    return base*(1.-.79*ambient)*(1.-.66*sh)*(1.-.92*exp(-18.*contact));
 }
-float microfacet(vec3 n,vec3 eye,vec3 light,float roughness){
-    vec3 halfVector=normalize(eye+light);
-    float ndl=max(dot(n,light),0.),ndv=max(dot(n,eye),.01);
-    float nh=max(dot(n,halfVector),0.);
-    float width=max(.015,pow(roughness,4.));
-    float distribution=width/(PI*sq(nh*nh*(width-1.)+1.));
-    return min(3.,distribution*ndl/(4.*(ndl+.16)*(ndv+.16)));
-}
-vec3 opaque(vec3 p,vec3 n,vec3 rd,float id){
-    Finish m=material(p,id);
-    vec3 l=normalize(vec3(-2.6,4.6,2.2)-p*.24);
-    float shade=shadow(p+.003*n,l);
-    float ao=1.;
-    for(int j=1;j<=3;j++){
-        float s=.038*float(j*j);
-        ao-=max(0.,s-scene(p+n*s).x)/s*(.15/float(j));
+vec3 render(vec2 delta){
+    vec2 uv=(2.*(gl_FragCoord.xy+delta)-uResolution)/min(uResolution.y,uResolution.x*.75);
+    vec3 at=vec3(.06,-.035,0),eye=vec3(2.95,1.82,4.35);
+    float focal=5.12;
+    if(uCamMode==1){at=vec3(H-.09,.145,.21);eye=at+vec3(1.19,.72,2.09);focal=5.6;}
+    vec3 f=normalize(at-eye),right=normalize(cross(f,vec3(0,1,0)));
+    vec3 rd=normalize(f*focal+uv.x*right+uv.y*cross(right,f));
+    float floorT=(-.52-eye.y)/rd.y;
+    float t=length(eye)-H-.83;
+    for(int i=0;i<176;i++){
+        vec3 p=eye+t*rd;
+        vec2 m=scene(p);
+        if(m.x<.00019 && m.y>0.)return shade(p,rd,m.y);
+        t+=max(.00007,m.x*.95);
+        if(t>floorT||t>length(eye)+1.6)break;
     }
-    vec3 reflection=reflect(rd,n);
-    vec3 env=sky(reflection,p,m.rough);
-    if(m.metal>.35) {
-        for(int j=1;j<4;j++){
-            float s=.08*float(j*j);
-            env*=mix(.72,1.,smoothstep(.003,.5,scene(p+n*.007+s*reflection).x/s));
-        }
-    }
-    float cosI=clamp(-dot(rd,n),0.,1.);
-    vec3 F=mix(mix(vec3(.032),m.base,m.metal),vec3(.95),pow(1.-cosI,5.));
-    vec3 diffuse=m.base*(1.-.87*m.metal)*(.28+.17*max(n.y,0.)+.86*max(dot(n,l),0.)*shade);
-    vec3 softbox=vec3(.63,.59,.54)*microfacet(n,-rd,l,m.rough)*shade;
-    vec3 side=normalize(vec3(2.7,1.9,-.6)-.20*p);
-    softbox+=vec3(.24,.31,.38)*microfacet(n,-rd,side,m.rough);
-    return max(vec3(0),ao*(diffuse+F*(env*(.65+.35*shade)+softbox)));
-}
-
-vec3 render(vec2 offset){
-    View camera=view();
-    vec3 forward=normalize(camera.at-camera.eye);
-    vec3 right=normalize(cross(forward,vec3(0,1,0))),up=cross(right,forward);
-    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/max(1.,min(uResolution.y,uResolution.x*.75));
-    vec3 rd=normalize(camera.focal*forward+uv.x*right+uv.y*up);
-    float groundT=rd.y<-.002?min(FAR,-camera.eye.y/rd.y):FAR;
-    vec2 h=trace(camera.eye,rd,groundT);
-    vec3 p=camera.eye+rd*h.x;
-    if(h.y<0.){
-        if(groundT>=FAR)return floorColor(vec3(0,0,-12.))*.58;
-        vec3 light=normalize(vec3(-2.6,4.6,2.2)-.24*p);
-        float sh=shadow(p+vec3(0,.003,0),light);
-        float illumination=.58+.49*exp(-.086*dot(p.xz-vec2(-.7,1.4),p.xz-vec2(-.7,1.4)));
-        return floorColor(p)*(.32+.68*sh)*illumination;
-    }
-    vec3 n=surfaceNormal(p);
-
-    return opaque(p,n,rd,h.y);
+    return floorAt(eye+floorT*rd);
 }
 void main(){
-    vec3 a=render(vec2(-.24,.18)),b=render(vec2(.24,-.18));
-    vec3 linear=max(vec3(0),.5*(a+b));
-    vec3 c=pow(linear/(.90+.36*linear),vec3(.45455));
-    fragColor=vec4(clamp(c,0.,1.),1.);
+    float u=.5+.5*cos(TAU*fract(uTime/3.));
+    halfPitch=.047+.030*u;
+    H=12.*halfPitch;
+    press=.001*sqrt(59.25-u*(34.+17.3*u));
+    vec3 c=.25*(render(vec2(-.375,.125))+render(vec2(.375,-.125))
+               +render(vec2(-.125,-.375))+render(vec2(.125,.375)));
+    c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
+    c=pow(max(c,0.),vec3(.454545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

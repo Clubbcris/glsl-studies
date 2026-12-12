@@ -4,6 +4,9 @@
 // Wide-wale corduroy | cut filling tufts on a worn trouser-pocket edge.
 // WebGL2: draw a fullscreen triangle with uResolution set to the framebuffer size.
 precision highp float;
+precision highp int;
+uniform float uTime,uOpen;
+uniform int uCamMode,uLightMode;
 uniform vec2 uResolution;
 out vec4 fragColor;
 const float PI=3.14159265359;
@@ -47,62 +50,136 @@ float weave(vec2 uv,float fp) {
     return mix(value,.88,smoothstep(.30,1.15,fp));
 }
 
-vec3 wales(vec2 p,float fp) {
-    vec2 uv=p;
-    uv.x+=.045*sin(2.6*p.y-.6*p.x)+.025*sin(4.8*p.y+.4*p.x);
-    float u=uv.x*6.75;
-    float id=floor(u+.5), q=fract(u+.5)-.5;
-    float seed=hash(vec2(id,4.));
-    float ridges=noise(vec2(id,p.y*61.));
-    q+=.014*(ridges-.5)+.009*band(159.*p.y+6.*seed,fp*159.);
-    float width=.412+.027*seed+.015*(noise(vec2(id,p.y*16.))-.5);
-    float side=clamp(q/width,-1.,1.);
-    float crown=sqrt(max(0.,1.-side*side));
-    vec3 n=normalize(vec3(side,.09*sin(p.y*5.),.29+.76*crown));
-    float light=max(0.,dot(n,normalize(vec3(-.65,.42,.64))));
-    vec3 ground=vec3(.29,.235,.151)*weave(p*83.,fp*83.);
-    // Short cut tufts splay away from the spine of the wale; the furrows
-    // expose transverse binder picks. Random tuft groups interrupt the edge.
-    vec2 tuft=vec2((q*7.2),p.y*100.+2.*abs(q)+.2*noise(p*39.));
-    float cluster=noise(tuft*1.8);
-    float pile=.5+.5*band(TAU*(tuft.y+1.8*tuft.x+1.3*cluster),fp*720.);
-    float ripple=.5+.5*band(TAU*(tuft.y*.43-.9*tuft.x+.55*noise(tuft)),fp*320.);
-    float fringe=.026*(cluster-.4)+.015*(noise(p*172.)-.5);
-    vec3 dye=mix(vec3(.55,.39,.226),vec3(.735,.56,.345),seed*.34+.38*cluster);
-    vec2 grid=p*111.;
-    vec2 cell=floor(grid);
-    float lint=0.;
-    for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++) {
-        vec2 cellID=cell+vec2(i,j);
-        float rand=hash(cellID);
-        vec2 root=cellID+vec2(rand,hash(cellID+5.));
-        vec2 tangent=normalize(vec2(1.2*side+.61*(rand-.5),.70+.37*rand));
-        vec2 delta=grid-root;
-        float t=sat(dot(delta,tangent));
-        float dist=length(delta-t*tangent);
-        lint+=aa(dist-.10,fp*111.)*mix(-.15,.53,t);
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+vec3 film(vec3 x){return sqrt(clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.));}
+float bell(float x){return exp(-x*x);}
+// Integrate length along the pocket mouth, in wale pitches.
+float run(float x){
+    float s=0.;
+    for(int k=0;k<16;k++){
+        float u=x*(float(k)+.5)/16.;
+        s+=sqrt(1.+sq(-.24+.2576*sin(.46*u)+.078*cos(1.3*u)));
     }
-    vec3 rib=dye*(.51+.55*light+.11*pile+.09*ripple+lint*(1.-smoothstep(.7,1.6,fp*111.)));
-    rib+=vec3(.103,.083,.052)*crown*(.3+.7*cluster);
-    float surface=abs(q)-width-fringe;
-    return mix(ground*(.77+.20*crown),rib,aa(surface,fp*6.75));
+    return x*s/16.;
 }
-void main() {
-    vec2 p=turn(.24)*field();
-    float fp=pixel();
-    float lip=p.y+.50-.16*p.x+.087*sin(2.3*p.x);
-    vec3 c=wales(p,fp)*(1.-.50*exp(-max(lip,0.)*20.));
-    vec2 pocket=turn(-.58)*vec2(p.x,lip+.05);
-    vec3 front=wales(pocket,fp);
-    front*=.82+.20*exp(-sq((lip+.056)*14.));
-    c=mix(c,front,aa(lip,fp));
-    for(int i=0;i<2;i++) {
-        vec2 q=vec2(mod(p.x+.035*float(i),.112)-.056,lip+.043+.070*float(i));
-        float d=segment(q,vec2(-.035,0),vec2(.035,-.002));
-        c*=1.-.47*exp(-sq(d/.014));
-        vec3 thread=vec3(.87,.69,.43)*(.77+.13*band(420.*q.x+280.*q.y,fp*470.));
-        c=mix(c,thread,aa(d-.006,fp));
+vec3 lockstitch(vec3 cloth,vec2 p,vec3 L,float fp,float dl){
+    float id=floor(p.x);
+    float f=fract(p.x);
+    float r=hash(vec2(id,78.));
+    float z=mix(r,hash(vec2(id+1.,78.)),smoothstep(0.,1.,f));
+    float y=p.y+.036*(z-.5)+.009*sin(p.x*7.);
+    float end=min(f,1.-f);
+    float hole=length(vec2(end,y*1.13));
+    cloth*=1.-.83*bell(hole/.092);
+    cloth*=1.-.42*bell((y-.024)/.057)*smoothstep(.0,.09,end);
+    float radius=.044*(.98+.12*(r-.5))*smoothstep(.005,.09,end);
+    float v=clamp(y/max(radius,.01),-1.,1.);
+    float wrap=asin(v);
+    float theta=3.*wrap+TAU*(f*10.+r);
+    float ply=band(theta,fp*94.);
+    float fuzz=band(theta*4.+6.*r,fp*353.);
+    float alpha=aa(abs(y)-radius*(.955+.07*ply),fp)*smoothstep(.012,.045,end);
+    float lean=2.2*sign(f-.5)*bell(end/.084);
+    vec3 N=normalize(vec3(turn(atan(dl))*vec2(lean+.17*ply,-v+.2*ply),cos(wrap)+.14));
+    float light=max(0.,dot(N,L));
+    float shine=bell((dot(N,normalize(L+vec3(0,0,1)))-1.)/.13);
+    vec3 yarn=vec3(.57,.326,.124)*(.26+.62*light+.19*shine)*(.88+.21*ply+.11*fuzz);
+    return mix(cloth,yarn*(.09+.91*smoothstep(.02,.14,end)),alpha);
+}
+// Tapered cut ends. Evaluate each root in material space, including neighbours.
+vec2 nap(vec2 uv,float fp,vec3 L,float density){
+    vec2 g=uv*density;
+    float value=0., coverage=0.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 k=floor(g)+vec2(i,j);
+        float r=hash(k+23.),b=hash(k-11.);
+        vec2 root=k+vec2(hash(k),hash(k+9.));
+        float s=fract(root.x/density+.5)-.5;
+        vec2 dir=normalize(vec2(s*2.4+r*1.47-.735,.36+.7*b));
+        vec2 v=g-root;
+        float len=.57+.26*hash(k+38.);
+        float t=clamp(dot(dir,v)/len,0.,1.);
+        float dist=length(v-t*len*dir+vec2(-dir.y,dir.x)*(t*(1.-t)*(r-.5)*.62));
+        float w=fp*density;
+        float a=aa(dist-(density<10.?.045:.105)*(1.-.58*t),w)*min(1.,.21/w);
+        float sheen=bell((dot(dir,L.xy)+.34)/.44);
+        float tip=.43+1.3*b+.94*sheen;
+        float rooted=1.-smoothstep(.42,.474,abs(s));
+        value+=a*mix(-.31,tip*.68,t)*rooted;
+        coverage+=a*rooted;
     }
-    c*=.93+.10*noise(p*1.9);
+    return vec2(value,coverage);
+}
+vec3 render(vec2 p,float fp,vec3 L){
+    float x=p.x;
+    float lip=-1.05-.24*x-.56*cos(.46*x)+.06*sin(1.3*x);
+    float dl=-.24+.2576*sin(.46*x)+.078*cos(1.3*x);
+    float depth=(lip-p.y)*inversesqrt(1.+dl*dl);
+    float edgeU=cos(.31)*x+sin(.31)*lip+.15*sin(.76*x);
+    float edge=.071*sq(sin(PI*(edgeU+.065)))+.018*(noise(vec2(x*31.,6.))-.5)+.013*(noise(vec2(x*102.,2.))-.5);
+    float d=depth-edge;
+    float press=bell((depth-.52)/.16)+bell((depth-1.31)/.16);
+    float strain=.33*((depth-.52)/.16*bell((depth-.52)/.16)+(depth-1.31)/.16*bell((depth-1.31)/.16));
+    bool front=d>0.;
+    float a=x+.44*p.y+.24*sin(.69*p.y);
+    float b=x-.3*p.y;
+    float slope=-1.38*a*bell(a*.52)+.56*(b-4.)*bell((b-4.)*.67);
+    vec2 uv=p;
+    uv.x+=.24*tanh(.78*a)+.14*tanh(.9*(b-4.))+.16*sin(.85*p.y+.21*x);
+    uv.y+=.08*sin(.66*x);
+    if(front){
+        uv=turn(-.31)*vec2(x+.15*sin(.76*x+.6*depth),p.y+.26*exp(-depth*6.));
+        uv.y+=.031*sin(3.*x)*press;
+        slope=.51*sin(.87*x-depth*.72)+.31*slope;
+    }
+    uv.x+=.024*(noise(uv*vec2(1.7,2.9))-.5);
+    float id=floor(uv.x+.5),q=uv.x-id;
+    vec2 groom=vec2(q,uv.y-abs(q)*.55);
+    float tuft=.42*noise(uv*vec2(7,12))+.33*noise(groom*vec2(31,46)+id)+.25*noise(uv*93.);
+    vec2 hair=nap(uv,fp,L,19.)+nap(uv+.01,fp,L,38.);
+    vec2 whisker=nap(uv,fp,L,8.);
+    float w=.449+.045*(noise(vec2(id,uv.y*2.7))-.5)+.033*(tuft-.5)+.023*(noise(uv*66.)-.5)+.018*(front?press:0.);
+    float side=clamp(q/w,-1.,1.);
+    float h=sqrt(max(0.,1.-side*side));
+    float roll=front?3.5*exp(-11.*d)-.33*bell((d-.32)*5.)+strain:0.;
+    vec3 N=normalize(vec3(turn(front?.31:0.)*vec2(side,.18*(tuft-.5))+vec2(-slope-dl*roll,roll),.23+h));
+    float ao=.23+.77*sqrt(h);
+    // A nearby softbox rakes the cloth from side to side.
+    float broad=dot(normalize(vec3(-slope,-.32*slope,1)),L);
+    float shade=.44+.62*smoothstep(-.4,.82,broad);
+    float key=max(0.,dot(L,N))*shade;
+    vec3 T=normalize(vec3(turn(front?.31:0.)*vec2(side,.56+.52*(tuft-.5)),.45*h));
+    float sheen=bell(dot(T,normalize(L+vec3(0,0,1)))/.35);
+    key+=.23*sheen*shade*(.4+.6*h);
+    float occ=front?1.-.42*press:1.-.94*exp(d*(2.1+.7*sin(x)+.65*(L.y-L.x*dl)));
+    float pile=aa(abs(q)-w,fp);
+    float ground=weave(uv*vec2(12.,14.),fp*14.);
+    float wear=.32*noise(uv*vec2(.53,.28))+.17*noise(uv*vec2(2.2,1.1))+(front?.34*exp(-d*2.):0.);
+    vec3 dye=mix(vec3(.29,.089,.035),vec3(.51,.272,.128),wear)*(.71+.5*tuft+.13*hash(vec2(id,2.)));
+    vec3 c=dye*occ*mix((.085+.18*max(0.,broad))*ground,ao*(.103+.065*shade+1.05*key),pile);
+    c*=max(.25,1.+hair.x*.96+.94*(tuft-.5));
+    c+=occ*dye*(.38*hair.y+.41*whisker.y)*(1.-pile);
+    c*=1.+.54*whisker.x;
+    // Pile reflects the long source along the brushed flanks.
+    c+=vec3(.064,.042,.028)*pile*occ*sheen*shade*(1.-h)*(.38+tuft+hair.y);
+    if(front){
+        for(int i=0;i<2;i++){
+            vec2 s=vec2(run(x)+.19*float(i)+.38,depth-.52-.79*float(i));
+            c=lockstitch(c,s,L,fp,dl);
+        }
+    }
+    float beam=bell((x+L.x*4.5-.38*p.y)/6.8);
+    return film(c*(.65+.62*beam)*vec3(1.,1.01,1.1));
+}
+void main(){
+    float t=TAU*fract(uTime/3.);
+    vec3 L=normalize(vec3(.98*cos(t),.48+.45*sin(t),.69));
+    if(uLightMode==2)L=normalize(vec3(-1.,.12,.16));
+    if(uLightMode==3)L=normalize(vec3(.16,1.,.23));
+    float fp=pixel()*(uCamMode==1?2.65:6.65);
+    vec2 p=fp*(gl_FragCoord.xy-.5*uResolution)+(uCamMode==1?vec2(.55,-1.75):vec2(0));
+    vec3 c=vec3(0);
+    for(int i=0;i<2;i++)c+=.5*render(p+fp*vec2(.23,.19)*(float(i)*2.-1.),fp,L);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
     fragColor=vec4(c,1.);
 }

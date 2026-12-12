@@ -8,33 +8,13 @@ precision highp float;
 // =============================================================================
 // 01 · ginkgo — Ginkgo biloba fan blade with dichotomous venation & cleft
 // =============================================================================
-// Botanical structure:
-//   - Flabellate (fan-shaped) blade with ~136 deg wedge angle, gentle irregular
-//     outer margin crenulation, and a slightly off-center deep apical cleft.
-//   - Open dichotomous venation: radiating veins bifurcate across 5 radial tiers
-//     with per-sector jittered split radii and zero reticulate cross-veins.
-//   - Slender curved petiole smoothly joined to the cuneate blade base.
-//   - Subtle concave cup camber, outer lobe droop, and fine radial plication.
-//
-// Performance & numeric notes:
-//   - Tight AABB pre-intersection rejects background rays in O(1).
-//   - Conservative Lipschitz-scaled sphere tracing (max 128 steps) + 5-step
-//     bisection for bracketed hits; near-tangent rays use a distance tolerance.
-//   - Pixel footprint controls microtexture contrast and the normal sampling radius.
-//
-// Documented entry points:
-//   vec3  leafVeins(vec2 p, float r, float ang) -> (veinMask, veinHeight, tier)
-//   float leafPlanform(vec2 p, out float cleftMask)
-//   float leafHeight(vec2 p, float vHeight, out float thick)
-//   vec2  leafSDF(vec3 p, out vec4 attr)
-//   vec3  leafNormal(vec3 p, float eps)
-//   vec3  shadeLeaf(vec3 ro, vec3 rd, float t, vec4 attr)
-//   void  main()
-// =============================================================================
-
+precision highp int;
+uniform int uCamMode;
+uniform int uLightMode;
+uniform float uOpen;
 uniform vec2  uResolution;
-uniform float uTime;         // seconds; wind loop repeats every five seconds
-uniform float uWindStrength; // normalized broadside gust, 0 (default) to 1
+uniform float uTime;         // seconds; wind loop repeats every three seconds
+uniform float uWindStrength; // normalized broadside gust, 0 (ambient breeze) to 1
 uniform vec3  uCamPos;
 uniform vec3  uCamTarget;
 uniform float uCamFov;
@@ -91,110 +71,52 @@ vec2 boxIntersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
     return vec2(tmin, tmax);
 }
 
-// Open dichotomous venation: 5-level binary branching in polar coordinates
-// Returns vec3(veinMask, veinHeight, ridgeSign)
-vec3 leafVeins(vec2 p, float r, float ang) {
-    const float FAN_HALF = 1.18;
-    float u = (ang / FAN_HALF) * 0.5 + 0.5; // 0..1 across fan
-    u = clamp(u, 0.0, 1.0);
 
-    // 4 initial basal veins entering from petiole
-    float x = u * 4.0;
-    float cell = floor(x);
-    float lx = fract(x) - 0.5; // -0.5..0.5
-    float span = 2.0 * FAN_HALF / 4.0;
-
-    float minDist = 1e5;
-    float bestTier = 0.0;
-
-    // 5 dichotomous tiers
-    float rBase = 0.07;
-    for (int i = 0; i < 5; i++) {
-        float fi = float(i);
-        float jitter = (hash11(cell * 17.3 + fi * 31.7 + 1.1) - 0.5) * 0.075;
-        float rSplit = rBase + fi * 0.145 + jitter;
-        float s = smoothstep(rSplit - 0.035, rSplit + 0.085, r);
-
-        // Track smooth Y-fork before folding into daughter cells
-        float offset = 0.25 * s;
-        float dBranch = abs(abs(lx) - offset) * span * max(r, 0.045);
-        float w = mix(0.0085, 0.0022, fi / 4.5) * mix(1.0, 0.65, smoothstep(0.5, 1.0, r));
-        float normD = dBranch / max(w, 1e-4);
-        minDist = normD;
-        bestTier = fi;
-
-        // A daughter tier does not exist inside its parent fork.
-        if (s < 1.0) break;
-
-        // Advance into daughter sector
-        float side = step(0.0, lx);
-        cell = cell * 2.0 + side;
-        lx = (lx - (side - 0.5) * 0.5) * 2.0;
-        span *= 0.5;
+// Shared growth coordinates. The basal sides spread as the blade unfolds.
+float spread(float r){return 1.02+.34*(1.-exp(-3.4*r));}
+float sector(float r,float a){
+    return (a-.043*sin(4.*r)-.019*sin(6.*a+3.*r)-.004*sin(17.*a-8.*r))/spread(r);
+}
+vec3 leafVeins(vec2 p,float r,float a){
+    float x=clamp(.5+.5*sector(r,a),.00001,.99999)*4.;
+    float id=floor(x), local=fract(x)-.5, span=spread(r)*.5;
+    float mask=0.,tier=0.;
+    for(int i=0;i<5;i++){
+        float k=float(i);
+        float split=.04+.135*k+.010*k*k+(hash11(id+32.1*k)-.5)*(.035+.013*k);
+        float f=smoothstep(split,split+.070+.009*k,r);
+        float d=abs(abs(local)-.25*f)*span*max(.022,r);
+        tier=(k+f)*.2;
+        float width=.00135+.0039*(1.-tier)*(1.-tier);
+        mask=exp(-d*d/(width*width));
+        if(f<1.)break;
+        id=id*2.+step(0.,local);
+        local=2.*local-sign(local)*.5;
+        span*=.5;
     }
-
-    // Subtle fine parallel striation between terminal veins
-    float fine = sin(ang * 190.0) * 0.5 + 0.5;
-    float mask = exp(-minDist * minDist * 1.15);
-    float h = mask * mix(0.0018, 0.00048, bestTier / 4.5) + fine * 0.00035 * smoothstep(0.15, 0.6, r);
-    return vec3(mask, h, bestTier / 4.5);
+    return vec3(mask,mask*(.00046+.00075*(1.-tier)),tier);
 }
-
-// 2D planform SDF in blade-local XZ (origin at petiole-blade junction)
-float leafPlanform(vec2 p, out float cleftMask) {
-    float r = length(p);
-    float ang = atan(p.x, p.y); // 0 along +z (blade midline)
-
-    // Asymmetric fan half-angle with subtle natural curve at base
-    float fanHalf = 1.16 + 0.04 * sin(r * 4.2 + 0.4) - 0.08 * exp(-r * 7.0);
-    float sideDist = (abs(ang) - fanHalf) * max(r, 0.06);
-
-    // Outer scalloped/crenulated margin
-    float outerR = 0.88
-        + 0.028 * cos(ang * 2.1 - 0.18)
-        + 0.018 * sin(ang * 5.0 + 0.6)
-        + 0.011 * sin(ang * 11.0 - 0.3)
-        + 0.006 * sin(ang * 21.0 + 1.2);
-    float outerDist = r - outerR;
-
-    // Combine fan wedge and outer arc smoothly
-    float dFan = smax(sideDist, outerDist, 0.055);
-    // Slight inward taper at very base so it meets petiole cleanly
-    dFan = smax(dFan, -p.y - 0.02, 0.025);
-
-    // Irregular off-center bilobed apical cleft
-    float cleftAng = 0.045 + 0.022 * sin(r * 7.0);
-    float cleftW = mix(0.010, 0.068, smoothstep(0.50, 0.92, r));
-    float dCleftSide = abs(ang - cleftAng) * max(r, 0.1) - cleftW;
-    float dCleftTip = 0.52 - r;
-    float dCleft = smax(dCleftSide, dCleftTip, 0.028);
-
-    // Secondary shallow notch on right lobe for natural irregularity
-    float n2Ang = -0.44;
-    float dNotch2 = smax(abs(ang - n2Ang) * max(r, 0.1) - mix(0.004, 0.024, smoothstep(0.76, 0.92, r)), 0.77 - r, 0.02);
-    dCleft = min(dCleft, dNotch2);
-
-    cleftMask = smoothstep(-0.035, 0.005, -(dCleft));
-    float d = smax(dFan, -dCleft, 0.018);
-    return d;
+float leafPlanform(vec2 p,out float cleftMask){
+    float r=length(p),a=atan(p.x,p.y+1.e-8),u=sector(r,a);
+    float side=(abs(u)-1.)*max(.018,r);
+    float arc=.938-.197*u*u+.052*sin(5.*u-.8)+.019*sin(12.*u+.3)
+             +.012*sin(25.*u+1.)+.007*sin(46.*u)+.004*sin(81.*u+3.)
+             +.003*sin(122.*u)+.0016*sin(239.*u);
+    float fan=smax(side,r-arc,.194);
+    float cleft=smax(.562-r,abs(u)*r-.003-.049*smoothstep(.56,.95,r),.022);
+    float cut=smax(.781-r,abs(u+.375)*r-.002-.015*smoothstep(.78,.92,r),.012);
+    cut=min(cut,smax(.836-r,abs(u-.5)*r-.006,.012));
+    cleftMask=1.-smoothstep(.0,.045,cleft);
+    return smax(fan,-min(cleft,cut),.025);
 }
-
-// Mid-surface elevation y(p) and blade half-thickness
-float leafHeight(vec2 p, float vHeight, out float halfThick) {
-    float r = length(p);
-    float ang = atan(p.x, p.y);
-    float u = clamp(r / 0.90, 0.0, 1.0);
-
-    // Concave upward cup near base, gentle droop near outer margin
-    float cup = 0.14 * (1.0 - cos(ang * 1.15)) * smoothstep(0.0, 0.65, u);
-    float arch = 0.11 * sin(u * PI * 0.85) - 0.10 * u * u * u;
-    // Slight asymmetric wave between left and right lobes across cleft
-    float lobeWave = 0.032 * sin(ang * 2.4 + 0.45) * smoothstep(0.35, 0.95, u);
-    // Subtle radial plication
-    float plicate = 0.006 * sin(ang * 16.0) * smoothstep(0.2, 0.85, u);
-
-    halfThick = mix(0.0125, 0.0042, smoothstep(0.0, 0.85, u)) + vHeight * 0.75;
-    return cup + arch + lobeWave + plicate;
+float leafHeight(vec2 p,float vHeight,out float halfThick){
+    float r=length(p),a=atan(p.x,p.y+.0000001),u=sector(r,a);
+    float outer=smoothstep(.32,.97,r);
+    float cup=.105*p.x*p.x+.112*sin(3.35*p.y);
+    float folds=.039*sin(10.*u+1.6*r+.8*sin(4.*u))+.013*sin(23.*u+sin(6.*u)+r)
+        +.006*sin(42.*u+2.*r)+.0016*sin(78.*u+2.*sin(9.*u));
+    halfThick=.002+.005*exp(-7.*r)+.43*vHeight;
+    return cup+outer*(.096*sin(4.*u-.55)-.105*r*r+.014*sin(36.*r+7.*u)*r*r)+r*folds;
 }
 
 // Petiole SDF (slender curved stalk attached at blade origin)
@@ -209,7 +131,7 @@ float petioleSDF(vec3 p, out float tPet) {
     float sc = clamp(-zc / 0.72, 0.0, 1.0);
     vec3 closest = vec3(0.045 * sc * sc, -0.14 * sc * sc - 0.012 * sc, zc);
     // Slightly grooved adaxial channel on petiole
-    float rad = mix(0.020, 0.013, sc) + 0.004 * smoothstep(0.85, 1.0, sc);
+    float rad = mix(0.014, 0.008, sc) + 0.006 * smoothstep(0.91, 1.0, sc);
     float d = length(p - closest) - rad;
     return d;
 }
@@ -250,7 +172,9 @@ vec3 windSample(float seconds, float period, float intensity) {
 }
 
 void prepareGinkgoWind() {
-    windPose = vec3(.115, 1., .055) * windSample(uTime, 5., uWindStrength);
+    float phase=TAU*fract(uTime/3.);
+    windPose=vec3(.051*sin(phase-.7),.184*sin(phase)+.044*sin(2.*phase-.5),.046*sin(2.*phase-1.))
+            +vec3(.076,.63,.044)*windSample(uTime,3.,uWindStrength);
     // Rest XY radius about the stalk centre < 1.25 in the original box.
     // Rotation moves a point by at most radius*abs(angle).
     float turn = 1.25 * abs(windPose.y) + abs(windPose.z);
@@ -268,7 +192,7 @@ void prepareGinkgoWind() {
 // Explicit inverse: z is unchanged, so the stalk station is known before
 // undoing translation, rotation and lobe flex. Every surface lookup shares it.
 vec3 ginkgoRestPoint(vec3 p) {
-    if (uWindStrength <= 0.) return p;
+
     float station = (p.z + .90) / .72;
     float u = clamp(station, 0., 1.);
     float bendShape = .5*u*u*(3.-u) + 1.5*max(station-1.,0.);
@@ -304,15 +228,15 @@ vec2 leafSDF(vec3 p, out vec4 attr) {
     float dSlab = abs(dy) - (halfT + ridge);
 
     // Exact rounded 2D box combination of planform and slab thickness
-    vec2 w = vec2(d2, dSlab);
-    float dBlade = min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - 0.0022;
+    vec2 w = vec2(.68*d2, dSlab);
+    float dBlade = min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - 0.0007;
     // Conservative Lipschitz factor for heightfield slope (~1.25 max)
-    dBlade *= 0.78;
+    dBlade *= 0.63;
 
     float tPet;
     float dPet = petioleSDF(p - vec3(0.0, 0.0, -0.18), tPet);
 
-    float d = smin(dBlade, dPet, 0.022);
+    float d = smin(dBlade, dPet, 0.013);
     float part = (dPet < dBlade) ? 1.0 : 0.0;
 
     attr = vec4(v.x, sign(dy + 1e-6), halfT * 2.0, clamp(r / 0.90, 0.0, 1.0));
@@ -323,10 +247,10 @@ vec3 leafNormal(vec3 p, float eps) {
     vec4 a;
     vec2 e = vec2(eps, -eps);
     return normalize(
-        e.xyy * leafSDF(p + e.xyy, a).x +
-        e.yyx * leafSDF(p + e.yyx, a).x +
-        e.yxy * leafSDF(p + e.yxy, a).x +
-        e.xxx * leafSDF(p + e.xxx, a).x
+        sign(e.xyy) * leafSDF(p + e.xyy, a).x +
+        sign(e.yyx) * leafSDF(p + e.yyx, a).x +
+        sign(e.yxy) * leafSDF(p + e.yxy, a).x +
+        sign(e.xxx) * leafSDF(p + e.xxx, a).x
     );
 }
 
@@ -359,7 +283,7 @@ vec3 aces(vec3 x) {
 void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 backDir, out vec3 backCol, out vec3 bgTop, out vec3 bgBot) {
     bgTop = vec3(0.11, 0.13, 0.12);
     bgBot = vec3(0.045, 0.052, 0.048);
-    if (uLightPreset == 1) { // Backlit
+    if (uLightPreset == 1 || uLightMode==3) { // Backlit
         keyDir  = normalize(vec3(-0.15, -0.65, -0.74));
         keyCol  = vec3(3.4, 3.15, 2.55);
         fillDir = normalize(vec3(0.4, 0.8, 0.45));
@@ -368,7 +292,7 @@ void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fi
         backCol = keyCol * 1.25;
         bgTop   = vec3(0.08, 0.095, 0.085);
         bgBot   = vec3(0.03, 0.035, 0.032);
-    } else if (uLightPreset == 2) { // Grazing
+    } else if (uLightPreset == 2 || uLightMode==2) { // Grazing
         keyDir  = normalize(vec3(0.92, 0.24, 0.30));
         keyCol  = vec3(2.9, 2.7, 2.35);
         fillDir = normalize(vec3(-0.6, 0.55, -0.55));
@@ -390,18 +314,18 @@ void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fi
         backDir = -keyDir;
         backCol = vec3(0.9, 0.85, 0.7);
     } else { // 0 = Hero
-        keyDir  = normalize(vec3(0.55, 0.78, 0.30));
+        keyDir  = normalize(vec3(0.76, 0.35, 0.61));
         keyCol  = vec3(2.55, 2.42, 2.18);
         fillDir = normalize(vec3(-0.72, 0.48, 0.50));
         fillCol = vec3(0.48, 0.56, 0.62);
-        backDir = normalize(vec3(-0.25, -0.55, -0.79));
+        backDir = normalize(vec3(-0.67, -0.55, -0.64));
         backCol = vec3(1.55, 1.48, 1.15);
     }
 }
 
 vec3 shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale) {
     vec3 p = ro + rd * t;
-    float eps = clamp(t * pxScale * 0.75, 0.0005, 0.003);
+    float eps = clamp(t * pxScale * .49, .00031, .002);
     vec3 N = leafNormal(p, eps);
     vec3 V = -rd;
     // Flip geometric normal to face viewer for two-sided surface shading while preserving true adaxial/abaxial tag
@@ -412,9 +336,9 @@ vec3 shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale) 
     float thick = attr.z;
     float rNorm = attr.w;
 
-    // Resolution-aware microdetail damping
-    float detailFade = clamp(1.0 - pxScale * t * 180.0, 0.0, 1.0);
-    float micro = (vnoise(ginkgoRestPoint(p).xz * 75.0) - 0.5) * detailFade;
+
+
+
 
     if (uDebugMode == 1) return Nf * 0.5 + 0.5;
     if (uDebugMode == 2) {
@@ -428,57 +352,44 @@ vec3 shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale) 
     vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
     getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
 
-    // Botanical albedo: fresh ginkgo green with subtle golden-chartreuse edge & lighter veins
-    vec3 topCol = mix(vec3(0.16, 0.33, 0.085), vec3(0.24, 0.40, 0.095), smoothstep(0.55, 1.0, rNorm));
-    vec3 botCol = mix(vec3(0.22, 0.36, 0.14),  vec3(0.29, 0.42, 0.15),  smoothstep(0.55, 1.0, rNorm));
-    vec3 veinCol = vec3(0.32, 0.45, 0.14);
-    vec3 petCol  = vec3(0.28, 0.36, 0.13);
 
-    vec3 albedo = mix(botCol, topCol, step(0.0, side));
-    albedo = mix(albedo, veinCol, veinMask * 0.45);
-    albedo += micro * 0.025;
-    if (part > 0.5) albedo = petCol + micro * 0.02;
-
-    float rough = (side > 0.0) ? mix(0.34, 0.44, veinMask) : mix(0.58, 0.66, veinMask);
-    if (part > 0.5) rough = 0.52;
-    float F0 = (side > 0.0) ? 0.042 : 0.024;
-
-    float sh = softShadow(p + Nf * 0.004, keyDir, 0.01, 1.2);
-
-    // Direct GGX + Lambert key
-    float NoL = max(dot(Nf, keyDir), 0.0);
-    float NoV = max(dot(Nf, V), 1e-4);
-    vec3 H = normalize(keyDir + V);
-    float NoH = max(dot(Nf, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    float a2 = rough * rough * rough * rough;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * denom * denom + 1e-5);
-    float F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
-    float kG = (rough + 1.0); kG = kG * kG * 0.125;
-    float G = (NoV / (NoV * (1.0 - kG) + kG)) * (NoL / (NoL * (1.0 - kG) + kG));
-    vec3 spec = vec3(D * F * G / (4.0 * NoV * NoL + 1e-4)) * NoL * keyCol * sh;
-    vec3 diff = (albedo / PI) * (1.0 - F) * NoL * keyCol * sh;
-
-    // Fill light
-    float NoF = max(dot(Nf, fillDir), 0.0);
-    vec3 fill = (albedo / PI) * NoF * fillCol;
-
-    // Restrained Beer-Lambert subsurface transmission through opposite side
-    // Chlorophyll absorbs blue strongly, red moderately, transmits yellow-green
-    vec3 sigma = vec3(16.0, 7.5, 42.0) * (part > 0.5 ? 6.0 : 1.0);
-    float pathLen = thick / max(abs(dot(Nf, backDir)), 0.35);
-    vec3 trans = exp(-sigma * pathLen);
-    float backWrap = max(dot(-Nf, backDir), 0.0) * 0.75 + 0.25 * pow(max(dot(V, -backDir), 0.0), 3.0);
-    float keyBackWrap = max(dot(-Nf, keyDir), 0.0) * 0.55;
-    vec3 sss = albedo * trans * (backCol * backWrap * 0.85 + keyCol * keyBackWrap * 0.45);
-    // Veins are slightly thicker and more opaque under backlight
-    sss *= mix(1.0, 0.58, veinMask);
-
-    // Subtle ambient hemisphere
-    vec3 amb = albedo * mix(vec3(0.06, 0.075, 0.055), vec3(0.14, 0.16, 0.15), Nf.y * 0.5 + 0.5);
-
-    return amb + diff + spec + fill + sss;
+    vec3 rest=ginkgoRestPoint(p);
+    vec2 q=rest.xz+vec2(0.,.18);
+    float r=length(q),a=atan(q.x,q.y+1.e-8),u=sector(r,a);
+    float unused;
+    float edge=max(0.,-leafPlanform(q,unused));
+    float fleck=vnoise(q*165.);
+    float tissue=.50*vnoise(q*9.)+.27*vnoise(q*32.)+.15*vnoise(q*85.)+.08*fleck;
+    float fibres=vnoise(vec2(u*165.,r*8.))-.5;
+    float age=r+.12*sin(5.*u)+.3*(tissue-.5)+.095*fibres;
+    vec3 pigment=mix(vec3(.024,.105,.012),vec3(.18,.256,.016),smoothstep(.21,.62,age));
+    pigment=mix(pigment,vec3(.81,.358,.013),smoothstep(.52,.88,age));
+    pigment=mix(pigment,vec3(.48,.116,.012),smoothstep(.87,1.13,age));
+    pigment*=1.+.46*(tissue-.5)+.18*fibres+.16*(fleck-.5);
+    pigment=mix(pigment,vec3(.85,.57,.076),.29*veinMask+.09*exp(-edge*156.)*smoothstep(.28,.81,r));
+    // Marginal desiccation and scattered tannin spots, in material space.
+    float pores=vnoise(q*403.+fleck);
+    float fine=vnoise(q*238.+tissue*3.);
+    float fringe=exp(-edge*55.)*smoothstep(.35,.85,r);
+    float stain=.58*vnoise(q*46.+tissue*2.)+.27*fleck+.15*pores;
+    float dry=smoothstep(.77,.89,stain+.18*fringe+.064*age);
+    pigment*=1.+.38*(fine-.5)+.28*(pores-.5);
+    pigment=mix(pigment,vec3(.092,.023,.004),.71*dry+.14*fringe);
+    if(part>.5){
+        float end=smoothstep(.61,.73,-q.y);
+        pigment=mix(vec3(.28,.325,.036),vec3(.22,.064,.009),end);
+        pigment*=.75+.45*vnoise(q*vec2(500.,15.));
+    }
+    float sh=mix(.32,1.,softShadow(p+Nf*.005,keyDir,.009,.56));
+    float nl=dot(Nf,keyDir);
+    float wax=pow(max(0.,dot(reflect(rd,Nf),keyDir)),14.)*(.028+.054*fleck);
+    if(part<.5) wax*=smoothstep(0.,.005,edge);
+    vec3 reflectance=pigment*(vec3(.134,.164,.18)+fillCol*.23*max(dot(Nf,fillDir),0.)
+                   +keyCol*.53*max(0.,nl)*sh);
+    vec3 optical=exp(-vec3(45.,31.,95.)*thick/max(.36,abs(dot(Nf,backDir))));
+    vec3 transmitted=pigment*optical*(.32*backCol*max(0.,-dot(Nf,backDir))
+                      +.15*keyCol*max(0.,-nl))*(1.-.59*veinMask);
+    return reflectance+transmitted+keyCol*wax*sh;
 }
 
 // Pinned, axisymmetric cap. Profile and dielectric Fresnel are inlined
@@ -521,7 +432,7 @@ float pinnedDew(vec3 world) {
     vec2 q=p.xz-vec2(0.,-.18);
     vec3 vein=leafVeins(q,length(q),atan(q.x,q.y));
     float thick;
-    float surface=leafHeight(q,vein.y,thick)+thick+.55*vein.y+.0022;
+    float surface=leafHeight(q,vein.y,thick)+thick+.55*vein.y+.0007;
     // Use the actual upper face as the contact surface, including vein relief.
     float height=p.y-surface;
     float shell=length(vec2(max(radial-pinnedProfile.y,0.),height-pinnedProfile.w))-pinnedProfile.x;
@@ -577,17 +488,20 @@ vec3 shadePinnedDew(vec3 p, vec3 rd, float pxScale) {
     return mix(transmitted,reflection,dewFresnel(max(dot(-rd,n),0.),1.333));
 }
 
-void main() {
+vec3 sampleLeaf(vec2 pixel) {
     prepareGinkgoWind();
     if(uDew>0.) pinnedProfile=dewProfile(.083*clamp(uDew,0.,1.),1.33,.068);
     vec2 res = (uResolution.x > 1.0 && uResolution.y > 1.0) ? uResolution : vec2(960.0, 720.0);
-    vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
+    vec2 uv = (pixel - 0.5 * res) / res.y;
 
-    vec3 camPos = (length(uCamPos) > 0.001) ? uCamPos : vec3(0.62, 1.95, -1.62);
-    vec3 camTar = (length(uCamPos) > 0.001) ? uCamTarget : vec3(0.0, -0.01, -0.22);
+    vec3 camPos = (length(uCamPos) > 0.001) ? uCamPos : vec3(0.39, 2.44, -1.03);
+    vec3 camTar = (length(uCamPos) > 0.001) ? uCamTarget : vec3(-0.024, -0.01, -0.101);
     // Allow room for the moving lobes throughout the gust.
-    float fov = (uCamFov > 1.0) ? uCamFov : 40.0 + 6.0 * clamp(uWindStrength, 0., 1.);
+    float fov = (uCamFov > 1.0) ? uCamFov : 38.0 + 5.0 * clamp(uWindStrength, 0., 1.);
 
+    if(uCamMode==1 && length(uCamPos)<.001){
+        camTar=vec3(.12,.065,.32); camPos=camTar+vec3(.47,2.52,-.81); fov=15.;
+    }
     vec3 ww = normalize(camTar - camPos);
     vec3 up = abs(ww.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 uu = normalize(cross(ww, up));
@@ -598,10 +512,16 @@ void main() {
 
     vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
     getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
-    vec3 col = mix(bgBot, bgTop, smoothstep(-0.45, 0.55, uv.y));
-    // Subtle studio vignette
-    col *= 1.0 - 0.25 * dot(uv, uv);
-
+    vec2 sky=uv+vec2(.21,.3);
+    float haze=.57*vnoise(sky*3.)+.32*vnoise(sky*7.)+.11*vnoise(sky*16.);
+    vec3 col=mix(vec3(.0028,.006,.009),vec3(.038,.067,.049),haze*haze);
+    col*=.57+.8*smoothstep(-.5,.6,uv.y-uv.x*.4);
+    for(int j=0;j<24;j++){
+        float k=float(j);
+        vec2 centre=vec2(hash11(k+3.1),hash11(k+66.))*vec2(1.6,1.2)-vec2(.8,.54);
+        float rad=.04+.092*hash11(k+18.);
+        col+=vec3(.029,.029,.014)*hash11(k+17.)*(1.-smoothstep(.69*rad,1.29*rad,length(uv-centre)));
+    }
     // Tight world bounding box around ginkgo blade + petiole
     vec2 box = boxIntersect(camPos, rd, vec3(-1.02, -0.32, -0.96) - vec3(windPadding,0.),
                            vec3(1.02, 0.34, 0.82) + vec3(windPadding,0.));
@@ -613,18 +533,18 @@ void main() {
         vec2 hit = vec2(1e5, 0.0);
         bool found = false;
 
-        for (int i = 0; i < ((uWindStrength > 0. || uDew > 0.) ? 640 : 128); i++) {
+        for (int i = 0; i < 512; i++) {
             hit = leafSDF(camPos + rd * t, attr);
             if (uDew>0.) {
                 float drop=pinnedDew(camPos+rd*t);
                 if(drop<hit.x) hit=vec2(drop,2.);
             }
-            if (hit.x < 0.00055) {
+            if (hit.x < 0.00021) {
                 found = true;
                 break;
             }
             prevT = t;
-            t += (uWindStrength > 0. || uDew > 0.) ? hit.x * windStep : max(hit.x, .0025);
+            t += hit.x*windStep*.80;
             if (t > tMax) break;
         }
 
@@ -651,5 +571,12 @@ void main() {
         col = aces(col * expMul);
         col = pow(col, vec3(1.0 / 2.2));
     }
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    return clamp(col,0.,1.);
+}
+void main(){
+    vec2 d=vec2(.235,-.248);
+    vec3 color=sampleLeaf(gl_FragCoord.xy+d);
+    color+=sampleLeaf(gl_FragCoord.xy-d);
+    fragColor=vec4(.5*color,1.);
 }

@@ -4,7 +4,13 @@
 // Ratchet and pawl | spring-loaded indexing lever
 // WebGL2: fullscreen triangle; set uResolution to the framebuffer dimensions.
 precision highp float;
+precision highp int;
+uniform int uLightMode, uCamMode;
+vec3 lamp;
 uniform vec2 uResolution;
+// Three second mechanical cycle. Reference pose at 1.2 s.
+uniform float uTime;
+float wheelTurn, lift; vec2 springTip;
 out vec4 fragColor;
 const float PI=3.14159265, TAU=6.28318531;
 const float STEEL=1., BRASS=2., OXIDE=3., ALLOY=4., RUBBER=5., ENAMEL=6., GROUND=7., POLISHED=8.;
@@ -30,7 +36,7 @@ vec2 unite(vec2 a,vec2 b){return a.x<b.x?a:b;}
 float socketScrew(vec3 p,float r,float h){
     float head=roundDisk(p,r,h,.12*r);
     float socket=extrude(hexagon(p.xy,.45*r),.10*h-p.z);
-    return max(head,-socket);
+    return max(head,-socket+clamp(p.z-h+.005,0.,.006));
 }
 vec2 foldSector(vec2 p,float count){
     float a=mod(azimuth(p)+PI/count,TAU/count)-PI/count;
@@ -50,7 +56,7 @@ float lever(vec2 p){
     return min(length(p-pivot)-.20,min(shank,beak));
 }
 vec2 scene(vec3 p){
-    vec2 q=p.xy-hub;
+    vec2 q=turn(wheelTurn)*(p.xy-hub);
     float r=length(q),a=azimuth(q);
     // The shallow face lifts the click. Its short, nearly radial face locks it.
     const float teeth=16.;
@@ -66,10 +72,15 @@ vec2 scene(vec3 p){
     float inside=v.x*offset.y-v.y*offset.x;
     float rim=inside>0.?-edge:edge;
     vec2 sector=foldSector(turn(.14)*q,5.);
-    rim=max(rim,.173-length(sector-vec2(.604,0)));
+    // Balance the land on both sides of each bore, including its chamfer.
+    const float boltCircleRadius=.543;
+    float port=.173-length(sector-vec2(boltCircleRadius,0));
+    rim=max(rim,port);
     float wheel=extrude(rim+.012,abs(p.z-.326)-.132)-.012;
     float faceRelief=extrude(r-.766,.438-p.z)-.004;
     wheel=max(wheel,-faceRelief);
+    // Deburr the drilled ports just below the recessed face.
+    wheel=max(wheel,port+clamp(p.z-.424,0.,.011));
     vec2 assembly=vec2(wheel,BRASS);
     // A common cast bridge establishes the load path between the two axles.
     float plate=segment(p.xy,hub,pivot)-.339;
@@ -77,12 +88,12 @@ vec2 scene(vec3 p){
     assembly=unite(assembly,vec2(extrude(plate+.04,abs(p.z-.081)-.041)-.040,ENAMEL));
     assembly=unite(assembly,vec2(roundDisk(vec3(q,p.z-.33),.32,.184,.018),OXIDE));
     assembly=unite(assembly,vec2(socketScrew(vec3(q,p.z-.532),.174,.045),STEEL));
-    float pawl=extrude(lever(p.xy)+.023,abs(p.z-.341)-.123)-.023;
+    float pawl=extrude(lever(pivot+turn(lift)*(p.xy-pivot))+.023,abs(p.z-.341)-.123)-.023;
     assembly=unite(assembly,vec2(pawl,STEEL));
     assembly=unite(assembly,vec2(roundDisk(vec3(p.xy-pivot,p.z-.306),.149,.193,.012),BRASS));
     assembly=unite(assembly,vec2(socketScrew(vec3(p.xy-pivot,p.z-.516),.113,.035),OXIDE));
     vec2 anchor=vec2(1.33,1.08);
-    float spring=segment(p.xy,vec2(.452,.906),vec2(.838,1.122));
+    float spring=segment(p.xy,springTip,vec2(.838,1.122));
     spring=min(spring,segment(p.xy,vec2(.838,1.122),anchor));
     assembly=unite(assembly,vec2(extrude(spring-.016,abs(p.z-.345)-.054),POLISHED));
     assembly=unite(assembly,vec2(roundDisk(vec3(p.xy-anchor,p.z-.25),.117,.204,.013),OXIDE));
@@ -97,13 +108,35 @@ float card(vec3 r,vec3 direction,vec2 halfSize,float blur){
     vec2 q=vec2(dot(r,u),dot(r,v))/max(forward,.01);
     return (1.-smoothstep(-blur,blur,box2(q,halfSize)))*smoothstep(.05,.25,forward);
 }
+// Integer lattice for part-space grain.
+float seed(vec2 cell){
+    uvec2 k=uvec2(ivec2(cell));
+    uint x=k.x*1597334677u+k.y*3812015801u;
+    x=(x^(x>>16))*2246822519u;
+    x=(x^(x>>13))*3266489917u;
+    return float(x^(x>>16))/4294967296.;
+}
+float grain(vec2 p){
+    vec2 i=floor(p),f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(seed(i),seed(i+vec2(1,0)),f.x),
+               mix(seed(i+vec2(0,1)),seed(i+1.),f.x),f.y)-.5;
+}
+float hairline(vec2 p){
+    float y=p.y*32.;
+    float w=.024+pixel*16.;
+    return (1.-smoothstep(.0,w,abs(fract(y)-.5)))*.04/w*
+           smoothstep(.17,.45,grain(vec2(p.x*4.,floor(y))));
+}
 vec3 studio(vec3 r,float rough){
-    float b=.065+rough*.65;
-    vec3 c=mix(vec3(.055,.070,.090),vec3(.44,.51,.61),smoothstep(-.16,1.,r.z));
-    c*=1.-.60*card(r,vec3(.7,-.85,.29),vec2(1.22,.44),b);
-    c+=vec3(3.3,2.98,2.65)*card(r,vec3(-.68,-.54,1.05),vec2(.91,.34),b);
-    c+=vec3(1.38,1.76,2.1)*card(r,vec3(.65,.76,.68),vec2(.34,1.04),b);
-    c+=vec3(1.25,1.19,1.)*card(r,vec3(.45,-1.,.15),vec2(.66,.055),b);
+    float b=.035+rough*rough*2.2;
+    vec3 c=mix(vec3(.047,.038,.032),vec3(.117,.137,.163),smoothstep(-.38,.54,r.z));
+    c+=vec3(.47,.53,.61)*exp(-squared((r.z+.34)/(.13+b)));
+    c+=vec3(3.8,3.45,3.1)*card(r,lamp,vec2(.78,.24),b);
+    c+=vec3(1.65,1.96,2.35)*card(r,vec3(.47,.72,.9),vec2(.14,.81),b);
+    c+=vec3(1.94,1.8,1.6)*card(r,vec3(-.88,.36,.49),vec2(.18,1.1),b);
+    c+=vec3(.85,.87,.96)*card(r,vec3(-.55,.59,.91),vec2(.13,.87),b+.15);
+    c+=vec3(2.,1.92,1.83)*card(r,vec3(.18,-.88,.22),vec2(1.,.065),b);
     return c;
 }
 vec3 normalAt(vec3 p){
@@ -112,15 +145,15 @@ vec3 normalAt(vec3 p){
         scene(p+e.yxy).x-scene(p-e.yxy).x,scene(p+e.yyx).x-scene(p-e.yyx).x));
 }
 float visibility(vec3 p){
-    vec3 light=normalize(vec3(-.64,-.51,1.2));
+    vec3 light=lamp;
     float shadow=1.,t=.024;
     for(int j=0;j<38;j++){
         float d=scene(p+t*light).x;
-        shadow=min(shadow,5.0*d/t);
+        shadow=min(shadow,3.35*d/t);
         if(d<.0008 || t>4.)break;
         t+=clamp(d,.012,.32);
     }
-    return clamp(shadow,0.,1.);
+    return smoothstep(.0,1.,shadow);
 }
 vec3 nearbyReflection(vec3 p,vec3 ray,vec3 environment){
     float t=.015;
@@ -133,7 +166,7 @@ vec3 nearbyReflection(vec3 p,vec3 ray,vec3 environment){
             if(h.y==BRASS || h.y==GROUND)albedo=vec3(.68,.35,.11);
             if(h.y==OXIDE || h.y==RUBBER)albedo=vec3(.079,.097,.105);
             if(h.y==ENAMEL)albedo=vec3(.046,.15,.14);
-            float key=max(dot(n,normalize(vec3(-.64,-.51,1.2))),0.);
+            float key=max(dot(n,lamp),0.);
             vec3 bounce=albedo*(.16+.35*key+.45*studio(reflect(ray,n),.38));
             return mix(environment,bounce,.78*(1.-smoothstep(.35,1.35,t)));
         }
@@ -149,7 +182,7 @@ vec3 render(vec2 samplePos){
     vec3 eye=normalize(CAMERA),right=normalize(cross(vec3(0,0,1),eye));
     vec3 up=cross(eye,right);
     vec2 uv=turn(-ROLL)*(samplePos-uResolution*.5)*pixel;
-    vec3 origin=TARGET+eye*6.5+right*uv.x+up*uv.y;
+    vec3 origin=(uCamMode==1?vec3(.34,.55,.4):TARGET)+eye*6.5+right*uv.x+up*uv.y;
     vec3 ray=-eye;
     float floorT=-origin.z/ray.z;
     // Slab intersection bounds both the primary march and the empty background.
@@ -174,63 +207,105 @@ vec3 render(vec2 samplePos){
         ao-=max(0.,s-scene(p+n*s).x)/s*(.22/float(j));
     }
     ao=clamp(ao,.32,1.);
-    float key=max(0.,dot(n,normalize(vec3(-.64,-.51,1.2))));
+    float key=max(0.,dot(n,lamp));
     if(!object){
-        vec2 pool=p.xy-vec2(-1.50,-.60);
-        float falloff=exp(-.071*dot(pool,pool));
-        float tooth=fract(52.9829189*fract(dot(samplePos,vec2(.06711056,.00583715))));
-        return exposure(FLOOR_TINT*(.44+.61*falloff)*(.29+.71*shadow)*ao*(.985+.030*tooth));
+        vec2 st=turn(.59)*p.xy;
+        float nap=.21*grain(st*6.)+.17*grain(st*48.)+.29*grain(st*205.);
+        float pool=exp(-.28*dot(p.xy+vec2(.7,.2),p.xy+vec2(.7,.2)));
+        float gap=min(length(p.xy-hub)-.96,segment(p.xy,pivot,vec2(1.33,1.08))-.18);
+        float ambient=mix(.34,1.,smoothstep(-.17,.44,gap));
+        vec3 bench=vec3(.062,.061,.063)*(.44+.62*pool)*(1.+.69*nap+.14*hairline(st));
+        return exposure(bench*ambient*ao*(.23+.77*shadow));
     }
-    vec3 tint=vec3(.56,.61,.65);float rough=.20,metal=.94;
-    if(hit.y==BRASS){tint=vec3(.76,.365,.116);rough=.24;}
-    if(hit.y==OXIDE){tint=vec3(.090,.119,.139);rough=.32;}
-    if(hit.y==ALLOY){tint=vec3(.72,.75,.76);rough=.29;}
-    if(hit.y==RUBBER){tint=vec3(.034,.038,.041);rough=.64;metal=.03;}
-    if(hit.y==ENAMEL){tint=vec3(.044,.146,.14);rough=.40;metal=.2;}
-    if(hit.y==GROUND){tint=vec3(.82,.65,.40);rough=.40;}
-    if(hit.y==POLISHED){tint=vec3(.69,.73,.76);rough=.065;}
-    // Machining lay is attached to the part; suppress it below screen resolution.
-    float lay=toolPhase(p,hit.y);
-    float filtering=1.-smoothstep(.7,2.8,pixel*215.);
-    float grain=sin(lay)*filtering;
-    rough+=.014*grain;
-    float facing=max(dot(n,eye),0.),fresnel=pow(1.-min(facing,1.),5.);
-    vec3 reflection=reflect(ray,n);
-    // Finite studio distance produces gradients across even perfectly flat faces.
-    vec3 lookup=normalize(reflection+vec3(.24*p.xy,.14*(p.z-.4)));
-    vec3 reflected=studio(lookup,rough);
-    vec3 de=vec3(.001,0.,0.);
-    vec3 grad=vec3(toolPhase(p+de.xyy,hit.y)-lay,toolPhase(p+de.yxy,hit.y)-lay,
-                   toolPhase(p+de.yyx,hit.y)-lay);
-    vec3 tangent=cross(n,grad);
-    float axisWeight=smoothstep(.002,.045,length(tangent));
-    tangent/=max(length(tangent),.0001);
-    vec3 halfVector=normalize(eye+normalize(vec3(-1.5,-1.7,2.1)-.22*p));
-    float brushed=exp(-squared(dot(tangent,halfVector)/.23))*axisWeight;
-    float turned=(hit.y==STEEL || hit.y==ALLOY || hit.y==BRASS)?1.:.0;
-    reflected+=turned*brushed*vec3(.42,.37,.30)*(.22+.78*key);
-    // A nearby wall blocks the studio reflection inside bores, pockets and races.
-    float blocked=1.;
-    for(int j=1;j<=3;j++){
-        float distanceAlong=.064*float(j*j);
-        float clearance=scene(p+n*.005+reflection*distanceAlong).x;
-        blocked=min(blocked,smoothstep(-.04,.32,clearance/distanceAlong));
+    float m=hit.y;
+    vec2 anchor=vec2(1.33,1.08);
+    vec2 local=p.xy-(distance(p.xy,hub)<1.09 && (m==BRASS || p.z>.494)?hub:
+                          distance(p.xy,pivot)<.34?pivot:anchor);
+    bool arm=m==STEEL && p.z<.49 && distance(p.xy,anchor)>.11 && distance(p.xy,hub)>.2;
+    bool wheel=m==BRASS && length(p.xy-hub)<1.09;
+    float r=length(local);
+    vec2 radial=local/max(r,.0001);
+    float face=smoothstep(.69,.99,abs(n.z));
+    float edge=4.*abs(n.z)*(1.-abs(n.z));
+    vec2 work=wheel?hub+turn(wheelTurn)*(p.xy-hub):arm?pivot+turn(lift)*(p.xy-pivot):p.xy;
+    vec2 st=work+p.z*vec2(.55,-.74);
+    float speck=grain(st*249.);
+    float cloud=grain(st*6.)+.51*grain(st*25.)+.29*grain(st*77.);
+    float nick=hairline(turn(.83)*st)+hairline(turn(-.4)*st)+hairline(turn(1.6)*st);
+    vec2 across=arm?normalize(vec2(.2,.56)):radial;
+    float feed=arm?dot(across,work):r;
+    // The recessed web and the working track were faced in separate passes.
+    float web=wheel?1.-smoothstep(.758,.772,r):0.;
+    float track=wheel?smoothstep(.88,.96,r):0.;
+    float cut=feed*(arm?235.:mix(144.,96.,web));
+    float tool=grain(vec2(cut,2.+st.y*1.5))+.58*grain(vec2(cut*2.37,st.x*4.));
+    float flank=grain(vec2(p.z*144.,dot(p.xy,vec2(7.,9.))));
+    float lay=mix(.39*flank,.86*tool,face);
+    float oil=wheel?exp(-abs(r-.32)*22.)+.53*exp(-abs(r-.762)*100.):0.;
+    vec3 tint=vec3(.61,.68,.76);
+    float rough=.19;
+    if(m==BRASS){
+        tint=mix(vec3(.82,.394,.092),vec3(.63,.257,.053),web);
+        tint=mix(tint,vec3(.96,.69,.34),.48*track+.33*edge);
+        rough=.205+.084*web-.065*track;
+    }else if(m==OXIDE){
+        tint=vec3(.046,.071,.105);
+        rough=.29;
+        float lip=smoothstep(.0,.8,edge)+.45*exp(-abs(r-.285)*380.);
+        tint+=vec3(.135,.155,.18)*lip;
+    }else if(m==ENAMEL){
+        tint=vec3(.025,.156,.143);
+        rough=.34;
+        lay=.21*speck;
+    }else if(m==POLISHED){
+        rough=.085;
+        tint=vec3(.58,.67,.8);
     }
-    reflected*=.38+.62*blocked;
-    if(hit.y==POLISHED || hit.y==STEEL){
-        float clarity=hit.y==POLISHED?.78:.36;
-        reflected=mix(reflected,nearbyReflection(p+n*.008,reflection,reflected),clarity);
-    }
-    vec3 f0=mix(vec3(.042),tint,metal);
-    vec3 spec=reflected*mix(f0,vec3(.91),fresnel);
-    vec3 diffuse=tint*(1.-.80*metal)*(.28+.84*key*(.19+.81*shadow));
-    vec3 c=(diffuse+spec*(.49+.51*shadow))*ao*(1.+.009*grain);
-    return exposure(c*.89);
+    float tarnish=smoothstep(.12,.59,cloud+.17*speck+.31*oil);
+    rough=clamp(rough+.083*lay+.035*speck+.11*tarnish-.09*edge,.06,.48);
+    vec3 burr=mix(vec3(0,0,1),vec3(across,0),face)*lay*.081;
+    burr+=vec3(speck,grain(st*211.+9.),0.)*(m==ENAMEL?.075:.024);
+    vec3 ns=normalize(n+burr-n*dot(n,burr));
+    vec3 refl=reflect(ray,ns);
+    vec3 env=studio(normalize(refl+vec3(.51*p.xy,.0)),rough);
+    // Broaden the two softbox reflections across the machining direction.
+    vec3 tangent=vec3(-across.y,across.x,0.);
+    vec3 h=normalize(eye+normalize(lamp-.28*p));
+    vec3 fill=normalize(vec3(.57,.22,1.23)-.29*p);
+    vec3 hf=normalize(eye+fill);
+    float width=.035+.35*rough;
+    float fanA=exp(-squared(dot(tangent,h)/width)-squared(dot(across,h.xy)/.69));
+    float fanB=exp(-squared(dot(tangent,hf)/(.64*width))-squared(dot(across,hf.xy)/.58));
+    vec3 sheen=vec3(2.1,1.78,1.45)*fanA*key+vec3(.93,1.08,1.25)*fanB*max(dot(ns,fill),0.);
+    if(m!=ENAMEL && m!=POLISHED)
+        env=mix(env,env*.32+sheen,face*(arm?.46:.88));
+    if(m==POLISHED)env+=vec3(.36,.43,.51)*key;
+    if(n.z<.99 || p.z<.43)
+        env=nearbyReflection(p+n*.005,refl,env);
+    float fresnel=pow(1.-clamp(dot(ns,eye),0.,1.),5.);
+    vec3 spec=env*mix(m==ENAMEL?vec3(.046):tint,vec3(.98),fresnel);
+    vec3 diffuse=tint*(m==ENAMEL?.82:.042)*(.25+.86*key*shadow);
+    float finish=(1.+.29*lay+.12*speck+.36*nick+.54*edge-.32*tarnish)*(1.-.53*oil);
+    vec3 c=(diffuse+spec*(.32+.68*shadow))*finish*ao*ao;
+    return exposure(c);
 }
 void main(){
-    vec2 resolution=max(uResolution,vec2(1.));
-    pixel=max(FRAME.x/resolution.x,FRAME.y/resolution.y);
-    vec3 a=render(gl_FragCoord.xy+vec2(-.24,.19));
-    vec3 b=render(gl_FragCoord.xy+vec2(.24,-.19));
-    fragColor=vec4((a+b)*.5,1.);
+    float cycle=fract(uTime/3.0);
+    // Sampled follower angle from the 16-tooth profile and tapered pawl envelope.
+    const float cam[129]=float[129](0.0000152,0.0000007,0.0000019,0.0000038,0.0000066,0.0000101,0.0000143,0.0000193,0.0000251,0.0000315,0.0000387,0.0002700,0.0043222,0.0084309,0.0125956,0.0168158,0.0210903,0.0254193,0.0298016,0.0342372,0.0387249,0.0432646,0.0478549,0.0524959,0.0571865,0.0619263,0.0667141,0.0715497,0.0764323,0.0813610,0.0863353,0.0913544,0.0964172,0.1015239,0.1066727,0.1118639,0.1170958,0.1223684,0.1276807,0.1330320,0.1384217,0.1438493,0.1493135,0.1548140,0.1603501,0.1659211,0.1715266,0.1771654,0.1828374,0.1885415,0.1942776,0.2000444,0.2058421,0.2116693,0.2175260,0.2234114,0.2293248,0.2352659,0.2412342,0.2462069,0.2490651,0.2507510,0.2516440,0.2519311,0.2517195,0.2510764,0.2500448,0.2486537,0.2469205,0.2448554,0.2424611,0.2397340,0.2366628,0.2332294,0.2294032,0.2251399,0.2210701,0.2166335,0.2122385,0.2078938,0.2032478,0.1989999,0.1944478,0.1899413,0.1854784,0.1807085,0.1759800,0.1712924,0.1666443,0.1616851,0.1571133,0.1522285,0.1473795,0.1425658,0.1374359,0.1326901,0.1276269,0.1225955,0.1172456,0.1129763,0.1087369,0.1045269,0.1003455,0.0961923,0.0920666,0.0879678,0.0838952,0.0798487,0.0758275,0.0718310,0.0678587,0.0639106,0.0599857,0.0560833,0.0522037,0.0483463,0.0445100,0.0406951,0.0369010,0.0331273,0.0293735,0.0256392,0.0219238,0.0182277,0.0145498,0.0108899,0.0072479,0.0036232,0.0000152);
+    wheelTurn=TAU*(cycle-.4);
+    float k=128.*fract(16.*(cycle-.4)); int i=min(127,int(k));
+    lift=mix(cam[i],cam[i+1],fract(k));
+    springTip=pivot+turn(-lift)*(vec2(.480,.927)-pivot);
+    lamp=normalize(uLightMode==2?vec3(-1.,.17,.24):uLightMode==3?vec3(.15,1.,.52):vec3(-.86,-.39,1.17));
+    vec2 pitch=FRAME/max(uResolution,vec2(1));
+    pixel=max(pitch.x,pitch.y)/(uCamMode==1?2.5:1.);
+    vec3 c=vec3(0);
+    vec2 offset=vec2(.375,.125);
+    for(int i=0;i<4;i++){
+        c+=.25*render(gl_FragCoord.xy+offset);
+        offset=vec2(-offset.y,offset.x);
+    }
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

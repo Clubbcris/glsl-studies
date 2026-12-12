@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-ceramics-lib-15-wheel-thrown-porcelain-fluting
 // Study 15: Wheel Thrown Porcelain Fluting (Qingbai Translucent Porcelain)
 // Gracefully proportioned wheel-thrown white porcelain vase resting on a dark
 // slate potter's wheelhead bat with concentric throwing rings. Twenty sweeping,
@@ -78,488 +79,180 @@ float fbm2(vec2 p) {
     return s;
 }
 
-// Smooth potter's wheelhead turntable spin across uTime
-float wheelSpin() {
-    return TAU * fract((uTime - 1.2) / 3.0);
+// Smooth polynomial blends in the style of Inigo Quilez.
+// Cubic turning template, with tangents specified as dr/dy.
+float arc(float y,float a,float b,float r,float s,float m,float n){
+    float t=sat((y-a)/(b-a));
+    return mix(r,s,t*t*(3.-2.*t))+(b-a)*t*(1.-t)*mix(m,-n,t);
 }
-
-// Base wheel-thrown porcelain vessel outer profile r(y), y in [0.06, 1.38]
-// Classic Song-dynasty Qingbai tulip-lotus silhouette with delicate everted lip
-float vesselProfileR(float y) {
-    float t = clamp((y - 0.06) / 1.32, 0.0, 1.0);
-    float r = 0.245;
-    // Full swelling lotus belly -> crisp tapered shoulder -> graceful everted porcelain lip!
-    r += 0.275 * sin(PI * pow(t, 0.74)) * smoothstep(0.0, 0.18, t);
-    r -= 0.062 * exp(-sq((t - 0.83) / 0.10));
-    r += 0.118 * pow(smoothstep(0.75, 1.0, t), 1.35);
-    // Crisp recessed turned porcelain foot-ring step right at base
-    r -= 0.026 * smoothstep(0.095, 0.055, t) * smoothstep(0.01, 0.04, t);
-    return r;
+float profile(float y){
+    if(y<.124) return .263-.009*smoothstep(.065,.109,y);
+    if(y<.16) return arc(y,.124,.16,.254,.29,0.,1.65);
+    if(y<.53) return arc(y,.16,.53,.29,.535,1.65,0.);
+    if(y<.91) return arc(y,.53,.91,.535,.398,0.,-.76);
+    if(y<1.195) return arc(y,.91,1.195,.398,.212,-.76,0.);
+    if(y<1.32) return arc(y,1.195,1.32,.212,.245,0.,.58);
+    return arc(y,1.32,1.38,.245,.296,.58,.87);
 }
-
-// ---------------------------------------------------------------------------
-// Carved Concave Porcelain Fluting Profile
-// Returns vec3(fluteCutDepth, ridgeSharpness, fluteMask)
-//   fluteCutDepth:  radial carve depth into the thrown porcelain wall (>= 0)
-//   ridgeSharpness: 1.0 right on the knife-edge arris, 0.0 in concave valley
-//   fluteMask:      vertical & spoon-arched envelope of the carved flutes
-// ---------------------------------------------------------------------------
-vec3 evalPorcelainFluting(float theta, float y) {
-    const float N_FLUTES = 20.0;
-    float twist = 0.28 + 0.34 * sat(uOpen);
-
-    // Sweeping gently helical angle coordinate (100% seamless around TAU!)
-    float phi = theta + twist * (y - 0.65);
-    // Periodic local flute coordinate u in [-1, 1] across each flute channel
-    float phase = fract(phi * N_FLUTES / TAU) * 2.0 - 1.0;
-
-    // True circular-arc concave U-channel profile:
-    //   at phase = 0 (valley center): scoop = 1.0 (deepest cut)
-    //   at |phase| = 1 (knife-edge ridge): scoop = 0.0 (sharp arris!)
-    float u2 = clamp(phase * phase, 0.0, 1.0);
-    // Crisp arch-concave scallop curve with subtly beveled knife-edge ridge
-    float scoop = max(0.0, sqrt(max(1.0 - u2 * 0.96, 0.0)) - 0.20) / 0.80;
-    scoop = pow(max(scoop, 1e-5), 1.15);
-
-    // Spoon-arched rounded flute terminations at top (shoulder y ~ 1.13) and bottom (above foot y ~ 0.17)
-    // Because the fluting tool has a semicircular U-tip, the channel ends in crisp scalloped arches!
-    float topArch = 1.135 - 0.042 * u2;
-    float botArch = 0.195 + 0.035 * u2;
-    float vEnv = smoothstep(botArch - 0.024, botArch + 0.026, y)
-               * smoothstep(topArch + 0.022, topArch - 0.026, y);
-
-    // Subtle handcrafted variation in tool depth per flute
-    float fluteId = floor(mod(phi * N_FLUTES / TAU + N_FLUTES * 8.0, N_FLUTES));
-    float handVar = 0.93 + 0.14 * hash12(vec2(fluteId, 7.3));
-
-    float maxCut = (0.044 + 0.014 * sat(uOpen)) * handVar;
-    float cutDepth = maxCut * scoop * vEnv;
-
-    // Ridge crest sharpness (1 at sharp arris between flutes, 0 inside concave trough)
-    float ridge = smoothstep(0.66, 0.985, abs(phase)) * vEnv;
-
-    return vec3(cutDepth, ridge, scoop * vEnv);
+float spin,phase,depth;
+float angle(vec3 p){return atan(p.z,p.x+1e-8)+spin;}
+// Tool enters and exits on a radius. The pressure varies from stroke to stroke.
+vec3 carve(float a,float y){
+    float k=(a+(.33+.33*depth)*(y-.6)+.018*sin(6.*y+2.*a)+.007*sin(7.*a))*20./TAU;
+    float i=mod(floor(k),20.), u=fract(k)*2.-1.;
+    float top=1.061+.015*sin(i*2.51)+.009*sin(4.71*i);
+    float base=.205+.012*cos(2.2*i);
+    float v=max(0.,max((y-top)/.075,(base-y)/.059));
+    float d=1.-u*u-v*v;
+    float scoop=smax(d-.055,0.,.055);
+    return vec3((.029+.011*depth)*(.955+.045*cos(i*4.1))*scoop,scoop,u);
 }
-
-// ---------------------------------------------------------------------------
-// Scene SDF
-// Returns vec2(dist, matId):
-//   1.0 = fluted wheel-thrown porcelain vessel
-//   2.0 = dark wet-slate potter's wheelhead bat
-// ---------------------------------------------------------------------------
-vec2 mapScene(vec3 p) {
-    vec3 pv = p;
-    pv.xz = rot2(wheelSpin()) * pv.xz;
-
-    float r = length(pv.xz);
-    float theta = atan(pv.z, pv.x);
-
-    // 1. Fluted Wheel-Thrown Porcelain Vessel (y in [0.06, 1.38])
-    float yClamped = clamp(pv.y, 0.06, 1.38);
-    float rBase = vesselProfileR(yClamped);
-
-    // Delicate helical potter's wheel throwing rings (continuous spiral ascending the wall!)
-    // Physically: the curved bamboo fluting tool shaves throwing rings cleanly away inside
-    // each concave flute channel while leaving them crisp on the un-fluted neck, lip, and ridges!
-    vec3 fl = evalPorcelainFluting(theta, pv.y);
-    float spiralRing = sin(pv.y * 104.0 - theta * 2.0 + 0.35 * sin(pv.y * 18.0));
-    float ringAmp = mix(0.0028, 0.0018, smoothstep(0.18, 0.30, pv.y) * smoothstep(1.18, 1.06, pv.y));
-    ringAmp *= (1.0 - 0.86 * fl.z);
-
-    // Outer radius: thrown profile + throwing rings (preserved on neck & ridges) - smooth carved concave flutes!
-    float rOuter = rBase + ringAmp * spiralRing - fl.x;
-
-    // Fine thin porcelain wall (thinner at the graceful everted lip, preserving >= 0.022 floor in flute valleys)
-    float tH = clamp((pv.y - 0.06) / 1.32, 0.0, 1.0);
-    float wallBase = mix(0.096, 0.038, smoothstep(0.05, 0.94, tH));
-    float innerRib = 0.0028 * sin(pv.y * 86.0 - theta * 2.0);
-    float rInner = min(rBase - wallBase, rOuter - 0.022) + innerRib;
-
-    float dOuter = r - rOuter;
-    // Hollow interior cavity (negative inside r < rInner && pv.y > 0.145)
-    float dFloor = 0.145 - pv.y;
-    float dCavity = smax(r - rInner, dFloor, 0.028);
-    float dShell = smax(dOuter, -dCavity, 0.009);
-
-    // Crisp delicate porcelain lip & trimmed foot-ring base
-    float dTop = pv.y - 1.38;
-    float dBot = 0.058 - pv.y;
-    float dVase = smax(dShell, smax(dTop, dBot, 0.008), 0.007);
-
-    // 2. Brushed Dark-Slate / Anodized Potter's Wheelhead Bat (y in [0.0, 0.058], radius 0.68)
-    // Authentic restrained centering rings (3 engraved guide circles rather than heavy vinyl grooves!)
-    float batGroove = 0.0022 * exp(-sq((r - 0.36) / 0.0065))
-                    + 0.0022 * exp(-sq((r - 0.48) / 0.0065))
-                    + 0.0022 * exp(-sq((r - 0.59) / 0.0065));
-    float dBat = smax(r - 0.68, smax((p.y + batGroove) - 0.058, -p.y, 0.006), 0.008);
-
-    if (dBat < dVase) return vec2(dBat, 2.0);
-    return vec2(dVase, 1.0);
+float throwMark(float y,float a){
+    float h=y*92.-a+1.1*sin(y*17.)+.27*sin(3.*a+y*11.);
+    return .00076*sin(h)+.00038*sin(1.6*h-.4*a+2.*sin(y*31.));
 }
-
-float mapDist(vec3 p) {
-    return mapScene(p).x;
+float pot(vec3 p){
+    float r=length(p.xz),a=angle(p),y=clamp(p.y,.058,1.38);
+    float body=profile(y)+.0018*sin(3.*a+4.*y)*smoothstep(.13,.45,y);
+    vec3 f=carve(a,y);
+    float rib=throwMark(y,a)*smoothstep(.12,.2,y);
+    float outer=body-f.x+rib*(1.-smoothstep(.0,.45,f.y));
+    float wall=.076-.012*smoothstep(.3,1.,y)-.038*smoothstep(1.115,1.24,y);
+    float inner=body-wall+.6*rib;
+    float hollow=smax(r-inner,.165-p.y,.056);
+    float shell=max(r-outer,-hollow);
+    float lip=p.y-1.38-.001*sin(3.*a);
+    float foot=.058-p.y+.044*(1.-smoothstep(.186,.222,r));
+    return smax(smax(shell,lip,.022),foot,.012);
 }
-
-vec3 calcNormal(vec3 p) {
-    const vec2 k = vec2(1.0, -1.0);
-    const float e = 0.0007;
-    return safeNorm(
-        k.xyy * mapDist(p + k.xyy * e) +
-        k.yyx * mapDist(p + k.yyx * e) +
-        k.yxy * mapDist(p + k.yxy * e) +
-        k.xxx * mapDist(p + k.xxx * e)
-    );
+float bat(vec3 p){
+    float r=length(p.xz);
+    return smax(r-.692,abs(p.y-.029)-.029,.009);
 }
-
-vec2 traceScene(vec3 ro, vec3 rd, float tMax) {
-    float t = 0.04;
-    float tPrev = t;
-    const float hitEps = 0.0004;
-    for (int i = 0; i < 145; i++) {
-        if (t > tMax) break;
-        vec2 h = mapScene(ro + rd * t);
-        if (h.x < hitEps) {
-            if (h.x < 0.0) {
-                float a = tPrev, b = t;
-                for (int j = 0; j < 6; j++) {
-                    float m = 0.5 * (a + b);
-                    if (mapDist(ro + rd * m) < 0.0) b = m;
-                    else a = m;
+vec3 normalAt(vec3 p,bool vase){
+    vec3 x=vec3(.00055,0,0),y=x.yxz,z=x.zyx;
+    if(vase)return safeNorm(vec3(pot(p+x)-pot(p-x),pot(p+y)-pot(p-y),pot(p+z)-pot(p-z)));
+    return safeNorm(vec3(bat(p+x)-bat(p-x),bat(p+y)-bat(p-y),bat(p+z)-bat(p-z)));
+}
+float card(vec3 ray,vec3 axis,vec2 size,float blur){
+    vec3 x=normalize(cross(axis,vec3(0,1,0))),y=cross(x,axis);
+    vec2 d=abs(vec2(dot(ray,x),dot(ray,y)))-size*dot(ray,axis);
+    return 1.-smoothstep(-blur,blur,max(d.x,d.y));
+}
+float shadow(vec3 p,vec3 l){
+    float t=.009,s=1.;
+    for(int i=0;i<36;i++){
+        vec3 q=p+t*l;
+        if(q.y>1.39)break;
+        float h=pot(q);
+        s=min(s,3.3*h/t);
+        if(s<.002)break;
+        t+=max(.004,.38*h);
+    }
+    return smoothstep(0.,1.,s);
+}
+vec3 porcelain(vec3 p,vec3 n,vec3 v,vec3 l){
+    float a=angle(p),y=p.y,r=length(p.xz);
+    vec3 f=carve(a,y);
+    float inside=smoothstep(.014,.024,profile(y)-r-f.x);
+    float mouth=smoothstep(1.325,1.38,y);
+    vec2 uv=rot2(spin)*p.xz+vec2(.32,1.1)*y;
+    // Project onto a cylinder, wrapping the angular noise at the rear seam.
+    vec2 surf=vec2(mod(a,TAU)*.47,y);
+    float seam=smoothstep(.0,.08,min(surf.x,TAU*.47-surf.x));
+    vec2 cut=vec2(f.z*7.,y*6.);
+    float drag=(fbm2(cut*vec2(2.,1.))-.45)*smoothstep(.0,.36,f.y);
+    float cloud=fbm2(uv*12.)+.88*drag;
+    vec2 cells=surf*86.;
+    vec2 id=floor(cells);
+    vec2 delta=fract(cells)-.23-.54*vec2(hash12(id),hash12(id+23.));
+    float spot=hash12(id+8.);
+    float fleck=seam*smoothstep(.96,.998,spot)*(1.-smoothstep(.035,.18,length(delta)));
+    float grain=seam*(fbm2(surf*170.)-.45);
+    float wipe=.123+.002*sin(6.*a)+.006*(cloud-.5);
+    float glaze=smoothstep(wipe-.002,wipe+.002,y);
+    float pool=f.y*(1.-inside);
+    float bead=exp(-sq((y-wipe-.006)/.007));
+    float thick=(.29+.62*pool+.45*bead+.39*(cloud-.5)+.084*grain+.038*throwMark(y,a)*850.*(1.-pool)
+                +.27*pool*smoothstep(.95,1.09,y)-.29*mouth-.26*(1.-smoothstep(.0,.22,pool))*smoothstep(.2,.32,y)*(1.-smoothstep(1.,1.14,y)));
+    thick=max(.015,thick)*glaze;
+    vec3 clay=vec3(.93,.855,.72)*mix(.68+.2*cloud,1.,glaze);
+    vec3 pigment=clay*exp(-vec3(1.28,.51,.40)*thick)+vec3(.048,.115,.14)*thick;
+    pigment*=1.+.11*grain+drag*.095;
+    pigment=mix(pigment,vec3(.19,.084,.032),fleck*.51);
+    // Integrate visibility over a fan of directions to soften self-shadows
+    // cast by neighbouring arrises across the carved hollows.
+    vec3 tangent=normalize(cross(l,vec3(0,1,0)));
+    float sh=0.;
+    for(int i=-2;i<=2;i++)
+        sh+=.2*shadow(p+.004*n,normalize(l+.115*float(i)*tangent));
+    float nl=dot(n,l);
+    float ambient=.078+.041*n.y+.029*pool;
+    float ao=mix(1.,.22+.78*smoothstep(1.19,1.38,y),inside)*mix(.23,1.,smoothstep(.056,.223,y));
+    vec3 rim=normalize(vec3(.84,.48,-.76));
+    vec3 light=vec3(.81,.93,1.05)*ambient+vec3(1.02,.99,.94)*sat((nl+.23)/1.23)*mix(.15,1.,sh)
+              +vec3(.48,.61,.74)*sat(dot(n,rim));
+    float thin=exp(-39.*(.076-.012*smoothstep(.3,1.,y)-.038*smoothstep(1.115,1.24,y)-f.x));
+    vec3 trans=vec3(1.,.83,.56)*thin*(uLightMode==3?1.05:.085)*smoothstep(.13,.24,y);
+    vec3 m=normalize(n+.062*(vec3(vnoise2(uv*50.),vnoise2(uv*58.),vnoise2(uv*95.))-.5)
+                 +vec3(.85,.6,.21)*(.058*grain+.04*drag));
+    vec3 ray=reflect(-v,m);
+    float fres=.044+.46*pow(1.-sat(dot(m,v)),5.);
+    vec3 env=vec3(.09,.11,.13)+vec3(6.,5.9,5.7)*card(ray,l,vec2(.21,.51),.095)*sh
+       +vec3(3.2,4.,5.)*card(ray,rim,vec2(.18,.85),.09)
+       +vec3(1.1)*card(ray,normalize(vec3(-.32,.38,1.)),vec2(.05,.55),.045);
+    return ao*(pigment*light+trans+fres*env*glaze);
+}
+vec3 scene(vec2 offset){
+    float lift=.36+.10*cos(phase);
+    vec3 target=vec3(0,.603,0);
+    vec3 eye=target+4.25*vec3(0,sin(lift),cos(lift));
+    float lens=4.07;
+    if(uCamMode==1){eye=vec3(.44,1.39,1.8);target=vec3(.065,.974,.31);lens=6.25;}
+    vec3 fw=normalize(target-eye),rt=normalize(cross(fw,vec3(0,1,0)));
+    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/min(uResolution.y,uResolution.x*.75);
+    vec3 rd=normalize(lens*fw+uv.x*rt+uv.y*cross(rt,fw));
+    vec3 l=normalize(uLightMode==2?vec3(1.,.24,.08):uLightMode==3?vec3(-.34,.58,-1.):vec3(-1.,.82,.57));
+    float floorT=-eye.y/min(-.001,rd.y);
+    float t=max(max(0.,length(eye-target)-1.06),(eye.y-1.382)/max(.001,-rd.y)),prev=t;
+    for(int i=0;i<248;i++){
+        if(t>min(floorT,length(eye-target)+1.06)) break;
+        vec3 p=eye+t*rd;
+        float h=pot(p),b=bat(p),d=min(h,b);
+        if(d<.00018){
+            if(d<0.){
+                for(int j=0;j<6;j++){
+                    float mid=(prev+t)*.5;
+                    vec3 q=eye+rd*mid;
+                    if(min(pot(q),bat(q))<0.)t=mid;else prev=mid;
                 }
-                t = 0.5 * (a + b);
-                h = mapScene(ro + rd * t);
+                p=eye+t*rd;
             }
-            return vec2(t, h.y);
+            vec3 n=normalAt(p,h<b);
+            if(h<b)return porcelain(p,n,-rd,l);
+            float r=length(p.xz);
+            vec2 q=rot2(spin)*p.xz;
+            float guide=exp(-sq((r-.39)/.004))+exp(-sq((r-.53)/.004))+exp(-sq((r-.63)/.004));
+            float slip=smoothstep(.47,.76,fbm2(q*9.))*smoothstep(.0,.28,.64-r);
+            float mark=vnoise2(vec2(310.*r,4.*q.x))+.44*vnoise2(270.*q);
+            vec3 slate=vec3(.043,.053,.058)*(.55+.47*fbm2(q*60.)+.28*mark-.45*guide)+.045*slip;
+            return slate*(.24+sat(dot(l,n))*shadow(p+.006*n,l)+.45*sat(n.y))*(.2+.8*smoothstep(.26,.42,r));
         }
-        tPrev = t;
-        // Tight conservative step factor eliminates steep-flute-wall normal stepping!
-        t += clamp(h.x * 0.44, 0.00016, 0.14);
+        prev=t;
+        t+=min(.18,min(.46*h,.88*b));
     }
-    return vec2(-1.0, 0.0);
+    vec3 p=eye+floorT*rd;
+    float r=length(p.xz);
+    float grit=fbm2(p.xz*4.)+.33*fbm2(p.xz*92.);
+    // Project the belly and shoulder onto the work surface under a broad source.
+    vec2 axis=normalize(l.xz);
+    float along=-dot(axis,p.xz);
+    float side=dot(vec2(-axis.y,axis.x),p.xz);
+    float stretch=length(l.xz)/l.y;
+    float s=smoothstep(.24,.93,length(vec2(side,(along-.56*stretch)/sqrt(1.+stretch*stretch))));
+    vec3 ground=vec3(.105,.084,.067)*(.61+.54*grit)*(.35+.65*s)*smoothstep(.65,.81,r);
+    return mix(ground+.005,vec3(.024,.022,.021),smoothstep(1.,5.,r))*(1.-.28*dot(uv,uv));
 }
-
-float calcShadow(vec3 ro, vec3 rd) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 42; i++) {
-        float h = mapDist(ro + rd * t);
-        if (h < 0.0004) return 0.0;
-        res = min(res, 11.5 * h / t);
-        t += max(h * 0.68, 0.012);
-        if (t > 6.5) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 1; i <= 5; i++) {
-        float h = 0.018 * float(i);
-        float d = min(mapDist(p + n * h), p.y + n.y * h);
-        occ += (h - d) * sca;
-        sca *= 0.68;
-    }
-    return clamp(1.0 - 2.35 * occ, 0.16, 1.0);
-}
-
-// ---------------------------------------------------------------------------
-// Studio Lighting & GGX Specular
-// ---------------------------------------------------------------------------
-vec3 getKeyDir(int lightMode, vec3 p) {
-    if (lightMode == 2) {
-        // Grazing raking side light skimming across all 20 carved porcelain flutes!
-        return safeNorm(vec3(3.6, 0.95, 0.30) - p * 0.12);
-    } else if (lightMode == 3) {
-        // Strong backlit studio lamp revealing porcelain translucency through thinned flute valleys!
-        return safeNorm(vec3(-0.4, 1.35, -3.4) - p * 0.12);
-    } else if (lightMode == 1) {
-        return safeNorm(vec3(-2.1, 2.5, 2.2) - p * 0.12);
-    }
-    return safeNorm(vec3(-2.25, 2.35, 2.05) - p * 0.12);
-}
-
-vec3 studioEnv(vec3 rd, float rough, int lightMode) {
-    float h = sat(rd.y * 0.5 + 0.5);
-    vec3 base = (lightMode == 1)
-        ? mix(vec3(0.08), vec3(0.22), h)
-        : mix(vec3(0.055, 0.066, 0.078), vec3(0.17, 0.195, 0.225), h);
-
-    // Crisp vertical studio gallery softbox strips (ideal for reading fluted porcelain curvature!)
-    float stripL = smoothstep(0.92, 0.992, dot(normalize(vec3(rd.x, rd.y * 0.28, rd.z)), normalize(vec3(-0.62, 0.16, 0.76))))
-                 * smoothstep(-0.15, 0.25, rd.y) * smoothstep(0.92, 0.62, rd.y);
-    float stripR = smoothstep(0.93, 0.994, dot(normalize(vec3(rd.x, rd.y * 0.30, rd.z)), normalize(vec3(0.74, 0.14, 0.65))))
-                 * smoothstep(-0.12, 0.22, rd.y) * smoothstep(0.88, 0.58, rd.y);
-
-    vec3 l1 = normalize(vec3(-0.56, 0.44, 0.70));
-    float s1 = pow(max(dot(rd, l1), 0.0), mix(115.0, 6.0, rough));
-    vec3 l2 = normalize(vec3(0.70, 0.38, 0.60));
-    float s2 = pow(max(dot(rd, l2), 0.0), mix(72.0, 5.0, rough));
-    vec3 l3 = normalize(vec3(-0.08, 0.58, -0.81));
-    float s3 = pow(max(dot(rd, l3), 0.0), mix(38.0, 4.0, rough));
-
-    float sharp = smoothstep(0.26, 0.04, rough);
-    if (lightMode == 1) {
-        base += vec3(1.25) * (s1 + stripL * 1.25 * sharp) + vec3(0.62) * (s2 + stripR * 0.85 * sharp) + vec3(0.34) * s3;
-    } else if (lightMode == 3) {
-        base += vec3(0.32, 0.36, 0.42) * (s1 + stripL * 0.5 * sharp) + vec3(0.30, 0.35, 0.42) * (s2 + stripR * 0.45 * sharp) + vec3(1.95, 1.78, 1.48) * s3;
-    } else {
-        base += vec3(1.36, 1.32, 1.26) * (s1 + stripL * 1.35 * sharp) + vec3(0.56, 0.66, 0.78) * (s2 + stripR * 0.90 * sharp) + vec3(0.40, 0.46, 0.54) * s3;
-    }
-    return base;
-}
-
-float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
-    vec3 H = safeNorm(V + L);
-    float NoH = max(dot(N, H), 0.0);
-    float NoV = max(dot(N, V), 1e-4);
-    float NoL = max(dot(N, L), 1e-4);
-    float a = max(rough * rough, 0.0022);
-    float a2 = a * a;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / max(PI * denom * denom, 1e-5);
-    float k = sq(rough + 1.0) * 0.125;
-    float Gv = NoV / (NoV * (1.0 - k) + k);
-    float Gl = NoL / (NoL * (1.0 - k) + k);
-    return (D * Gv * Gl) / max(4.0 * NoV * NoL, 1e-4);
-}
-
-vec3 shadeBench(vec3 p, vec3 keyDir, vec3 rd, int lightMode) {
-    float r = length(p.xz);
-    float tex = fbm2(p.xz * 2.2) * 0.055;
-    vec3 col = (lightMode == 1)
-        ? vec3(0.17 + tex * 0.35)
-        : vec3(0.115, 0.126, 0.144) + tex * vec3(0.05, 0.055, 0.06);
-
-    vec3 N = vec3(0.0, 1.0, 0.0);
-    float sh = calcShadow(p + N * 0.005, keyDir);
-    float ao = calcAO(p, N);
-    float ndl = max(dot(N, keyDir), 0.0);
-
-    vec3 keyCol = (lightMode == 1) ? vec3(1.05) :
-                  (lightMode == 2) ? vec3(1.55, 1.44, 1.28) :
-                  (lightMode == 3) ? vec3(1.45, 1.35, 1.18) :
-                                     vec3(1.16, 1.14, 1.10);
-    vec3 amb = (lightMode == 1) ? vec3(0.14) : vec3(0.095, 0.105, 0.125);
-
-    vec3 lit = col * (amb * ao + keyCol * ndl * mix(0.22, 1.0, sh));
-    float fres = 0.022 + 0.14 * pow(max(1.0 - max(dot(N, -rd), 0.0), 1e-5), 4.0);
-    lit += fres * studioEnv(reflect(rd, N), 0.52, lightMode) * (0.25 + 0.75 * sh) * ao;
-
-    float fog = smoothstep(2.4, 13.0, r);
-    vec3 bg = (lightMode == 1) ? vec3(0.14) : vec3(0.090, 0.102, 0.122);
-    vec3 outCol = mix(lit, bg, fog);
-    if (lightMode == 1) outCol = vec3(dot(outCol, vec3(0.299, 0.587, 0.114)));
-    return outCol;
-}
-
-// ---------------------------------------------------------------------------
-// Specimen Shading: Qingbai Glazed Fluted Porcelain + Slate Wheelhead Bat
-// ---------------------------------------------------------------------------
-vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float matId) {
-    vec3 keyDir = getKeyDir(uLightMode, p);
-    vec3 fillDir = safeNorm(vec3(2.5, 1.70, 1.1) - p * 0.12);
-    vec3 rimDir = safeNorm(vec3(-0.6, 1.75, -2.9) - p * 0.12);
-    vec3 V = -rd;
-
-    vec3 keyCol, fillCol, rimCol;
-    if (uLightMode == 1) {
-        keyCol = vec3(1.12);
-        fillCol = vec3(0.30);
-        rimCol = vec3(0.35);
-    } else if (uLightMode == 2) {
-        keyCol = vec3(1.98, 1.85, 1.66);
-        fillCol = vec3(0.24, 0.30, 0.42);
-        rimCol = vec3(0.40, 0.48, 0.60);
-    } else if (uLightMode == 3) {
-        fillDir = safeNorm(vec3(1.5, 1.4, 2.6) - p * 0.12);
-        keyCol = vec3(2.15, 1.95, 1.66);
-        fillCol = vec3(0.30, 0.34, 0.42);
-        rimCol = vec3(0.24, 0.28, 0.36);
-    } else {
-        keyCol = vec3(1.28, 1.25, 1.20);
-        fillCol = vec3(0.30, 0.36, 0.46);
-        rimCol = vec3(0.40, 0.46, 0.56);
-    }
-
-    float sh = calcShadow(p + n * 0.0045, keyDir);
-    float ao = calcAO(p, n);
-
-    // Material 2: Brushed dark-slate potter's wheelhead bat with subtle centering circles & slip traces
-    if (matId > 1.5) {
-        float rBat = length(p.xz);
-        float brushGrain = fbm2(vec2(rBat * 24.0, atan(p.z, p.x) * 4.0));
-        float guideRing = exp(-sq((rBat - 0.36) / 0.006)) + exp(-sq((rBat - 0.48) / 0.006)) + exp(-sq((rBat - 0.59) / 0.006));
-        float slipRing = smoothstep(0.44, 0.25, rBat) * smoothstep(0.32, 0.76, fbm2(p.xz * 7.5 + vec2(3.1)));
-        vec3 slateCol = (uLightMode == 1)
-            ? vec3(0.16 + 0.04 * brushGrain - 0.04 * guideRing + 0.08 * slipRing)
-            : mix(vec3(0.095, 0.106, 0.122), vec3(0.145, 0.158, 0.178), brushGrain) * (1.0 - 0.28 * guideRing);
-        if (uLightMode != 1) {
-            // Subtle pale porcelain throwing-slip swirl traces near the vessel foot
-            slateCol = mix(slateCol, vec3(0.38, 0.40, 0.41), slipRing * 0.32);
-        }
-        float NoL = max(dot(n, keyDir), 0.0);
-        float NoF = max(dot(n, fillDir), 0.0);
-        float NoV = max(dot(n, V), 0.0);
-        vec3 amb = (uLightMode == 1) ? vec3(0.12) : vec3(0.08, 0.09, 0.11);
-        vec3 diff = slateCol * (amb + keyCol * NoL * sh + fillCol * NoF * 0.45);
-        float fres = 0.03 + 0.26 * pow(max(1.0 - NoV, 1e-5), 4.0);
-        float batRough = mix(0.38, 0.64, slipRing);
-        vec3 spec = fres * (studioEnv(reflect(rd, n), batRough, uLightMode) * (0.35 + 0.65 * sh) + keyCol * ggxSpec(n, V, keyDir, batRough) * sh * 0.55);
-        vec3 col = max(vec3(0.0), ao * diff + mix(ao, 1.0, 0.35) * spec);
-        if (uLightMode == 1) col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-        return col;
-    }
-
-    // Material 1: Wheel-thrown fluted porcelain vessel
-    vec3 pv = p;
-    pv.xz = rot2(wheelSpin()) * pv.xz;
-    float r = length(pv.xz);
-    float theta = atan(pv.z, pv.x);
-    float yClamped = clamp(pv.y, 0.06, 1.38);
-    float rBase = vesselProfileR(yClamped);
-
-    vec3 fl = evalPorcelainFluting(theta, pv.y);
-    float fluteCut = fl.x;
-    float ridgeMask = fl.y;
-    float valleyPool = fl.z; // 1.0 inside concave carved flute trough, 0.0 on ridges/neck
-
-    // Unglazed trimmed porcelain foot-ring (raw fine white porcelain below y = 0.135)
-    float glazeLineWave = 0.008 * sin(theta * 5.0 + 0.8) + 0.005 * sin(theta * 11.0);
-    float unglazedFoot = smoothstep(0.142 + glazeLineWave, 0.125 + glazeLineWave, pv.y);
-    float glazeMask = 1.0 - unglazedFoot;
-
-    // Glaze-stop bead right above the wiped foot line
-    float footGlazePool = exp(-sq((pv.y - (0.150 + glazeLineWave)) / 0.018)) * glazeMask;
-
-    // Fine helical wheel-throwing striations visible across porcelain wall & lip
-    float throwLine = sin(pv.y * 108.0 - theta * 2.0 + 0.4 * sin(pv.y * 18.0)) * 0.5 + 0.5;
-    // Fine bamboo/wire fluting tool drag streaks running vertically along concave flute troughs
-    float fluteStreak = fbm2(vec2(theta * 36.0, pv.y * 8.5));
-
-    // Rim thinness & interior classification
-    float rimThin = smoothstep(1.26, 1.38, pv.y);
-    float insideMask = smoothstep(rBase - 0.020, rBase - 0.048, r) * smoothstep(1.37, 1.18, pv.y);
-
-    // -----------------------------------------------------------------------
-    // Qingbai (Shadow-Blue) Porcelain Glaze:
-    //   - Breaks thin & warm-ivory over every razor-crisp flute ridge & rim lip!
-    //   - Pools thicker into luminous glacial icy-aqua blue-green inside every
-    //     concave carved flute trough and along the lower glaze-stop bead!
-    // -----------------------------------------------------------------------
-    float glazeThickness = 0.24
-                         + (0.72 + 0.28 * sat(uOpen)) * valleyPool * (1.0 - insideMask)
-                         + 0.42 * footGlazePool
-                         + 0.14 * throwLine * (1.0 - valleyPool)
-                         - 0.20 * ridgeMask
-                         - 0.18 * rimThin;
-    glazeThickness = clamp(glazeThickness, 0.03, 1.35) * glazeMask;
-
-    // Warm creamy Jingdezhen white porcelain clay body
-    vec3 porcelainBody = mix(vec3(0.88, 0.85, 0.79), vec3(0.83, 0.79, 0.72), fbm2(vec2(theta * 9.0, pv.y * 14.0)) * 0.5);
-    // Faint warm kiln-toasted iron halo right along the unglazed raw foot-ring edge
-    float toastEdge = exp(-sq((pv.y - (0.126 + glazeLineWave)) / 0.016));
-    vec3 rawFootCol = mix(porcelainBody * 0.94, vec3(0.76, 0.62, 0.48), toastEdge * 0.48);
-
-    // Beer-Lambert Qingbai glacial-aqua absorption through pooled vitreous glaze
-    // Extra deep celadon-jade pool right inside the concave spoon-arched shoulder pockets!
-    float topPocketPool = exp(-sq((pv.y - 1.11) / 0.045)) * valleyPool * (1.0 - insideMask);
-    float poolTotal = glazeThickness + 0.42 * topPocketPool;
-    vec3 sigmaQingbai = vec3(1.36, 0.38, 0.20); // absorbs red -> luminous Song Qingbai glacial-aqua in flute troughs!
-    vec3 trans = exp(-sigmaQingbai * poolTotal * 1.28);
-    vec3 glazedCol = porcelainBody * trans + vec3(0.28, 0.62, 0.67) * (1.0 - trans) * 0.88;
-    // Crisp warm-ivory porcelain glaze-break right on every knife-edge flute ridge & everted rim lip!
-    glazedCol = mix(glazedCol, vec3(0.95, 0.90, 0.81), max(ridgeMask * 0.82, rimThin * 0.72) * glazeMask);
-    glazedCol *= 0.95 + 0.08 * fluteStreak;
-
-    vec3 albedo = mix(rawFootCol, glazedCol, glazeMask);
-    albedo *= mix(1.0, 0.56, insideMask * smoothstep(1.34, 0.85, pv.y));
-
-    // Micro-normal perturbation: smooth shaved concave flute troughs vs crisp throwing rings on neck & ridges!
-    vec3 tTheta = safeNorm(vec3(-sin(theta), 0.0, cos(theta)));
-    tTheta.xz = rot2(-wheelSpin()) * tTheta.xz;
-    vec3 tUp = safeNorm(cross(n, tTheta));
-    tTheta = safeNorm(cross(tUp, n));
-
-    float microV = (throwLine - 0.5) * 0.048 * (1.0 - 0.85 * valleyPool) + (fluteStreak - 0.5) * 0.024 * valleyPool;
-    float microU = (vnoise2(vec2(theta * 52.0, pv.y * 52.0)) - 0.5) * mix(0.075, 0.012, glazeMask);
-    vec3 nMicro = safeNorm(n + tUp * microV + tTheta * microU);
-
-    if (uLightMode == 1) {
-        // Strict neutral grayscale showing crisp ridge-vs-valley contrast and throwing rings
-        float gVal = mix(0.62, 0.36, valleyPool * 0.72 * glazeMask) + 0.14 * ridgeMask;
-        gVal = mix(0.56, gVal, glazeMask);
-        gVal *= mix(1.0, 0.58, insideMask * smoothstep(1.34, 0.85, pv.y));
-        albedo = vec3(gVal);
-    }
-
-    float NoL = max(dot(nMicro, keyDir), 0.0);
-    float NoF = max(dot(nMicro, fillDir), 0.0);
-    float NoR = max(dot(nMicro, rimDir), 0.0);
-    float NoV = max(dot(nMicro, V), 0.0);
-
-    vec3 amb = (uLightMode == 1)
-        ? vec3(0.11 + 0.09 * max(nMicro.y, 0.0))
-        : mix(vec3(0.065, 0.078, 0.092), vec3(0.18, 0.20, 0.22), 0.5 + 0.5 * nMicro.y);
-
-    // Subtle porcelain subsurface wrap-diffuse
-    float wrapL = sat((dot(nMicro, keyDir) + 0.22) / 1.22);
-    vec3 diffuse = albedo * (amb + keyCol * mix(NoL, wrapL, 0.35) * sh + fillCol * NoF * 0.56 + rimCol * NoR * 0.34);
-
-    // -----------------------------------------------------------------------
-    // Physical Thin-Wall Porcelain Subsurface Translucency!
-    // Carved concave flute troughs are physically thinner than the uncut ridges,
-    // so warm creamy-peach/ivory light transmits right through the thin flute
-    // valleys and gossamer flared rim — breathtaking in Backlit L=3 & Hero!
-    // -----------------------------------------------------------------------
-    vec3 sss = vec3(0.0);
-    if (uLightMode != 1) {
-        // Local normalized thinness: highest in carved flute valleys & upper flared lip, lowest at thick foot
-        float wallThin = sat(0.22 + 0.58 * valleyPool + 0.55 * rimThin - 0.32 * ridgeMask) * smoothstep(0.12, 0.26, pv.y);
-        vec3 backVec = safeNorm(keyDir + n * 0.38);
-        float backScatter = pow(max(dot(V, -backVec), 0.0), 2.8);
-        float rimGraze = pow(max(1.0 - NoV, 1e-5), 2.4);
-        vec3 sssTint = mix(vec3(0.88, 0.82, 0.68), vec3(0.98, 0.78, 0.56), smoothstep(0.35, 0.95, wallThin));
-        if (uLightMode == 3) {
-            // Backlit mode: dramatic translucent fluted porcelain lantern glow!
-            sss = sssTint * wallThin * (0.72 * backScatter + 0.38 * rimGraze) * keyCol;
-        } else {
-            sss = sssTint * wallThin * (0.14 * wrapL * (0.3 + 0.7 * sh) + 0.16 * rimGraze * (0.4 + 0.6 * sh)) * keyCol;
-        }
-    }
-
-    // Vitreous Qingbai glaze clearcoat vs satin-matte unglazed raw porcelain foot
-    float baseRough = mix(0.76, 0.14, glazeMask);
-    float coatWeight = mix(0.0, 0.94, glazeMask);
-    float coatRough = mix(0.042, 0.068, ridgeMask); // glassy smooth in pooled troughs, micro-satin on thin ridge break
-
-    float f0 = mix(0.028, 0.048, glazeMask);
-    float fres = f0 + (1.0 - f0) * pow(max(1.0 - NoV, 1e-5), 5.0);
-    vec3 envBase = studioEnv(reflect(rd, nMicro), baseRough, uLightMode);
-    float spKey = ggxSpec(nMicro, V, keyDir, baseRough) * sh;
-    float spFill = ggxSpec(nMicro, V, fillDir, baseRough);
-    vec3 spec = fres * mix(0.22, 0.55, glazeMask) * (envBase * (0.35 + 0.65 * sh) + keyCol * spKey * 0.65 + fillCol * spFill * 0.35);
-
-    if (coatWeight > 0.01) {
-        float coatFres = 0.050 + 0.950 * pow(max(1.0 - NoV, 1e-5), 5.0);
-        vec3 envCoat = studioEnv(reflect(rd, nMicro), coatRough, uLightMode);
-        float spCoatKey = ggxSpec(nMicro, V, keyDir, coatRough) * sh;
-        float spCoatFill = ggxSpec(nMicro, V, fillDir, coatRough);
-        float spCoatRim = ggxSpec(nMicro, V, rimDir, coatRough);
-        spec += coatWeight * coatFres * (envCoat * (0.44 + 0.56 * sh) * 0.98 +
-                                         keyCol * spCoatKey * 1.18 +
-                                         fillCol * spCoatFill * 0.52 +
-                                         rimCol * spCoatRim * 0.42);
-    }
-
-    vec3 col = max(vec3(0.0), ao * (diffuse + sss) + mix(ao, 1.0, 0.48 * glazeMask) * spec);
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    return col;
-}
-
 // ACES Filmic Tone Mapping (Krzysztof Narkowicz)
 vec3 acesToneMap(vec3 x) {
     x = max(x, vec3(0.0));
@@ -570,61 +263,12 @@ vec3 acesToneMap(vec3 x) {
     const float e = 0.14;
     return clamp((x * (a * x + b)) / max(x * (c * x + d) + e, vec3(1e-5)), 0.0, 1.0);
 }
-
-vec3 renderSample(vec2 offset) {
-    vec3 eye, at;
-    float focal;
-
-    if (uCamMode == 1) {
-        // ~2.5x Macro close-up skimming across 5 adjacent carved porcelain flutes
-        // near the shoulder spoon-arch terminations and helical throwing rings
-        eye = vec3(0.32, 1.04, 1.38);
-        at  = vec3(0.02, 0.88, 0.44);
-        focal = 3.15;
-    } else {
-        // Hero 3/4 gallery framing showing full fluted Qingbai porcelain silhouette,
-        // crisp ivory arris ridges, icy aqua glaze-pooled valleys, flared lip & wheelhead bat
-        eye = vec3(0.38, 1.24, 2.74);
-        at  = vec3(0.0, 0.68, 0.0);
-        focal = 2.55;
-    }
-
-    vec3 fwd = safeNorm(at - eye);
-    vec3 right = safeNorm(cross(fwd, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(right, fwd);
-    float minRes = max(1.0, min(uResolution.y, uResolution.x * 0.75));
-    vec2 uv = (2.0 * (gl_FragCoord.xy + offset) - uResolution) / minRes;
-    vec3 rd = safeNorm(focal * fwd + uv.x * right + uv.y * up);
-
-    float groundT = rd.y < -0.002 ? min(FAR, -eye.y / rd.y) : FAR;
-    vec2 hit = traceScene(eye, rd, groundT);
-    vec3 keyDir = getKeyDir(uLightMode, vec3(0.0, 0.68, 0.0));
-
-    if (hit.x < 0.0) {
-        if (groundT >= FAR) {
-            vec3 sky = studioEnv(rd, 0.60, uLightMode) * 0.34;
-            vec3 bg = (uLightMode == 1) ? vec3(0.14) : vec3(0.090, 0.102, 0.122);
-            vec3 outCol = mix(bg, sky, smoothstep(-0.02, 0.42, rd.y));
-            if (uLightMode == 1) outCol = vec3(dot(outCol, vec3(0.299, 0.587, 0.114)));
-            return outCol;
-        }
-        return shadeBench(eye + rd * groundT, keyDir, rd, uLightMode);
-    }
-
-    vec3 p = eye + rd * hit.x;
-    vec3 n = calcNormal(p);
-    return shadeSpecimen(p, n, rd, hit.y);
-}
-
-void main() {
-    vec3 c0 = renderSample(vec2(-0.24, 0.18));
-    vec3 c1 = renderSample(vec2(0.24, -0.18));
-    vec3 lin = 0.5 * (c0 + c1);
-    vec3 mapped = acesToneMap(lin * 0.96);
-    vec3 srgb = pow(max(mapped, vec3(1e-6)), vec3(1.0 / 2.2));
-    if (uLightMode == 1) {
-        float g = dot(srgb, vec3(0.299, 0.587, 0.114));
-        srgb = vec3(g);
-    }
-    fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
+void main(){
+    phase=TAU*fract(uTime/3.);
+    spin=.47*sin(phase);
+    depth=sat(uOpen);
+    vec3 c=.5*(scene(vec2(.23,.19))+scene(vec2(-.23,-.19)));
+    c=pow(acesToneMap(c*.94),vec3(1./2.2));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.299,.587,.114)));
+    fragColor=vec4(c,1.);
 }

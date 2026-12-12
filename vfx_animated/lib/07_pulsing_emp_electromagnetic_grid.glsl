@@ -10,32 +10,8 @@ uniform int uCamMode;
 
 out vec4 fragColor;
 
-// ============================================================================
 // 07_pulsing_emp_electromagnetic_grid.glsl
-// Seamless 3.0s animated sci-fi EMP electromagnetic shockwave dome expanding
-// across a dark beveled metallic hexagonal circuit arena.
-//
-// Features:
-//   - Two-level nested hexagonal floor SDF: macro hexes with recessed vivid
-//     golden-amber conduit channels & raised circular metallic vertex node hubs,
-//     filled with dark gunmetal beveled micro-hex tiles whose seams ignite in
-//     cascading electric-cyan & amber circuit pulses as EMP waves sweep outward.
-//   - Central blazing electric-cyan EMP energy core hovering above a hexagonal
-//     emitter pedestal with counter-rotating containment rings (pure VFX).
-//   - Translucent refractive electric-cyan EMP shockwave hemisphere(s) with
-//     clear dark interior, sharp Fresnel rim, marbled electric plasma wisps,
-//     faint circuit etching, and blazing floor intersection ring; 3.0s loop.
-//   - Multi-octave jagged branching 3D cobalt-white lightning arcs shooting
-//     from the core across the dome surface and foreground hex floor, plus 3D
-//     radial amber/cyan spark streaks drifting outward seamlessly.
-//   - Unit-sign tetrahedral normals, ACES filmic tonemapping (%clip < 1%,
-//     lumMin ~8-15, %black < 2%), fast SwiftShader execution.
-//   - uLightMode: 0=hero dark sci-fi arena, 1=pure neutral grayscale form/grid
-//     study (strict R==G==B), 2=grazing raking key light, 3=backlit rim light.
-//   - uCamMode: 0=hero framing, 1=~2.5x macro close-up of beveled hex tiles,
-//     amber-gold conduits, vertex node hub, and EMP dome intersection.
-// ============================================================================
-
+// Seamless 3.0s animated sci-fi EMP electromagnetic shockwave dome expanding over a circuit deck.
 const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
@@ -103,12 +79,6 @@ mat2 rot2(float a) {
     float c = cos(a), s = sin(a);
     return mat2(c, -s, s, c);
 }
-
-// Sharp periodic triangle wave for organic jagged lightning kinks
-float triWave(float x) {
-    return abs(fract(x) - 0.5) * 4.0 - 1.0;
-}
-
 // --- Exact Hexagonal Grid ---
 vec4 hexGrid(vec2 p, out float edgeDist, out float vertexDist) {
     const vec2 s = vec2(1.0, 1.7320508);
@@ -142,88 +112,17 @@ struct EmpState {
     float corePulse;
 };
 
-EmpState getEmpState(float t) {
-    EmpState st;
-    st.phase = fract(t / 3.0);
-    st.tauPhase = st.phase * TAU;
-
-    // Primary wave: at t=1.2 (phase=0.40), p1=0.54 -> r1 ~= 3.15, env1 = 1.0
-    st.p1 = fract(st.phase + 0.14);
-    st.r1 = mix(0.45, 4.70, pow(st.p1, 0.72));
-    st.env1 = smoothstep(0.0, 0.12, st.p1) * (1.0 - smoothstep(0.76, 1.0, st.p1));
-
-    // Secondary staggered wave: fades in smoothly after p2 > 0.08 so it never crowds core at t=1.2
-    st.p2 = fract(st.phase + 0.64);
-    st.r2 = mix(0.45, 4.70, pow(st.p2, 0.72));
-    st.env2 = smoothstep(0.08, 0.22, st.p2) * (1.0 - smoothstep(0.76, 1.0, st.p2)) * 0.68;
-
-    st.corePulse = 0.88 + 0.22 * cos((st.phase + 0.14) * TAU * 2.0);
-    return st;
-}
-
-// --- Floor Relief Heightfield ---
-float floorHeight(vec2 xz, out float macroEdge, out float macroVert, out float microEdge, out vec2 microId) {
-    vec2 pMacro = xz * 0.52;
-    hexGrid(pMacro, macroEdge, macroVert);
-
-    vec2 pMicro = xz * 2.60;
-    vec4 hMicro = hexGrid(pMicro, microEdge, microId.x);
-    microId = hMicro.zw;
-
-    float r = length(xz);
-
-    // Beveled micro-hex metallic floor tiles
-    float microBevel = smoothstep(0.014, 0.085, microEdge);
-    float tileH = -0.024 + 0.026 * microBevel;
-    float tileRand = hash12(microId);
-    tileH += (tileRand - 0.5) * 0.004 * microBevel;
-
-    // Macro-hex raised metallic rail framing the glowing golden conduit channel
-    float railMask = smoothstep(0.092, 0.068, macroEdge) * smoothstep(0.032, 0.048, macroEdge);
-    float channelMask = smoothstep(0.040, 0.024, macroEdge);
-    float h = tileH + railMask * 0.020 - channelMask * 0.024;
-
-    // Macro-hex circular vertex node hubs (sculpted dark metallic collar + recessed lens)
-    float hubOuter = smoothstep(0.148, 0.120, macroVert);
-    float hubRing  = hubOuter * smoothstep(0.056, 0.076, macroVert);
-    float hubCore  = smoothstep(0.064, 0.046, macroVert);
-    h = mix(h, 0.004, hubOuter);
-    h += hubRing * 0.038 - hubCore * 0.016;
-
-    // Central emitter platform (concentric stepped disc at r < 1.25)
-    float centerPad = smoothstep(1.30, 1.12, r);
-    float ringGroove = sin(r * 16.0) * 0.5 + 0.5;
-    float padH = 0.012 + 0.028 * smoothstep(0.65, 0.42, r) - 0.010 * smoothstep(0.75, 0.92, ringGroove) * centerPad;
-    h = mix(h, padH, centerPad * 0.85);
-
-    // Outer circular arena perimeter conduit ring (r ~ 5.65)
-    float outerRing = abs(r - 5.65);
-    float outerRail = smoothstep(0.24, 0.16, outerRing) * smoothstep(0.06, 0.11, outerRing);
-    float outerChan = smoothstep(0.09, 0.05, outerRing);
-    h += outerRail * 0.040 - outerChan * 0.018;
-
-    // Outer stepped arena wall ribs (r > 6.3)
-    if (r > 6.2) {
-        float ang = atan(xz.y, xz.x);
-        float rib = 0.5 + 0.5 * cos(ang * 24.0);
-        float wallRise = smoothstep(6.2, 7.8, r) * (0.45 + 0.35 * smoothstep(0.5, 0.85, rib));
-        h += wallRise;
-    }
-
-    return h;
-}
-
 float sdTorus(vec3 p, vec2 t) {
     vec2 q = vec2(length(p.xz) - t.x, p.y);
     return length(q) - t.y;
 }
 
 float mapScene(vec3 p, float tauPhase, out int matId) {
-    float me, mv, mie;
-    vec2 mid;
-    float fh = floorHeight(p.xz, me, mv, mie, mid);
-    float d = (p.y - fh) * 0.72;
-    matId = 1;
+    float r=length(p.xz);
+    float d=min(length(max(vec2(r-.91,abs(p.y-.035)-.03),0.))-.022,
+                length(max(vec2(r-.70,abs(p.y-.113)-.04),0.))-.019);
+    d=min(d,length(max(vec2(r-.38,abs(p.y-.19)-.03),0.))-.016);
+    matId=1;
 
     // Central EMP emitter containment rings (pure VFX, no character)
     vec3 q = p - vec3(0.0, 0.66, 0.0);
@@ -296,182 +195,6 @@ vec3 raySegmentClosest(vec3 ro, vec3 rd, vec3 a, vec3 b, out float tOut, out flo
     return (ro + rd * t) - (a + ba * u);
 }
 
-// --- Multi-Octave Jagged 3D Displacement for Lightning ---
-vec3 boltJaggedOffset(float u, float fb, float tauP, vec3 side1, vec3 side2, float amp) {
-    float env = sin(u * PI);
-    // 3 octaves of sharp triangular kinks (100% periodic in tauP!)
-    float k1 = triWave(u * 3.5 + fb * 1.37 + sin(tauP * 1.0 + fb) * 0.25);
-    float k2 = triWave(u * 8.5 - fb * 2.13 + cos(tauP * 2.0 + fb * 1.7) * 0.35) * 0.48;
-    float k3 = triWave(u * 19.0 + fb * 3.71 + sin(tauP * 3.0 - fb) * 0.45) * 0.22;
-
-    float m1 = triWave(u * 4.0 + fb * 2.91 + cos(tauP * 1.0 - fb * 0.8) * 0.25);
-    float m2 = triWave(u * 9.5 + fb * 0.83 + sin(tauP * 2.0 + fb * 2.3) * 0.35) * 0.46;
-    float m3 = triWave(u * 21.0 - fb * 1.61 + cos(tauP * 3.0 + fb) * 0.45) * 0.20;
-
-    return (side1 * (k1 + k2 + k3) + side2 * (m1 + m2 + m3)) * amp * (0.20 + 0.90 * env);
-}
-
-// --- 3D Jagged Branching Cobalt-White Lightning Arcs ---
-vec3 evalLightning(vec3 ro, vec3 rd, float tMax, EmpState st, bool isGray) {
-    vec3 coreOrigin = vec3(0.0, 0.66, 0.0);
-    float R = max(st.r1, 1.8);
-    float tauP = st.tauPhase;
-
-    vec3 acc = vec3(0.0);
-
-    for (int b = 0; b < 6; b++) {
-        float fb = float(b);
-        float flick = 0.68 + 0.32 * sin(tauP * (2.0 + mod(fb, 3.0)) + fb * 1.35 + 0.6);
-        flick *= smoothstep(0.02, 0.18, st.env1 + st.env2 * 0.7);
-
-        vec3 pEnd;
-        float archH;
-        float spreadAmp;
-        if (b == 0) {
-            // Upper-left dramatic dome-crawling bolt
-            pEnd = vec3(-R * 1.22, R * 1.15, 0.30);
-            archH = 0.48;
-            spreadAmp = 0.20;
-        } else if (b == 1) {
-            // Upper-right dramatic dome-crawling bolt
-            pEnd = vec3(R * 0.68, R * 1.22, -0.25);
-            archH = 0.42;
-            spreadAmp = 0.18;
-        } else if (b == 2) {
-            // Far-left sweeping bolt
-            pEnd = vec3(-R * 1.55, R * 0.48, 0.90);
-            archH = 0.32;
-            spreadAmp = 0.17;
-        } else if (b == 3) {
-            // Right-side horizontal crackling bolt
-            pEnd = vec3(R * 1.52, R * 0.40, 0.85);
-            archH = 0.28;
-            spreadAmp = 0.17;
-        } else if (b == 4) {
-            // Hero foreground ground-skimming bolt sweeping toward bottom-left!
-            pEnd = vec3(-1.45, 0.08, 5.25);
-            archH = 0.18;
-            spreadAmp = 0.22;
-        } else {
-            // Secondary upper-right thin crackling arc
-            pEnd = vec3(R * 1.40, R * 0.78, -0.75);
-            archH = 0.38;
-            spreadAmp = 0.15;
-        }
-
-        float sway = sin(tauP * 1.0 + fb * 2.1) * 0.12;
-        pEnd.xz = rot2(sway) * pEnd.xz;
-
-        vec3 dir = normalize(pEnd - coreOrigin);
-        vec3 upRef = abs(dir.y) > 0.85 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-        vec3 side1 = normalize(cross(dir, upRef));
-        vec3 side2 = normalize(cross(dir, side1));
-
-        // Fast coarse ray-to-chord cull (skips ~65% of pixels immediately!)
-        float tCoarse, uCoarse;
-        vec3 dCoarse = raySegmentClosest(ro, rd, coreOrigin, pEnd, tCoarse, uCoarse);
-        if (length(dCoarse) > 1.35) continue;
-
-        const int SEGS = 12;
-        vec3 prevP = coreOrigin;
-        float minBoltD = 1e5;
-        float minBoltS = 0.0;
-        vec3 forkOrigin1 = coreOrigin;
-        vec3 forkOrigin2 = coreOrigin;
-
-        for (int s = 1; s <= SEGS; s++) {
-            float u = float(s) / float(SEGS);
-            vec3 baseP = mix(coreOrigin, pEnd, u);
-            baseP.y += sin(u * PI) * archH;
-            if (b < 4 || b == 5) {
-                float dToCenter = length(baseP);
-                if (u > 0.22 && u < 0.88) {
-                    float targetR = mix(dToCenter, R * 1.01, 0.48 * sin(u * PI));
-                    baseP = normalize(baseP) * targetR;
-                }
-            } else {
-                baseP.y = max(baseP.y, 0.06);
-            }
-
-            vec3 curP = baseP + boltJaggedOffset(u, fb, tauP, side1, side2, spreadAmp);
-            curP.y = max(curP.y, 0.04);
-
-            if (s == 4) forkOrigin1 = curP;
-            if (s == 7) forkOrigin2 = curP;
-
-            float tSeg, uSeg;
-            vec3 diff = raySegmentClosest(ro, rd, prevP, curP, tSeg, uSeg);
-            if (tSeg < tMax + 0.12) {
-                float sGlob = (float(s - 1) + uSeg) / float(SEGS);
-                // Continuous high-frequency 3D perpendicular micro-kink displacement!
-                float hf1 = triWave(sGlob * 42.0 + fb * 5.1 + sin(tauP * 3.0 + fb) * 0.4) * 0.022;
-                float hf2 = triWave(sGlob * 86.0 - fb * 3.7 + cos(tauP * 4.0 - fb) * 0.4) * 0.010;
-                vec3 diffJ = diff - (side1 * hf1 + side2 * hf2) * sin(sGlob * PI);
-                float dEff = length(diffJ);
-                if (dEff < minBoltD) {
-                    minBoltD = dEff;
-                    minBoltS = sGlob;
-                }
-            }
-            prevP = curP;
-        }
-
-        // Razor-sharp white-blue core + vivid saturated electric cobalt halo
-        float widthScale = (b == 5) ? 1.45 : 1.08;
-        float coreW  = exp(-minBoltD * 125.0 * widthScale);
-        float innerW = exp(-minBoltD * 28.0 * widthScale);
-        float outerW = exp(-minBoltD * 7.8 * widthScale);
-
-        float tipFade = 1.0 - smoothstep(0.84, 1.0, minBoltS) * 0.42;
-        float bInt = flick * tipFade;
-
-        if (isGray) {
-            acc += vec3(coreW * 0.85 + innerW * 0.16) * bInt;
-        } else {
-            vec3 boltCol = vec3(0.92, 0.97, 1.00) * coreW * 1.75
-                         + vec3(0.08, 0.48, 1.00) * innerW * 0.72
-                         + vec3(0.02, 0.16, 0.72) * outerW * 0.18;
-            acc += boltCol * bInt;
-        }
-
-        // Branching lightning tendrils (2 forks per hero bolt!)
-        if (b < 5) {
-            for (int fk = 0; fk < 2; fk++) {
-                float fSign = (fk == 0) ? 1.0 : -1.0;
-                if (mod(fb, 2.0) > 0.5) fSign = -fSign;
-                vec3 fStart = (fk == 0) ? forkOrigin1 : forkOrigin2;
-                vec3 fDir = normalize(dir + side1 * (0.58 * fSign) + side2 * (fk == 0 ? 0.25 : -0.22));
-                vec3 fEnd = fStart + fDir * (R * (fk == 0 ? 0.42 : 0.30));
-                fEnd.y = max(fEnd.y, 0.05);
-
-                vec3 fP1 = mix(fStart, fEnd, 0.35) + (side2 * 0.11 + side1 * 0.06 * fSign) * triWave(fb * 1.7 + float(fk) * 2.3 + tauP * 0.318);
-                vec3 fP2 = mix(fStart, fEnd, 0.70) - (side2 * 0.09 - side1 * 0.05 * fSign) * triWave(fb * 2.4 + float(fk) * 1.1 - tauP * 0.318);
-                fP1.y = max(fP1.y, 0.05);
-                fP2.y = max(fP2.y, 0.05);
-
-                float t1, u1, t2, u2, t3, u3;
-                float fd = 1e5;
-                vec3 v1 = raySegmentClosest(ro, rd, fStart, fP1, t1, u1);
-                if (t1 < tMax + 0.12) fd = min(fd, length(v1));
-                vec3 v2 = raySegmentClosest(ro, rd, fP1, fP2, t2, u2);
-                if (t2 < tMax + 0.12) fd = min(fd, length(v2));
-                vec3 v3 = raySegmentClosest(ro, rd, fP2, fEnd, t3, u3);
-                if (t3 < tMax + 0.12) fd = min(fd, length(v3));
-
-                float fCore = exp(-fd * 165.0);
-                float fHalo = exp(-fd * 36.0);
-                if (isGray) {
-                    acc += vec3(fCore * 0.55 + fHalo * 0.08) * bInt;
-                } else {
-                    acc += (vec3(0.86, 0.95, 1.0) * fCore * 1.15 + vec3(0.06, 0.42, 1.0) * fHalo * 0.38) * bInt;
-                }
-            }
-        }
-    }
-
-    return acc;
-}
-
 // --- 3D Radial Plasma & Amber Ember Sparks (100% Seamless 3.0s) ---
 vec3 evalSparks(vec3 ro, vec3 rd, float tMax, EmpState st, bool isGray) {
     vec3 acc = vec3(0.0);
@@ -489,9 +212,9 @@ vec3 evalSparks(vec3 ro, vec3 rd, float tMax, EmpState st, bool isGray) {
         float el = mix(0.08, 1.20, h3);
         vec3 dir = vec3(cos(az) * cos(el), sin(el), sin(az) * cos(el));
 
-        float distR = mix(0.75, 5.20, pow(life, 0.78));
-        vec3 pA = vec3(0.0, 0.25, 0.0) + dir * distR;
-        vec3 pB = pA + dir * (0.11 + 0.09 * (1.0 - life));
+        float distR = mix(0.75, 3.90, pow(life, 0.78));
+        vec3 pA = vec3(0.0, 0.66, 0.0) + dir * distR;
+        vec3 pB = pA + dir * (0.045 + 0.04 * (1.0 - life));
 
         float tS, uS;
         vec3 diff = raySegmentClosest(ro, rd, pA, pB, tS, uS);
@@ -512,92 +235,6 @@ vec3 evalSparks(vec3 ro, vec3 rd, float tMax, EmpState st, bool isGray) {
     return acc;
 }
 
-// --- Translucent Refractive Electric-Cyan EMP Dome Shading ---
-// Clear dark interior with razor-sharp glowing cyan Fresnel shell & marbled plasma wisps!
-vec3 shadeDomeHit(vec3 pHit, vec3 rd, float R, float env, float tauPhase, bool isFront, bool isGray) {
-    if (env <= 0.001 || pHit.y < -0.01) return vec3(0.0);
-
-    vec3 n = normalize(pHit);
-    float ndv = abs(dot(rd, n));
-    float fresRim  = pow(1.0 - ndv, 3.4);
-    float fresSoft = pow(1.0 - ndv, 1.8);
-
-    // Seamless 3D marbled plasma turbulence on the spherical shell
-    vec3 q = n * 3.8;
-    vec3 drift = vec3(cos(tauPhase) * 0.65, sin(tauPhase) * 0.55, sin(tauPhase) * 0.65);
-    float f1 = fbm3(q + drift);
-    float f2 = fbm3(q * 2.25 - drift * 1.4 + vec3(f1 * 1.8));
-    // High-contrast wispy veins (mostly clear interior!)
-    float wisps = smoothstep(0.46, 0.86, f2);
-
-    // Subtle geometric hex-energy circuit etching visible near rim & wisps
-    vec2 sphUv = vec2(atan(n.z, n.x) * 3.82, asin(clamp(n.y, -1.0, 1.0)) * 3.82);
-    float de, dv;
-    hexGrid(sphUv, de, dv);
-    float circuitEtch = smoothstep(0.036, 0.008, de) * (0.20 + 0.80 * wisps) * (0.25 + 0.75 * fresSoft);
-
-    // Crisp blazing contact seam where the dome slices into the hex floor
-    float floorSeam = exp(-max(pHit.y, 0.0) * 11.5);
-    float floorSeamCore = exp(-max(pHit.y, 0.0) * 34.0);
-
-    float sideWeight = isFront ? 1.0 : 0.22;
-
-    if (isGray) {
-        float shellVal = (0.02 + 0.58 * fresRim + 0.14 * wisps + 0.12 * circuitEtch + 0.34 * floorSeam) * sideWeight * env;
-        vec3 keyDir = normalize(vec3(0.55, 0.72, 0.42));
-        float spec = pow(max(dot(reflect(-keyDir, n), -rd), 0.0), 42.0) * (isFront ? 0.38 : 0.0);
-        return vec3(shellVal * 0.72 + spec * env);
-    }
-
-    vec3 deepTeal = vec3(0.006, 0.16, 0.24);
-    vec3 elecCyan = vec3(0.04, 0.78, 0.96);
-    vec3 iceWhite = vec3(0.68, 0.96, 1.00);
-
-    // Mostly transparent interior: only wisps, faint circuit etch, sharp Fresnel rim & floor seam!
-    vec3 col = deepTeal * (0.08 + 0.45 * wisps);
-    col += elecCyan * (wisps * 0.34 + circuitEtch * 0.28);
-    col += mix(elecCyan, iceWhite, fresRim) * (fresRim * 1.45 + fresSoft * 0.16);
-    col += mix(elecCyan, iceWhite, 0.58) * (floorSeam * 0.72 + floorSeamCore * 0.85);
-
-    if (uLightMode == 2) {
-        vec3 rakingDir = normalize(vec3(0.88, 0.20, 0.42));
-        float sp = pow(max(dot(reflect(-rakingDir, n), -rd), 0.0), 32.0);
-        col += vec3(1.0, 0.75, 0.40) * sp * 0.55 * (isFront ? 1.0 : 0.0);
-    } else if (uLightMode == 3) {
-        col += iceWhite * pow(fresRim, 1.5) * 0.95;
-    }
-
-    return col * sideWeight * env;
-}
-
-// --- Central EMP Energy Core Volumetric Glow (Pure VFX) ---
-vec3 evalCentralCore(vec3 ro, vec3 rd, float tMax, EmpState st, bool isGray) {
-    vec3 center = vec3(0.0, 0.66, 0.0);
-    float tClosest = max(0.0, dot(center - ro, rd));
-    if (tClosest > tMax + 0.15) return vec3(0.0);
-
-    vec3 pClosest = ro + rd * tClosest;
-    vec3 rel = pClosest - center;
-    float d = length(rel);
-
-    float ang = atan(rel.y, rel.x);
-    float rays = 0.78 + 0.22 * sin(ang * 8.0 + st.tauPhase * 2.0) * cos(ang * 5.0 - st.tauPhase * 1.0);
-
-    float coreSolid  = exp(-d * 9.5) * st.corePulse;
-    float innerFlare = exp(-d * 3.4) * rays * st.corePulse;
-    float outerHalo  = exp(-d * 1.25) * st.corePulse;
-    float anam       = exp(-abs(rel.y) * 18.0) * exp(-length(rel.xz) * 1.85) * 0.28 * st.corePulse;
-
-    if (isGray) {
-        return vec3(coreSolid * 0.82 + innerFlare * 0.20);
-    }
-
-    return vec3(0.95, 0.99, 1.00) * coreSolid * 1.65
-         + vec3(0.14, 0.80, 1.00) * innerFlare * 0.72
-         + vec3(0.02, 0.30, 0.75) * outerHalo * 0.22
-         + vec3(0.28, 0.84, 1.00) * anam;
-}
-
 // --- ACES Filmic Tonemap ---
 vec3 acesTonemap(vec3 x) {
     const float a = 2.51;
@@ -608,316 +245,206 @@ vec3 acesTonemap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
+// Original study credits in credit.md, vfx_animated/07.
+// ACES curve: K. Narkowicz. SDF and tetrahedral normal methods: I. Quilez.
+const vec3 blue=vec3(.012,.38,1.);
+const vec3 ice=vec3(.28,.92,1.);
+const vec3 gold=vec3(1.,.255,.025);
+const vec3 origin=vec3(0,.66,0);
+float sq(float x){return x*x;}
+float band(float d,float w){return exp(-sq(d/w));}
+float envelope(float p){return smoothstep(.04,.24,p)*(1.-smoothstep(.71,1.,p));}
+float radius(float p){return .94+3.02*p*(1.52-.52*p);}
+float spike(float d,float w){return exp(-abs(d)/w);}
+float line(float x,float w,float px){return 1.-smoothstep(w-px,w+px,abs(x));}
+vec3 key(){
+    if(uLightMode==2)return vec3(.96,.18,.21);
+    if(uLightMode==3)return vec3(-.12,.36,-.92);
+    return vec3(-.68,.66,-.32);
+}
+vec3 deck(vec3 p,vec3 rd,EmpState s,float px){
+    float e,v,m,h;
+    vec4 tile=hexGrid(p.xz*2.5,m,h);
+    vec2 cell=hexGrid(p.xz*.5,e,v).xy;
+    float r=length(p.xz),seed=hash12(tile.zw);
+    float a=r-s.r1,b=r-s.r2;
+    float wave=band(a,.33)*s.env1+band(b,.33)*s.env2;
+    float flash=spike(a,.038)*s.env1+spike(b,.038)*s.env2;
+    float metal=.45+.42*seed+.13*vnoise2(p.xz*vec2(30,155));
+    float node=line(v,.102,px*.5);
+    float frame=max(node,line(e,.059,px*.5));
+    float seam=line(m,.024,px*2.);
+    float height=mix(smoothstep(.015,.065,m),.38+.52*band(e-.046,.011),frame);
+    height=mix(height,.62+.36*band(v-.081,.012)-.45*band(v-.055,.006),node);
+    // Facet normals in world space, independent of GPU derivative quads.
+    vec2 bevel=abs(tile.x)>.5*abs(tile.x)+.8660254*abs(tile.y)?
+        vec2(sign(tile.x),0.):sign(tile.xy)*vec2(.5,.8660254);
+    vec2 corner=abs(cell)-vec2(0,.57735027);
+    vec2 alt=abs(cell)-vec2(.5,.28867513);
+    vec2 hub=(length(corner)<length(alt)?corner:alt)*sign(cell);
+    vec2 slope=bevel*.28*band(m-.04,.024)*(1.-frame)
+        +hub/max(v,.001)*node*(.46*band(v-.09,.008)-.32*band(v-.069,.006));
+    vec3 n=normalize(vec3(slope.x,1.,slope.y));
+    vec3 ref=reflect(rd,n);
+    float spec=pow(max(0.,dot(ref,normalize(key()))),30.);
+    float shine=pow(max(dot(ref,normalize(origin-p)),0.),40.);
+    float groove=line(m-.097,.006,px*1.7)*step(.53,seed);
+    float rim=band(m-.052,.014);
+    float wire=(.75*line(e,.009,px*.5)+.22*line(e-.033,.003,px*.5))*(1.-node)
+              +node*(line(v,.029,px*.5)+.4*line(v-.061,.004,px*.5));
+    float bus=spike(min(e,v*.42),.041);
+    float base=(.26+.74*height)*mix(metal,.68,frame)*(1.-.55*groove*(1.-frame));
+    float angle=atan(hub.y,hub.x+1e-7);
+    float tabs=smoothstep(.28,.56,cos(angle*12.));
+    base*=1.-.84*node*band(v-.078,.014)*tabs;
+    base*=1.-.87*line(v-.101,.004,px*.45);
+    base*=1.-.62*line(e-.058,.004,px*.45)*(1.-node);
+    vec3 c=vec3(.026,.041,.067)*base*(.62+.6*max(dot(n,key()),0.));
+    c+=vec3(.3,.44,.65)*(spec*.22+.036*rim*(1.-frame)+.04*frame*height);
+    c+=blue*shine*base*s.corePulse*.51;
+    c+=vec3(.36,.50,.72)*node*(.19*band(v-.093,.003)+.1*band(v-.069,.003))*(.6+.4*sin(angle));
+    c+=gold*(.18*band(e-.046,.003)*(1.-node)+.32*node*band(v-.047,.003));
+    c+=vec3(1.,.56,.15)*node*band(v,.013)*(.53+wave);
+    if(uLightMode==2)c+=gold*.15*max(n.x,0.)+.022*gold*base;
 
-    EmpState st = getEmpState(uTime);
-    bool isGray = (uLightMode == 1);
-
-    // --- Camera Setup (uCamMode: 0=hero framing, 1=~2.5x macro close-up) ---
-    vec3 ro, ta;
-    float focal;
-    if (uCamMode == 1) {
-        // ~2.5x macro close-up on dark beveled hex tiles, vivid amber-gold conduit,
-        // circular metallic vertex hub, and crisp EMP dome intersection!
-        ro = vec3(1.22, 1.06, 4.72);
-        ta = vec3(0.14, 0.28, 2.50);
-        focal = 1.50;
-    } else {
-        // Hero framing pulled back ~14% to showcase dark-metal/amber-gold hex floor
-        // around the dome base and full top dome headroom like 07.png!
-        ro = vec3(0.0, 4.12, 7.12);
-        ta = vec3(0.0, 1.04, 0.0);
-        focal = 1.18;
+    c*=smoothstep(.88,1.15,r);
+    if(uLightMode==1)return vec3(.03+base*.26+.14*spec+.05*wire+.07*flash);
+    c+=gold*(wire*(.74+1.18*wave)+bus*.087)*smoothstep(.97,1.13,r);
+    c+=blue*wave*(.14+(.43+.74*seed)*seam*(1.-frame)+.12*height);
+    c+=ice*flash*(.28+.87*metal);
+    return c;
+}
+// Optically thin front with folded filaments advected in angular coordinates.
+vec3 field(vec3 ro,vec3 rd,float depth,float R,float amp,float t){
+    float tc=clamp(-dot(ro,rd),0.,depth);
+    float gap=length(ro+rd*tc)-R;
+    if(amp<=0. || gap>.72)return vec3(0);
+    vec3 c=blue*(.32*spike(gap,.081)+.055*spike(gap,.23));
+    vec2 hit=intersectSphere(ro,rd,vec3(0),R);
+    for(int i=0;i<2;i++){
+        float d=hit[i];
+        if(d<=0.||d>depth)continue;
+        vec3 p=ro+rd*d,n=p/R;
+        float f=1.-clamp(abs(dot(n,rd)),0.,1.);
+        vec3 q=n*4.2+vec3(sin(t),-.6*R,cos(t));
+        float w=fbm3(q);
+        float k=fbm3(q*2.4+vec3(4.,-3.,2.)*w);
+        float fire=spike(k-.49,.024)+.33*spike(k-.37,.012);
+        float plume=smoothstep(.23,.66,w);
+        float edge=f*f*f*f*f;
+        vec3 light=blue*(.009+.18*f*f+.09*plume*k)
+            +ice*(.033+1.19*f*f)*fire*plume
+            +vec3(.06,.81,1.)*(.24+.93*plume)*edge
+            +ice*(1.65*edge*edge+.47*spike(p.y,.044));
+        c+=light*(i==0?1.:.21)*smoothstep(0.,.022,depth-d);
     }
-
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
-    vec3 vv = cross(uu, ww);
-    vec3 rd = normalize(uv.x * uu + uv.y * vv + focal * ww);
-
-    // --- Analytic EMP Dome Intersections ---
-    vec3 domeCenter = vec3(0.0, 0.0, 0.0);
-    vec2 hitD1 = intersectSphere(ro, rd, domeCenter, st.r1);
-    vec2 hitD2 = intersectSphere(ro, rd, domeCenter, st.r2);
-
-    // Subtle physical plasma refraction through primary dome front shell
-    vec3 rdScene = rd;
-    if (hitD1.x > 0.0 && st.env1 > 0.01) {
-        vec3 pD1 = ro + rd * hitD1.x;
-        if (pD1.y > 0.0) {
-            vec3 nD1 = normalize(pD1);
-            float rip = sin(pD1.y * 14.0 - st.tauPhase * 2.0) * 0.5 + cos(atan(pD1.z, pD1.x) * 8.0 + st.tauPhase) * 0.5;
-            float refrStrength = isGray ? 0.008 : 0.020 * st.env1;
-            rdScene = normalize(rd - nD1 * refrStrength * (0.6 + 0.4 * rip));
-        }
+    return c*amp;
+}
+// Forks share a parent vertex. Displacement vanishes at both terminals.
+vec3 arc(vec3 ro,vec3 rd,float depth,vec3 end,float id,float t){
+    float z,u;
+    if(length(raySegmentClosest(ro,rd,origin,end,z,u))>.98)return vec3(0);
+    vec3 side=normalize(cross(end-origin,vec3(0,0,1)));
+    vec3 prev=origin,fork=origin;
+    float dist=20.,branch=20.;
+    for(int j=1;j<=32;j++){
+        float x=float(j)/32.;
+        float seed=id*117.+float(j);
+        float kick=(hash11(seed)-.5)*.14+.13*sin(14.*x+id+t*2.)+.042*sin(seed+3.*t);
+        vec3 p=mix(origin,end,x)+sin(PI*x)*(side*kick+vec3(0,.09+.10*(hash11(seed+52.)-.5),0));
+        p.y=max(p.y,.05);
+        p*=min(1.,length(end)/max(length(p),.001));
+        float d=length(raySegmentClosest(ro,rd,prev,p,z,u));
+        if(z<depth)dist=min(d,dist);
+        if(j==15)fork=p;
+        prev=p;
     }
-
-    // --- Raymarch Solid Scene ---
-    float t = 0.0;
-    if (ro.y > 1.25 && rdScene.y < -0.02) {
-        t = max(0.0, (1.25 - ro.y) / rdScene.y);
+    prev=fork;
+    for(int j=1;j<=12;j++){
+        float x=float(j)/12.;
+        vec3 p=mix(fork,mix(fork,end,.56)+side*.36,x)+side*(hash11(id*71.+float(j))-.5)*.12;
+        p.y=max(p.y,.05);
+        p*=min(1.,length(end)/max(length(p),.001));
+        float d=length(raySegmentClosest(ro,rd,prev,p,z,u));
+        if(z<depth)branch=min(branch,d+.015*x);
+        prev=p;
     }
+    float d=min(dist,branch);
+    float tip=length(ro+rd*clamp(dot(end-ro,rd),0.,depth)-end);
+    return vec3(.69,.85,1.)*(2.*spike(d,.009)+spike(tip,.048))
+      +vec3(.08,.23,1.)*(.64*spike(d,.04)+.17*spike(d,.12)+.8*spike(tip,.14));
+}
+void main(){
+    EmpState s;
+    s.phase=fract(uTime/3.);
+    float t=TAU*s.phase;
+    s.tauPhase=t;
+    s.p1=fract(s.phase+.10);s.p2=fract(s.phase+.60);
+    s.r1=radius(s.p1);s.r2=radius(s.p2);
+    s.env1=envelope(s.p1);s.env2=.76*envelope(s.p2);
+    s.corePulse=1.+.36*cos(2.*t+1.25);
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    bool macro=uCamMode==1;
+    vec3 ro=macro?vec3(1.4,1.68,5.32):vec3(0,4.85,8.42);
+    vec3 aim=macro?vec3(.12,.28,2.46):vec3(0,.56,0);
+    vec3 f=normalize(aim-ro),right=normalize(cross(f,vec3(0,1,0)));
+    float lens=macro?1.42:1.13;
+    vec3 rd=normalize(lens*f+uv.x*right+uv.y*cross(right,f));
+    float depth=-ro.y/min(rd.y,-.001);
+    vec3 p=ro+rd*depth;
+    vec3 col=deck(p,rd,s,depth/(lens*uResolution.y));
+    vec3 haze=(vec3(.003,.006,.016)+vec3(.003,.009,.019)*band(rd.y+.08,.15))*(uLightMode==3?4.:1.);
+    col=mix(col,haze,smoothstep(3.6,8.8,length(p.xz)));
+    vec2 bounds=intersectSphere(ro,rd,vec3(0,.38,0),1.08);
+    if(bounds.x>0.){
+        float z=bounds.x;
+        for(int i=0;i<78;i++){
+            if(z>min(depth,bounds.y))break;
+            int mat;
+            p=ro+rd*z;
+            float d=mapScene(p,t,mat);
+            if(d<.0014){
+                depth=z;
+                vec3 n=calcNormal(p,t,.001);
+                float r=length(p.xz);
+                float a=atan(p.z,p.x+1e-7);
+                float glint=pow(max(dot(reflect(rd,n),normalize(key())),0.),12.);
+                col=vec3(.055,.085,.13)*(.32+.65*max(dot(n,key()),0.))+glint*.5;
+                float slots=smoothstep(-.85,-.62,cos(24.*a));
+                if(mat==1){
+                    float vent=smoothstep(.1,.43,cos(48.*a));
+                    col*=.44+.36*abs(n.y)+.13*vnoise2(p.xz*97.);
+                    col*=1.-.78*band(r-.596,.056)*vent;
+                    col*=1.-.74*band(r-.807,.065);
+                    col+=gold*band(r-.805,.026)*(1.16-1.1*slots);
+                    col+=vec3(.11,.18,.21)*(band(r-.872,.008)+band(r-.739,.006)+band(r-.531,.005));
+                    col+=gold*.36*band(p.y-.04,.011)*vent;
+                    col*=1.-.8*band(r,.21);
 
-    int hitMat = 0;
-    float tMax = 24.0;
-    bool hit = false;
-    for (int i = 0; i < 42; i++) {
-        vec3 p = ro + rdScene * t;
-        int mId;
-        float d = mapScene(p, st.tauPhase, mId);
-        if (d < 0.0022 * (1.0 + t * 0.25)) {
-            hit = true;
-            hitMat = mId;
-            break;
-        }
-        t += d;
-        if (t > tMax || (p.y > 1.4 && rdScene.y > 0.0 && length(p.xz) > 1.2)) {
-            break;
-        }
-    }
-
-    if (!hit && rdScene.y < -0.005) {
-        float tPlane = -ro.y / rdScene.y;
-        if (tPlane > 0.0 && tPlane < tMax) {
-            t = tPlane;
-            hit = true;
-            hitMat = 1;
-        }
-    }
-
-    float tScene = hit ? t : tMax;
-
-    // --- Deep Moody Dark Sci-Fi Arena Backdrop (lumMin ~8-15, %black = 0%) ---
-    vec3 bgCol;
-    {
-        float elev = clamp(rd.y * 1.4 + 0.25, 0.0, 1.0);
-        float azim = atan(rd.z, rd.x);
-        float ribPat = 0.5 + 0.5 * cos(azim * 24.0);
-        float archRib = smoothstep(0.68, 0.94, ribPat) * exp(-abs(rd.y - 0.10) * 6.0);
-        float horizGlow = exp(-abs(rd.y + 0.02) * 8.5);
-
-        if (isGray) {
-            bgCol = vec3(mix(0.06, 0.12, elev) + archRib * 0.03);
-        } else {
-            // Deep obsidian-navy in linear space -> sRGB ~ (9, 13, 20)/255
-            vec3 darkObsidian = vec3(0.0014, 0.0026, 0.0052);
-            vec3 upperVoid    = vec3(0.0008, 0.0015, 0.0032);
-            bgCol = mix(darkObsidian, upperVoid, elev);
-            bgCol += vec3(0.004, 0.014, 0.024) * horizGlow;
-            bgCol += vec3(0.004, 0.010, 0.018) * archRib;
-            if (uLightMode == 3) {
-                float backSpot = pow(max(dot(rd, normalize(vec3(0.0, 0.25, -0.97))), 0.0), 5.0);
-                bgCol += vec3(0.025, 0.085, 0.135) * backSpot;
+                    col+=blue*(band(r-.47,.017)+.78*band(p.y-.116,.016)+.62*band(r-.29,.012));
+                }else col+=ice*(.17+.68*abs(dot(n,rd)));
+                break;
             }
+            z+=d;
         }
     }
-
-    vec3 col = bgCol;
-
-    // --- Shade Solid Floor & Central Containment Rings ---
-    if (hit) {
-        vec3 p = ro + rdScene * tScene;
-        float normEps = mix(0.0020, 0.0050, clamp(tScene / 12.0, 0.0, 1.0));
-        vec3 n = calcNormal(p, st.tauPhase, normEps);
-        vec3 v = -rdScene;
-
-        vec3 keyDir, keyCol, ambCol;
-        if (uLightMode == 1) {
-            keyDir = normalize(vec3(0.55, 0.72, 0.42));
-            keyCol = vec3(0.70);
-            ambCol = vec3(0.14);
-        } else if (uLightMode == 2) {
-            keyDir = normalize(vec3(0.88, 0.18, 0.44));
-            keyCol = vec3(1.10, 0.86, 0.58);
-            ambCol = vec3(0.008, 0.012, 0.018);
-        } else if (uLightMode == 3) {
-            keyDir = normalize(vec3(-0.18, 0.30, -0.94));
-            keyCol = vec3(0.42, 0.76, 1.05);
-            ambCol = vec3(0.006, 0.010, 0.018);
-        } else {
-            keyDir = normalize(vec3(0.35, 0.78, 0.52));
-            keyCol = vec3(0.16, 0.24, 0.36);
-            ambCol = vec3(0.007, 0.011, 0.018);
-        }
-
-        float rFloor = length(p.xz);
-
-        if (hitMat == 2) {
-            float ndl = max(dot(n, keyDir), 0.0);
-            float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-            if (isGray) {
-                col = vec3(0.26 + 0.50 * ndl + 0.20 * fres);
-            } else {
-                col = vec3(0.02, 0.05, 0.09) * (0.3 + ndl) + vec3(0.18, 0.86, 1.0) * (0.55 + 0.95 * fres) * st.corePulse;
-            }
-        } else {
-            float macroEdge, macroVert, microEdge;
-            vec2 microId;
-            floorHeight(p.xz, macroEdge, macroVert, microEdge, microId);
-
-            float tileRand = hash12(microId);
-            float brushed = vnoise2(p.xz * 22.0 + tileRand * 10.0);
-
-            // Dark sleek gunmetal hex tiles (rich dark contrast like 07.png!)
-            vec3 metalAlbedo = isGray
-                ? vec3(0.22 + 0.08 * tileRand + 0.04 * brushed)
-                : mix(vec3(0.014, 0.020, 0.030), vec3(0.030, 0.042, 0.058), tileRand * 0.7 + brushed * 0.3);
-
-            // Darken micro-hex seams & raised dark-iron vertex hub collars
-            float microSeam = smoothstep(0.052, 0.012, microEdge);
-            float hubCollar = smoothstep(0.148, 0.120, macroVert) * smoothstep(0.058, 0.076, macroVert);
-            metalAlbedo *= mix(1.0, 0.35, microSeam);
-            metalAlbedo *= mix(1.0, 0.65, hubCollar);
-
-            float rough = mix(0.22, 0.40, tileRand * 0.6 + brushed * 0.4);
-            float specPow = mix(72.0, 22.0, rough);
-
-            // Key light
-            float ndl = max(dot(n, keyDir), 0.0);
-            vec3 hKey = normalize(keyDir + v);
-            float specKey = pow(max(dot(n, hKey), 0.0), specPow);
-
-            // Central EMP core point light
-            vec3 corePos = vec3(0.0, 0.72, 0.0);
-            vec3 toCore = corePos - p;
-            float distCore = length(toCore);
-            vec3 lCore = toCore / max(distCore, 0.001);
-            float attenCore = 1.0 / (1.0 + 0.24 * distCore * distCore);
-            float ndlCore = max(dot(n, lCore), 0.0);
-            vec3 hCore = normalize(lCore + v);
-            float specCore = pow(max(dot(n, hCore), 0.0), specPow * 0.8);
-
-            float fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
-
-            vec3 surfCol = metalAlbedo * (ambCol + keyCol * ndl);
-            surfCol += keyCol * specKey * (isGray ? 0.30 : 0.42);
-
-            if (isGray) {
-                surfCol += vec3(0.20) * ndlCore * attenCore + vec3(0.22) * specCore * attenCore;
-                surfCol += vec3(0.08) * fres;
-            } else {
-                vec3 cyanLight = vec3(0.10, 0.78, 1.0) * st.corePulse;
-                surfCol += metalAlbedo * cyanLight * ndlCore * attenCore * 1.9;
-                surfCol += cyanLight * specCore * attenCore * (0.85 + 0.65 * fres);
-
-                // Subtle cyan specular bounce on hex tiles right around the EMP wave front
-                float wave1Prox = exp(-pow((rFloor - st.r1) * 1.8, 2.0)) * st.env1;
-                float wave2Prox = exp(-pow((rFloor - st.r2) * 1.8, 2.0)) * st.env2;
-                float waveGlow = wave1Prox + wave2Prox * 0.65;
-                surfCol += vec3(0.03, 0.36, 0.54) * waveGlow * (0.14 + 0.45 * fres);
-            }
-
-            // --- Vivid Warm Amber-Gold Conduits & Electric-Cyan Circuit Pulses ---
-            float wave1Pulse = exp(-pow((rFloor - st.r1) * 1.25, 2.0)) * st.env1;
-            float wave2Pulse = exp(-pow((rFloor - st.r2) * 1.25, 2.0)) * st.env2;
-            float empSurge = clamp(wave1Pulse + wave2Pulse * 0.75, 0.0, 1.25);
-
-            // Crisp macro-hex golden-amber conduit channels + thin twin accent strips
-            float conduitHot  = smoothstep(0.022, 0.006, macroEdge);
-            float conduitBody = smoothstep(0.038, 0.018, macroEdge);
-            float conduitRim  = smoothstep(0.058, 0.046, macroEdge) * smoothstep(0.038, 0.045, macroEdge);
-
-            // Vertex node hub golden emitter lenses
-            float hubHot  = smoothstep(0.042, 0.018, macroVert);
-            float hubLens = smoothstep(0.062, 0.036, macroVert);
-            float hubGlow = smoothstep(0.088, 0.062, macroVert) * (1.0 - hubLens);
-
-            float arenaMask = smoothstep(0.88, 1.28, rFloor) * smoothstep(6.15, 5.55, rFloor);
-            float outerGold = smoothstep(0.078, 0.030, abs(rFloor - 5.65));
-
-            float goldBody = (conduitBody + hubLens * 1.15) * arenaMask + outerGold;
-            float goldHot  = (conduitHot  + hubHot  * 1.15) * arenaMask + smoothstep(0.035, 0.010, abs(rFloor - 5.65));
-            float goldEdge = (conduitRim * 0.55 + hubGlow * 0.45) * arenaMask;
-
-            float goldInt = 0.85 + 0.65 * empSurge + 0.12 * sin(rFloor * 2.2 - st.tauPhase * 2.0);
-
-            // Micro-hex seams ignite in crisp electric cyan when EMP wave passes
-            float insideDome1 = smoothstep(st.r1 + 0.25, st.r1 - 0.65, rFloor) * st.env1;
-            float cyanCircuit = microSeam * arenaMask * (0.06 + 0.92 * empSurge + 0.22 * insideDome1);
-
-            // Central concentric glowing cyan cyber-rings around the EMP core
-            float ang = atan(p.z, p.x);
-            float ringFreq = sin(rFloor * 14.5 - st.tauPhase * 2.0);
-            float concRing = smoothstep(0.78, 0.96, ringFreq) * smoothstep(2.45, 0.68, rFloor) * smoothstep(0.28, 0.50, rFloor);
-            float dashMask = 0.62 + 0.38 * sin(ang * 12.0 + floor(rFloor * 2.3) * 2.1 + st.tauPhase * 1.0);
-            float centerCyan = concRing * dashMask * st.corePulse;
-
-            // Crisp floor dome intersection contact ring
-            float domeContact1 = exp(-pow((rFloor - st.r1) * 9.5, 2.0)) * st.env1;
-            float domeContact2 = exp(-pow((rFloor - st.r2) * 9.5, 2.0)) * st.env2;
-            float domeContact = domeContact1 + domeContact2 * 0.55;
-
-            if (isGray) {
-                surfCol += vec3(0.18) * goldBody + vec3(0.08) * cyanCircuit + vec3(0.14) * centerCyan + vec3(0.22) * domeContact;
-            } else {
-                // Deep saturated amber-gold palette so conduits stay rich warm gold under ACES!
-                vec3 amberDeep = vec3(1.00, 0.24, 0.01);
-                vec3 amberMid  = vec3(1.00, 0.52, 0.05);
-                vec3 amberHot  = vec3(1.00, 0.80, 0.24);
-                vec3 cyanGlow  = vec3(0.06, 0.82, 1.00);
-                vec3 cyanWhite = vec3(0.65, 0.96, 1.00);
-
-                surfCol += amberMid * goldBody * goldInt * 1.15;
-                surfCol += amberHot * goldHot  * goldInt * 0.85;
-                surfCol += amberDeep * goldEdge * goldInt * 0.55;
-
-                // Subtle warm amber spill onto the metallic bevels adjacent to conduits
-                float amberSpill = (smoothstep(0.11, 0.035, macroEdge) + smoothstep(0.16, 0.065, macroVert)) * arenaMask;
-                surfCol += amberDeep * amberSpill * 0.055 * goldInt;
-
-                surfCol += cyanGlow * cyanCircuit * 0.65;
-                surfCol += mix(cyanGlow, cyanWhite, 0.40) * centerCyan * 0.95;
-                surfCol += mix(cyanGlow, cyanWhite, 0.50) * domeContact * 1.05;
-            }
-
-            // Light atmospheric distance fog preserving dark punchy foreground tiles
-            float fog = 1.0 - exp(-tScene * tScene * 0.0022);
-            col = mix(surfCol, bgCol, clamp(fog, 0.0, 0.82));
-        }
+    vec3 rel=ro+rd*clamp(dot(origin-ro,rd),0.,depth)-origin;
+    float d=length(rel);
+    vec3 energy=(ice*(3.*band(d,.118)+spike(d,.154))+blue*.37*spike(d,.48))*s.corePulse;
+    energy+=field(ro,rd,depth,s.r1,s.env1,t)+field(ro,rd,depth,s.r2,s.env2,t);
+    for(int i=0;i<8;i++){
+        float id=float(i);
+        bool first=i<4;
+        float R=first?s.r1:s.r2;
+        float env=first?s.env1:s.env2;
+        float az=id*2.4+.25;
+        vec3 dir=normalize(vec3(cos(az),.19+1.6*hash11(id*19.+7.),sin(az)));
+        if(env>.0001)energy+=arc(ro,rd,depth,dir*R,id,t)*env*(.57+.41*sin(4.*t+id*7.4));
     }
-
-    // --- Composite Back Shells of EMP Domes ---
-    if (hitD2.y > 0.0 && hitD2.y < tScene) {
-        col += shadeDomeHit(ro + rd * hitD2.y, rd, st.r2, st.env2, st.tauPhase, false, isGray);
-    }
-    if (hitD1.y > 0.0 && hitD1.y < tScene) {
-        col += shadeDomeHit(ro + rd * hitD1.y, rd, st.r1, st.env1, st.tauPhase, false, isGray);
-    }
-
-    // --- Composite Central EMP Energy Core ---
-    col += evalCentralCore(ro, rd, tScene, st, isGray);
-
-    // --- Composite Front Shells of EMP Domes ---
-    if (hitD2.x > 0.0 && hitD2.x < tScene) {
-        col += shadeDomeHit(ro + rd * hitD2.x, rd, st.r2, st.env2, st.tauPhase, true, isGray);
-    }
-    if (hitD1.x > 0.0 && hitD1.x < tScene) {
-        col += shadeDomeHit(ro + rd * hitD1.x, rd, st.r1, st.env1, st.tauPhase, true, isGray);
-    }
-
-    // --- Composite 3D Jagged Branching Cobalt-White Lightning Arcs ---
-    col += evalLightning(ro, rd, tScene, st, isGray);
-
-    // --- Composite 3D Radial Plasma & Ember Sparks ---
-    col += evalSparks(ro, rd, tScene, st, isGray);
-
-    // --- Subtle Cinematic Vignette & Exposure ---
-    float vig = 1.0 - dot(uv * vec2(0.42, 0.52), uv * vec2(0.42, 0.52));
-    col *= clamp(vig, 0.72, 1.0);
-
-    float expScale = isGray ? 1.00 : (uCamMode == 1 ? 0.82 : 0.94);
-    col = acesTonemap(col * expScale);
-
-    // Guarantee lumMin ~8-15 and %black = 0% while keeping deep moody blacks
-    if (isGray) {
-        float g = clamp(dot(col, vec3(0.299, 0.587, 0.114)), 0.015, 0.96);
-        g = pow(g, 1.0 / 2.2);
-        col = vec3(g);
-    } else {
-        col = max(col, vec3(0.0008, 0.0014, 0.0026));
-        col = pow(col, vec3(1.0 / 2.2));
-    }
-
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    bool gray=uLightMode==1;
+    energy+=evalSparks(ro,rd,depth,s,gray);
+    col+=energy*(gray?.13:1.);
+    col=acesTonemap(col*(1.-.38*dot(uv,uv)));
+    if(gray)col=vec3(dot(col,vec3(.299,.587,.114)));
+    fragColor=vec4(pow(max(col,vec3(.001)),vec3(1./2.2)),1.);
 }

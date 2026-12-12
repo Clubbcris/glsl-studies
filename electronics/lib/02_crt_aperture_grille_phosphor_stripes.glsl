@@ -1,4 +1,7 @@
 #version 300 es
+// Hash adapted from David Hoskins, SDF primitives and smooth minimum after Inigo Quilez.
+// ACES fit by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-electronics-lib-02-crt-aperture-grille-phosphor-stripes
 precision highp float;
 precision highp int;
 
@@ -116,96 +119,62 @@ vec2 mapHero(vec3 p) {
     // 1. Four low-profile rubber feet resting on y = 0
     vec3 pf = p;
     pf.x = abs(pf.x) - 0.84;
-    pf.z = abs(pf.z) - 0.30;
-    pf.y -= 0.032;
-    float dFeet = sdCylinderY(pf, 0.115, 0.032) - 0.006;
-    vec2 res = vec2(dFeet, MAT_RUBBER);
+    pf.z = abs(p.z + .36) - .66;
+    float height = mix(.08,.06,smoothstep(-.56,-.16,p.z));
+    vec2 res = vec2(sdCylinderY(vec3(pf.x,p.y-height*.5,pf.z),.108,height*.5-.007)-.007,MAT_RUBBER);
 
-    // 2. Main front broadcast bezel cabinet (y: 0.06..1.78, x: -1.10..1.10, z: -0.04..0.48)
-    vec3 pb = p - vec3(0.0, 0.92, 0.22);
-    float dFrontCab = sdRoundBox(pb, vec3(1.04, 0.80, 0.20), 0.06);
-
-    // Rear stepped chassis housing (slightly narrower, extending back to z = -0.46)
-    vec3 pr = p - vec3(0.0, 0.91, -0.18);
-    float dRearCab = sdRoundBox(pr, vec3(0.95, 0.74, 0.24), 0.055);
-    float dBody = smin(dFrontCab, dRearCab, 0.035);
-
-    // Subtle recessed front perimeter seam groove
-    float dSeam = sdBox(p - vec3(0.0, 0.92, 0.04), vec3(1.12, 0.88, 0.008));
-    dBody = max(dBody, -dSeam);
-
-    // Side ventilation louvers carved into rear chassis flanks
-    vec3 pv = p;
-    pv.x = abs(pv.x) - 0.985;
-    pv.y -= 1.02;
-    pv.z += 0.19;
-    float slotIdx = clamp(round(pv.y / 0.055), -5.0, 5.0);
-    vec3 pSlot = vec3(pv.x, pv.y - slotIdx * 0.055, pv.z);
-    float dVents = sdRoundBox(pSlot, vec3(0.045, 0.011, 0.16), 0.004);
-    dBody = max(dBody, -dVents);
+    // Cast front frame and pressed steel sleeve with inset joint.
+    float front = sdRoundBox(p-vec3(0,.92,.258), vec3(1.067,.827,.189),.033);
+    float sleeve = sdRoundBox(p-vec3(0,.92,-.675),vec3(1.025,.81,.667),.03);
+    vec3 slot=vec3(abs(p.x)-1.056,p.y-1.32,p.z+.72);
+    slot.z-=.056*clamp(round(slot.z/.056),-9.,9.);
+    slot.y-=.264*clamp(round(slot.y/.264),-1.,0.);
+    sleeve=max(sleeve,-sdRoundBox(slot,vec3(.04,.099,.004),.007));
+    float joint=sdRoundBox(p-vec3(0,.92,.029),vec3(1.02,.80,.038),.012);
+    float dBody=min(front,min(joint,sleeve));
 
     // Chamfered rectangular-rounded screen cavity cutout in front bezel
     vec2 qScr = p.xy - vec2(0.0, SCREEN_YC);
     // Taper the aperture opening inward as z goes back (45-deg chamfer lip)
-    float bevelExpand = clamp((p.z - 0.36) * 0.42, 0.0, 0.075);
-    float dOpening2D = sdRoundRect2D(qScr, vec2(SCREEN_HW - 0.055, SCREEN_HH - 0.055) + bevelExpand, 0.065);
-    float dCavity = max(dOpening2D, 0.24 - p.z);
-    dBody = smax(dBody, -dCavity, 0.014);
+    float zFront=crtFrontZ(p.xy);
+    float bevelExpand=clamp((p.z-zFront)*.43,0.,.08);
+    float aperture=sdRoundRect2D(qScr,vec2(.758,.528),.091);
+    float cavity=max(aperture-bevelExpand,.18-p.z);
+    dBody=smax(dBody,-cavity,.009);
 
     // Bottom recessed control strip trough (y: 0.155..0.285)
-    float dCtrlRecess = sdRoundBox(p - vec3(0.0, 0.22, 0.485), vec3(0.86, 0.052, 0.028), 0.012);
+    float dCtrlRecess = sdRoundBox(p - vec3(0.0, 0.22, 0.485), vec3(0.88, 0.060, 0.028), 0.012);
     dBody = smax(dBody, -dCtrlRecess, 0.008);
 
     res = opU(res, vec2(dBody, MAT_BEZEL));
 
-    // 3. Dark inner bezel mask / trim collar hugging the curved glass perimeter
-    float dMaskOuter = sdRoundRect2D(qScr, vec2(SCREEN_HW + 0.015, SCREEN_HH + 0.015), 0.072);
-    float dMaskInner = sdRoundRect2D(qScr, vec2(SCREEN_HW - 0.032, SCREEN_HH - 0.032), 0.058);
-    float zFront = crtFrontZ(p.xy);
-    float dTrimRing = max(max(dMaskOuter, -dMaskInner), abs(p.z - (zFront - 0.015)) - 0.038);
-    res = opU(res, vec2(dTrimRing, MAT_BEZEL_TRIM));
-
-    // 4. Thick curved Trinitron leaded-glass faceplate
-    // Front curved surface is p.z - crtFrontZ(p.xy) <= 0, bounded laterally inside bezel
-    float dGlassBounds = sdRoundRect2D(qScr, vec2(SCREEN_HW + 0.005, SCREEN_HH + 0.005), 0.062);
-    // Scale curved surface distance conservatively by inverse gradient length
-    float gradLen = sqrt(1.0 + (0.296 * p.x) * (0.296 * p.x) + (0.036 * qScr.y) * (0.036 * qScr.y));
-    float dGlassFace = (p.z - zFront) / gradLen;
-    float dGlassBack = (zFront - 0.16 - p.z) / gradLen;
-    float dGlass = max(max(dGlassFace, dGlassBack), dGlassBounds);
-    res = opU(res, vec2(dGlass, MAT_GLASS));
+    // Continuous pressure seal, seated against the faceplate.
+    float seal=max(abs(aperture+.006)-.015,abs(p.z-zFront-.008)-.008);
+    res=opU(res,vec2(seal,MAT_BEZEL_TRIM));
+    float glass=max(aperture,max(p.z-zFront,zFront-GLASS_THICK-p.z))*.96;
+    res=opU(res,vec2(glass,MAT_GLASS));
 
     // 5. Bottom control strip hardware: power button, glowing status LED, 3 knurled micro-knobs
     // Power square button (left)
-    float dPwrBtn = sdRoundBox(p - vec3(-0.75, 0.22, 0.468), vec3(0.028, 0.022, 0.016), 0.004);
+    float dPwrBtn = sdRoundBox(p - vec3(-0.75, 0.22, 0.468), vec3(0.038, 0.029, 0.023), 0.004);
     res = opU(res, vec2(dPwrBtn, MAT_BEZEL_TRIM));
 
     // Status LED jewel
-    float dLed = sdCylinderZ(p - vec3(-0.64, 0.22, 0.465), 0.013, 0.008) - 0.003;
+    float dLed = sdCylinderZ(p - vec3(-0.64, 0.22, 0.465), 0.011, 0.018) - 0.003;
     res = opU(res, vec2(dLed, MAT_LED));
 
-    // Center subtle metallic brand badge plate
-    float dBadge = sdRoundBox(p - vec3(0.0, 0.22, 0.462), vec3(0.145, 0.016, 0.006), 0.003);
-    res = opU(res, vec2(dBadge, MAT_METAL));
-
-    // 3 rotary micro-knobs on the right side (BRIGHT / CONTR / PHASE)
-    for (int i = 0; i < 3; i++) {
-        float kx = 0.44 + float(i) * 0.155;
-        vec3 pk = p - vec3(kx, 0.22, 0.474);
-        float ang = atan(pk.y, pk.x);
-        float knurl = 0.0014 * sin(ang * 18.0);
-        float dKnob = sdCylinderZ(pk, 0.026 + knurl, 0.020) - 0.003;
-        res = opU(res, vec2(dKnob, MAT_KNOB));
-    }
-
-    // 4 subtle recessed bezel corner hex bolts
-    vec3 pBolt = p;
-    pBolt.x = abs(pBolt.x) - 0.97;
-    pBolt.y = abs(pBolt.y - 0.92) - 0.72;
-    pBolt.z -= 0.474;
-    float dBolt = sdCylinderZ(pBolt, 0.016, 0.006) - 0.002;
-    res = opU(res, vec2(dBolt, MAT_METAL));
-
+    // Input selectors and three recessed spindle controls.
+    vec3 key=p-vec3(-.405,.215,.457);
+    key.x-=.099*clamp(round(key.x/.099),0.,3.);
+    res=opU(res,vec2(sdRoundBox(key,vec3(.034,.019,.014),.003),MAT_BEZEL_TRIM));
+    vec3 pk=p-vec3(.44,.21,.476);
+    pk.x-=.17*clamp(round(pk.x/.17),0.,2.);
+    res=opU(res,vec2(sdCylinderZ(pk,.037,.032)-.003,MAT_KNOB));
+    vec3 bolt=vec3(abs(p.x)-.993,abs(p.y-.92)-.715,p.z-.477);
+    float screw=sdCylinderZ(bolt,.019,.005)-.003;
+    vec2 crossSlot=abs(bolt.xy);
+    screw=max(screw,-max(max(min(crossSlot.x,crossSlot.y)-.003,max(crossSlot.x,crossSlot.y)-.012),.481-p.z));
+    res=opU(res,vec2(screw,MAT_METAL));
     return res;
 }
 
@@ -265,45 +234,25 @@ vec3 evalSMPTE(vec2 uv) {
     float x01 = clamp(uv.x * 0.5 + 0.5, 0.0, 0.9999);
     float y01 = clamp(uv.y * 0.5 + 0.5, 0.0, 0.9999);
 
-    vec3 col = vec3(0.06);
-
-    if (y01 > 0.33) {
-        // Top 67%: 7 standard 75% SMPTE color bars
-        int idx = int(floor(x01 * 7.0));
-        if      (idx == 0) col = vec3(0.76, 0.76, 0.76); // 75% White
-        else if (idx == 1) col = vec3(0.76, 0.74, 0.07); // Yellow
-        else if (idx == 2) col = vec3(0.07, 0.75, 0.76); // Cyan
-        else if (idx == 3) col = vec3(0.07, 0.75, 0.09); // Green
-        else if (idx == 4) col = vec3(0.75, 0.08, 0.74); // Magenta
-        else if (idx == 5) col = vec3(0.76, 0.08, 0.07); // Red
-        else               col = vec3(0.08, 0.10, 0.78); // Blue
-    } else if (y01 > 0.25) {
-        // Middle 8%: Reverse castellation strip
-        int idx = int(floor(x01 * 7.0));
-        if      (idx == 0) col = vec3(0.08, 0.10, 0.78);
-        else if (idx == 1) col = vec3(0.05, 0.05, 0.06);
-        else if (idx == 2) col = vec3(0.75, 0.08, 0.74);
-        else if (idx == 3) col = vec3(0.05, 0.05, 0.06);
-        else if (idx == 4) col = vec3(0.07, 0.75, 0.76);
-        else if (idx == 5) col = vec3(0.05, 0.05, 0.06);
-        else               col = vec3(0.76, 0.76, 0.76);
-    } else {
-        // Bottom 25%: -I, 100% White, +Q, Black, PLUGE tri-step, Black
-        if      (x01 < 0.178) col = vec3(0.04, 0.16, 0.34); // -I
-        else if (x01 < 0.357) col = vec3(0.95, 0.96, 0.95); // 100% White
-        else if (x01 < 0.536) col = vec3(0.24, 0.05, 0.42); // +Q
-        else if (x01 < 0.714) col = vec3(0.04, 0.04, 0.05); // Black
-        else if (x01 < 0.762) col = vec3(0.02, 0.02, 0.03); // Superblack
-        else if (x01 < 0.810) col = vec3(0.05, 0.05, 0.06); // Black
-        else if (x01 < 0.857) col = vec3(0.11, 0.11, 0.12); // +4 IRE PLUGE
-        else                  col = vec3(0.04, 0.04, 0.05);
-    }
-
-    // Subtle rolling vertical refresh band for life
-    float refreshY = fract(-uTime * 0.16);
-    float band = exp(-abs(y01 - refreshY) * 18.0) * 0.07;
-    col *= (1.0 + band);
-
+    float x=x01*7.;
+    float w=.015;
+    vec3 top=vec3(.76);
+    top.b-=.69*smoothstep(1.-w,1.+w,x);
+    top+=vec3(-.69,0.,.69)*smoothstep(2.-w,2.+w,x);
+    top.b-=.69*smoothstep(3.-w,3.+w,x);
+    top+=vec3(.69,-.69,.69)*smoothstep(4.-w,4.+w,x);
+    top.b-=.69*smoothstep(5.-w,5.+w,x);
+    top+=vec3(-.69,0.,.69)*smoothstep(6.-w,6.+w,x);
+    float j=round(x*.5-.25);
+    vec3 mid=vec3(.06)+.70*vec3(mod(j,2.),step(1.5,j),1.)*
+        (1.-smoothstep(.5-w,.5+w,abs(x-.5-j*2.)));
+    vec3 low=mix(vec3(.04,.16,.34),vec3(.95),smoothstep(1.25-w,1.25+w,x));
+    low=mix(low,vec3(.24,.05,.42),smoothstep(2.5-w,2.5+w,x));
+    low=mix(low,vec3(.045),smoothstep(3.75-w,3.75+w,x));
+    low+=.075*(1.-smoothstep(.15,.18,abs(x-5.83)))-.03*(1.-smoothstep(.15,.18,abs(x-5.17)));
+    vec3 col=mix(low,mid,smoothstep(.247,.253,y01));
+    col=mix(col,top,smoothstep(.327,.333,y01));
+    col*=col;
     return col;
 }
 
@@ -328,8 +277,8 @@ vec3 evalOscilloscope(vec2 uv) {
     col += vec3(0.03, 0.16, 0.14) * (gridLine * 0.38 + axisLine * 0.45);
 
     // Lissajous parametric figure: x = 0.74 sin(3t + phi), y = 0.64 sin(2t + 0.6)
-    float phi = 0.65 + uTime * 0.55;
-    const int STEPS = 44;
+    float phi = 0.65 + .72*sin(2.*PI*uTime/3.);
+    const int STEPS = 112;
     float minD = 1e5;
     float minD2 = 1e5;
     vec2 prev = vec2(0.74 * sin(phi), 0.64 * sin(0.6));
@@ -363,78 +312,44 @@ vec3 evalOscilloscope(vec2 uv) {
 
 vec3 evalSignalRaw(vec2 uv) {
     float openT = smoothstep(0.0, 1.0, clamp(uOpen, 0.0, 1.0));
-    vec3 smpte = evalSMPTE(uv);
-    vec3 scope = evalOscilloscope(uv);
-    return mix(smpte, scope, openT);
+    if(openT<.001) return evalSMPTE(uv);
+    return mix(evalSMPTE(uv),evalOscilloscope(uv),openT);
 }
 
-// Analytical antialiased periodic pulse for phosphor stripes & scanlines
-float aaPulse(float phase, float duty, float fw) {
-    // Returns smooth filtered pulse in [0, 1] with exact DC average = duty when fw >= 1
-    float f = clamp(fw, 0.001, 2.0);
-    float w = clamp(duty, 0.02, 0.98);
-    float p = fract(phase);
-    float edge = clamp(f * 0.55, 0.02, 0.45);
-    float pulse = smoothstep(0.0, edge, p) - smoothstep(w, w + edge, p);
-    // Blend smoothly toward DC average as pixel footprint approaches Nyquist
-    float nyq = smoothstep(0.35, 1.15, fw);
-    return mix(pulse, w, nyq);
-}
-
-// Full Trinitron Aperture-Grille Phosphor Plane evaluation
+// Sum the first two harmonics of a blurred stripe. Fade each harmonic
+// before its own Nyquist limit to keep the channel averages stable.
 vec3 evalTrinitronPhosphor(vec2 uv) {
-    // Soft mask at active phosphor edges (dark graphite border inside leaded glass)
-    vec2 edgeD = smoothstep(vec2(1.02), vec2(0.955), abs(uv));
-    float activeMask = edgeD.x * edgeD.y;
-    if (activeMask <= 0.001) return vec3(0.015, 0.018, 0.020);
-
-    vec3 sig = evalSignalRaw(uv);
-
-    // 1. Vertical RGB phosphor stripe triads (aperture grille)
-    // 120 triads across full width -> 60 cycles per unit uv.x
-    float triadCoord = (uv.x * 0.5 + 0.5) * 120.0;
-    float fwX = fwidth(triadCoord);
-
-    // Slightly staggered R / G / B vertical stripes within each triad, separated by thin grille slits
-    float rStripe = aaPulse(triadCoord - 0.04, 0.25, fwX);
-    float gStripe = aaPulse(triadCoord - 0.37, 0.25, fwX);
-    float bStripe = aaPulse(triadCoord - 0.70, 0.25, fwX);
-    // Normalize energy so average triad gain stays balanced (~1.0)
-    vec3 triadMask = vec3(rStripe, gStripe, bStripe) * 3.35;
-
-    // 2. Crisp horizontal scanlines (fwidth-antialiased) with electron-beam spot bloom
-    float scanCoord = (uv.y * 0.5 + 0.5) * 92.0;
-    float fwY = fwidth(scanCoord);
-    float sigLum = dot(sig, vec3(0.299, 0.587, 0.114));
-    float scanDuty = mix(0.46, 0.78, clamp(sigLum, 0.0, 1.0));
-    float scanMask = aaPulse(scanCoord, scanDuty, fwY) / max(scanDuty, 0.46) * 0.88 + 0.12;
-
-    // 3. Signature Trinitron horizontal damper-wire shadow lines at uv.y = +/-0.34
-    float fwDamper = max(fwidth(uv.y), 0.0025);
-    float wire1 = smoothstep(0.0025, 0.0025 + fwDamper * 1.4, abs(uv.y - 0.34));
-    float wire2 = smoothstep(0.0025, 0.0025 + fwDamper * 1.4, abs(uv.y + 0.34));
-    float damperShadow = mix(0.32, 1.0, wire1 * wire2);
-
-    // Combine phosphor emission
-    vec3 phosphor = sig * triadMask * scanMask * damperShadow;
-
-    // 4. Soft internal leaded-glass halation (wide-radius internal scatter)
-    vec3 blurSig = (
-        evalSignalRaw(uv + vec2( 0.055,  0.035)) +
-        evalSignalRaw(uv + vec2(-0.055,  0.035)) +
-        evalSignalRaw(uv + vec2( 0.055, -0.035)) +
-        evalSignalRaw(uv + vec2(-0.055, -0.035)) +
-        sig
-    ) * 0.20;
-    vec3 halation = blurSig * vec3(0.95, 1.0, 0.98) * 0.24;
-
-    // Subtle CRT corner vignette
-    float vig = 1.0 - 0.18 * dot(uv * vec2(0.78, 0.82), uv * vec2(0.78, 0.82));
-
-    vec3 outCol = (phosphor + halation) * vig;
-    // Unlit phosphor powder base reflectance inside glass
-    vec3 phosphorBed = vec3(0.025, 0.030, 0.028);
-    return mix(phosphorBed, phosphorBed + outCol, activeMask);
+    float edge=sdRoundRect2D(uv,vec2(.91,.89),.094);
+    float mask=1.-smoothstep(-.017,.005,edge);
+    float x=uv.x*98., y=uv.y*84.;
+    float dx=fwidth(x),dy=fwidth(y);
+    vec3 a=2.*PI*(x+vec3(.333333,0.,-.333333));
+    vec3 stripes=max(vec3(.018),1.+1.37*cos(a)*(1.-smoothstep(.055,.59,dx))
+                       +.44*cos(2.*a)*(1.-smoothstep(.04,.22,dx)));
+    vec3 signal=evalSignalRaw(uv);
+    float power=dot(signal,vec3(.23,.67,.1));
+    float scan=1.+(.55-.25*min(power,1.))*cos(2.*PI*y)*(1.-smoothstep(.17,.57,dy));
+    float fw=max(.0004,fwidth(uv.y));
+    float wire=1.-.48*(1.-smoothstep(.0,.0017+fw,abs(abs(uv.y)-.34)))*min(1.,.002/fw);
+    // Slow-motion field refresh with a bright leading edge and decaying wake.
+    float age=fract(uTime/3.+uv.y*.5+.47);
+    float gate=smoothstep(0.,.018,age);
+    float field=.31+gate*(1.23*exp(-2.65*age)+1.1*exp(-34.*age));
+    field-=(1.23*exp(-2.65)+1.1*exp(-34.))*smoothstep(.87,1.,age);
+    vec3 glow=signal;
+    if(uOpen<.001) {
+        for(int i=1;i<=5;i++){
+            vec2 d=vec2(.004*float(i),0.);
+            glow+=evalSMPTE(uv+d)+evalSMPTE(uv-d)+evalSMPTE(uv+d.yx)+evalSMPTE(uv-d.yx);
+        }
+        glow/=21.;
+    }
+    // Fine variation in the deposited powder, resolved only at close range.
+    float powder=valueNoise(uv*vec2(1130.,854.))-.5;
+    float resolved=1.-smoothstep(.095,.24,dx);
+    signal*=1.+resolved*(.26*powder+.07*(hash12(vec2(floor(x*3.+.5),1.))-.5));
+    vec3 bed=vec3(.006,.009,.011)*(1.+resolved*.31*powder);
+    return bed+mask*field*(1.-.13*dot(uv,uv))*(signal*stripes*scan*wire*1.38+.115*glow);
 }
 
 // ----------------------------------------------------------------------------
@@ -541,20 +456,33 @@ vec3 acesToneMap(vec3 x) {
 // ----------------------------------------------------------------------------
 // Main Render
 // ----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
+// Finite emitter footprint on the satin bench and inside the lip.
+vec3 diffuseBars(vec2 uv){
+    vec3 acc=vec3(0.);
+    float weight=0.;
+    for(int i=0;i<7;i++){
+        float x=(float(i)-3.)/3.5;
+        float dx=uv.x-x;
+        float w=exp(-10.*dx*dx);
+        acc+=w*evalSMPTE(vec2(x,.5));
+        weight+=w;
+    }
+    return acc/max(.001,weight)*smoothstep(-.88,-.1,uv.y);
+}
+vec3 render(vec2 coord) {
+    vec2 uv = (coord - 0.5 * uResolution.xy) / uResolution.y;
 
     // Camera setup: uCamMode 0 = Hero 3/4, uCamMode 1 = ~2.5x Macro on curved phosphor glass & bezel corner
     vec3 ro, ta;
     float fl;
     if (uCamMode == 1) {
         ro = vec3(0.76, 1.18, 1.56);
-        ta = vec3(0.30, 1.07, 0.36);
+        ta = vec3(.08, .79, .36);
         fl = 2.55;
     } else {
-        ro = vec3(2.15, 1.82, 4.65);
-        ta = vec3(0.0, 0.80, 0.02);
-        fl = 2.10;
+        ro = vec3(2.35, 2.06, 4.95);
+        ta = vec3(0.0, 0.86, -.18);
+        fl = 2.24;
     }
 
     vec3 fw = normalize(ta - ro);
@@ -568,10 +496,10 @@ void main() {
     bool hit = false;
     const float TMAX = 18.0;
 
-    for (int i = 0; i < 120; i++) {
+    for (int i = 0; i < 210; i++) {
         vec3 p = ro + rd * t;
         vec2 h = mapScene(p);
-        if (h.x < 0.0007) {
+        if (h.x < 0.00025) {
             hit = true;
             matId = h.y;
             break;
@@ -581,7 +509,7 @@ void main() {
     }
 
     // Studio cyclorama background
-    vec3 col = evalStudioEnv(rd, uLightMode);
+    vec3 col = vec3(.014,.024,.040);
     if (uLightMode != 1) {
         float bgVig = 1.0 - 0.25 * dot(uv, uv);
         col *= bgVig;
@@ -649,7 +577,7 @@ void main() {
             float grain = fbm2(p.xz * 6.5) * 0.025 + fbm2(p.xz * 26.0) * 0.012;
             vec3 benchAlbedo = (uLightMode == 1)
                 ? vec3(0.13 + grain * 0.4)
-                : vec3(0.085, 0.090, 0.098) + grain * 0.45;
+                : vec3(.018,.025,.035) + grain*.30;
             float benchRough = 0.36 + grain * 1.4;
 
             vec3 lit = shadeDirectLight(p, N, V, keyDir, keyCol, benchAlbedo, benchRough, 0.0, shKey);
@@ -669,12 +597,15 @@ void main() {
                 vec3 bounceTint = mix(vec3(0.36, 0.44, 0.48), vec3(0.08, 0.65, 0.48), openT);
                 float dFront = length(vec2(p.x * 0.72, (p.z - 0.55) * 0.85));
                 float spill = exp(-dFront * 1.35) * smoothstep(0.22, 0.62, p.z);
-                lit += bounceTint * spill * 0.14 * emitScale * ao;
+                vec3 phosphor=mix(diffuseBars(vec2(clamp((p.x-.26*p.z)/.86,-1.,1.),.6)),bounceTint, .62+.38*openT);
+                lit+=phosphor*spill*.16*emitScale*ao;
             }
 
             // Distance fade into studio cyclorama
-            float distFade = smoothstep(5.5, 14.0, length(p.xz));
-            col = mix(lit, evalStudioEnv(rd, uLightMode), distFade);
+
+            float contact=length(max(abs(p.xz+vec2(0,.44))-vec2(1.045,.88),0.));
+            lit*=.26+.74*smoothstep(.0,.45,contact);
+            col=mix(lit*.56,col,smoothstep(1.6,6.,length(p.xz)));
         } else if (matId > MAT_GLASS - 0.5 && matId < MAT_GLASS + 0.5) {
             // ================================================================
             // Thick Curved Leaded CRT Glass with Parallax Depth & Phosphors
@@ -685,9 +616,13 @@ void main() {
 
             // Refract view ray through thick leaded glass (IOR = 1.54) to recessed phosphor plane
             vec3 Rglass = refract(rd, N, 1.0 / 1.54);
-            float tGlass = GLASS_THICK / max(-Rglass.z, 0.28);
+            float tGlass = GLASS_THICK / max(-dot(N,Rglass), 0.28);
+            for(int i=0;i<2;i++){
+                vec3 q=p+Rglass*tGlass;
+                tGlass+=(q.z-crtFrontZ(q.xy)+GLASS_THICK)/max(.28,-Rglass.z-.296*q.x*Rglass.x-.036*(q.y-SCREEN_YC)*Rglass.y);
+            }
             vec3 pPhos = p + Rglass * tGlass;
-            vec2 phosUV = (pPhos.xy - vec2(0.0, SCREEN_YC)) / vec2(SCREEN_HW - 0.045, SCREEN_HH - 0.045);
+            vec2 phosUV = (pPhos.xy - vec2(0.0, SCREEN_YC)) / vec2(SCREEN_HW - 0.065, SCREEN_HH - 0.045);
 
             // Beer-Lambert leaded-glass tint absorption
             vec3 glassTrans = exp(-vec3(0.28, 0.19, 0.23) * tGlass * 2.8);
@@ -698,7 +633,7 @@ void main() {
                 phosCol = evalTrinitronPhosphor(phosUV) * emitScale;
             } else {
                 // In neutral mode 1, show subtle curved-glass depth & neutral inner border
-                vec2 ed = smoothstep(vec2(1.02), vec2(0.95), abs(phosUV));
+                vec2 ed = 1.-smoothstep(vec2(.95),vec2(1.02),abs(phosUV));
                 phosCol = mix(vec3(0.055), vec3(0.11), ed.x * ed.y);
             }
 
@@ -718,7 +653,10 @@ void main() {
                 + secSpec * fresnel;
 
             // Subtle ambient studio floor lift so darkest glass edges stay > lum 10
-            col += vec3(0.022) * ao;
+            vec2 window=R.xy/max(.15,R.z)+p.xy*.27;
+            float pane=1.-smoothstep(.0,.027,sdRoundRect2D(window-vec2(-.83,.35),vec2(.24,.19),.006));
+            pane*=smoothstep(.003,.02,abs(window.x+.89));
+            col+=vec3(.63,.81,1.)*pane*fresnel*1.85+vec3(.002);
         } else {
             // ================================================================
             // Opaque Bezel, Trim, Metal Hardware, Knobs, LED & Rubber Feet
@@ -735,13 +673,13 @@ void main() {
                 // Vintage Sony PVM charcoal-slate matte studio bezel
                 albedo = (uLightMode == 1)
                     ? vec3(0.22 + stipple * 0.015)
-                    : vec3(0.155, 0.162, 0.172) + stipple * 0.012;
+                    : vec3(.053,.066,.085) + stipple*.018;
                 rough = 0.44 + stipple * 0.04;
             } else if (matId < MAT_BEZEL_TRIM + 0.5) {
                 // Darker satin inner trim ring & power button
                 albedo = (uLightMode == 1)
                     ? vec3(0.14)
-                    : vec3(0.085, 0.088, 0.095);
+                    : vec3(.018,.023,.03);
                 rough = 0.34;
             } else if (matId < MAT_METAL + 0.5) {
                 // Brushed anodized aluminum badge & hex bolts
@@ -766,11 +704,33 @@ void main() {
                 // Knurled dark metallic rotary micro-knobs
                 albedo = (uLightMode == 1)
                     ? vec3(0.26)
-                    : vec3(0.20, 0.21, 0.23);
+                    : vec3(.12,.138,.16);
                 rough = 0.30;
                 metal = 0.65;
             }
 
+            vec2 surface=p.xy+p.z*vec2(.89,.41);
+            float grain=valueNoise(surface*359.)-.5;
+            if(matId==MAT_BEZEL){
+                if(p.z<.037) albedo*=.59;
+                if(p.z<.034 && p.z>.021) albedo*=.26;
+                if(abs(p.x)<1.048 && abs(p.x)>.99 && p.z<-.18) albedo*=.06;
+                if(p.z>.31 && abs(p.x)<.91 && p.y>.31 && p.y<1.68 && p.z<.474) albedo*=.29;
+                if(p.z>.442 && p.z<.454 && abs(p.x)<.895 && abs(p.y-.22)<.075) albedo*=.42;
+                N=normalize(N+vec3(grain,valueNoise(surface*393.)-.5,grain)*.068);
+                albedo*=1.+grain*.26;
+            }
+            if(matId==MAT_BEZEL_TRIM && p.z>.47 && p.y<.27){
+                albedo= p.x<-.6 ? vec3(.49,.073,.014):vec3(.18,.205,.24);
+            }
+            if(matId==MAT_KNOB) {
+                vec2 k=p.xy-vec2(.44,.21);
+                float id=round(k.x/.17);
+                k.x-=id*.17;
+                float angle=atan(k.x,k.y+.000001);
+                albedo*=.69+.31*mix(cos(angle*26.),1.,smoothstep(.15,.8,N.z));
+                if(N.z>.85 && abs(angle-.45+id*.54)<.10 && length(k)>.013)albedo=vec3(.94);
+            }
             vec3 lit = shadeDirectLight(p, N, V, keyDir, keyCol, albedo, rough, metal, shKey);
             lit += shadeDirectLight(p, N, V, fillDir, fillCol, albedo, rough, metal, 0.90);
             lit += shadeDirectLight(p, N, V, rimDir, rimCol, albedo, rough, metal, 0.92);
@@ -788,16 +748,36 @@ void main() {
             if (emitScale > 0.01 && p.z > 0.33 && p.z < 0.445) {
                 vec2 qScr = p.xy - vec2(0.0, SCREEN_YC);
                 float dEdge = sdRoundRect2D(qScr, vec2(SCREEN_HW - 0.015, SCREEN_HH - 0.015), 0.060);
-                float inward = smoothstep(0.45, 0.90, -dot(N.xy, normalize(qScr + 1e-4)));
+                float inward = smoothstep(.38,.81,-dot(N.xy,qScr/max(length(qScr),.001)));
                 if (inward > 0.01 && dEdge < 0.030 && dEdge > -0.045) {
                     float openT = smoothstep(0.0, 1.0, clamp(uOpen, 0.0, 1.0));
                     vec3 softTint = mix(vec3(0.42, 0.46, 0.50), vec3(0.10, 0.72, 0.54), openT);
                     float proximity = exp(-max(dEdge, 0.0) * 40.0);
-                    lit += softTint * albedo * inward * proximity * emitScale * 0.38;
+                    lit += mix(diffuseBars(qScr/vec2(.81,.59)),softTint,.45+.55*openT) * inward * proximity * emitScale * .022*smoothstep(.33,.36,p.z)*(1.-smoothstep(.415,.445,p.z))*smoothstep(-.045,-.01,dEdge);
                 }
             }
 
-            col = lit + emissive;
+            col=lit*(.45+.55*ao)*(.87+.27*p.y)+emissive;
+            if(matId==MAT_RUBBER)col+=.006;
+            if(p.z>.44 && p.y<.31)col+=vec3(.008,.32,.092)*exp(-length(p.xy-vec2(-.64,.22))*69.)*emitScale;
+            if(matId==MAT_BEZEL && abs(p.z-.445)<.001 && abs(p.y-.22)<.07){
+                // Silk screened RGB reference chips and channel indices.
+                vec2 r=p.xy-vec2(.076,.222);
+                float i=round(r.x/.036);
+                r.x-=i*.036;
+                if(i>=0. && i<3. && abs(r.x)<.014 && abs(r.y)<.016)
+                    col+=i==0.?vec3(.55,.04,.027):i==1.?vec3(.07,.47,.18):vec3(.05,.17,.6);
+                vec2 g=p.xy-vec2(-.405,.262);
+                float j=round(g.x/.099);
+                g.x-=j*.099;
+                if(j>=0. && j<=3. && abs(g.y)<.004 && abs(g.x)<.017)col+=j==0.?vec3(.82,.34,.055):vec3(.23);
+            }
+            if(matId==MAT_BEZEL && p.z>.441 && p.z<.45) {
+                vec2 k=p.xy-vec2(.44,.21);
+                k.x-=.17*round(k.x/.17);
+                float angle=atan(k.x,k.y+.000001);
+                if(p.x>.36 && p.x<.86 && abs(angle)<2.5 && abs(length(k)-.054)<.004 && abs(sin(angle*8.))<.37) col+=.39;
+            }
         }
     }
 
@@ -808,5 +788,11 @@ void main() {
     // Gentle studio floor guard against 0-crushed blacks
     col = clamp(col, vec3(0.035), vec3(0.965));
 
-    fragColor = vec4(col, 1.0);
+    if(uLightMode==1)col=vec3(dot(col,vec3(.299,.587,.114)));
+    return col;
+}
+void main(){
+    vec3 a=render(gl_FragCoord.xy+vec2(-.23,.24));
+    vec3 b=render(gl_FragCoord.xy+vec2(.23,-.24));
+    fragColor=vec4(.5*(a+b),1.);
 }

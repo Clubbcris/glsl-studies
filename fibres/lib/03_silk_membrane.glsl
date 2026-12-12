@@ -10,7 +10,7 @@ precision highp float;
 // =============================================================================
 // Physical & literature grounding:
 //   - Form: an anticlastic hyperbolic-paraboloid silk membrane suspended between
-//     four asymmetric anchor corners with scalloped catenary edges — deliberately
+//     four asymmetric anchor corners with scalloped parabolic edges — deliberately
 //     distinct from an ovoid cocoon shell — built from three overlapping
 //     anisotropic filament networks, localized thinned/fenestrated windows, and
 //     free stray gossamer threads spanning the concave margins.
@@ -23,24 +23,8 @@ precision highp float;
 //     * Artiukh (2026), "Cocoon" notes — separating front/back light paths and
 //       sub-pixel ribbon coverage for gossamer strays.
 //
-// Optical approximations (explicit):
-//   - Transmission through the dense silk sheet uses analytic Beer-Lambert
-//     attenuation exp(-sigma * opticalDepth(u, v)) coupled with a forward-peaked
-//     Henyey-Greenstein phase function (g = 0.58) rather than volumetric path
-//     tracing. Localized thin windows modulate opticalDepth directly, so under
-//     front illumination they read as darker semi-transparent patches while under
-//     backlight they ignite with warm transmitted radiance.
-//   - Individual stray margin filaments are evaluated analytically with
-//     energy-preserving sub-pixel coverage.
-//
-// Documented entry points:
-//   float membraneZ(vec2 uv)
-//   vec3  membraneNormal(vec2 uv)
-//   float membraneMask(vec2 uv)
-//   void  silkFilamentField(vec2 uv, float seed, out float opticalDepth,
-//                           out vec3 domTangent, out float relief, out float layerId)
-//   vec3  shadeMembrane(vec3 p, vec2 uv, vec3 N, vec3 V, LightRig rig)
-//
+precision highp int;
+uniform int uCamMode,uLightMode;
 // Supported uniform controls:
 //   uResolution, uTime, uCamPos, uCamTarget, uCamFov,
 //   uLightPreset (0=Hero, 1=Front/Key, 2=Grazing, 3=Backlit, 4=Custom),
@@ -97,101 +81,6 @@ float fbm2(vec2 p) {
     return s;
 }
 
-// Anticlastic tensile hyperbolic-paraboloid canopy surface z(x, y)
-float membraneZ(vec2 uv) {
-    float saddle = 0.46 * (uv.x * uv.x - 0.85 * uv.y * uv.y);
-    float billow = 0.14 * cos(uv.x * 1.9) * cos(uv.y * 1.9);
-    float ripple = 0.025 * sin(uv.x * 5.2 + uv.y * 3.1) * exp(-0.8 * dot(uv, uv));
-    return saddle + billow + ripple;
-}
-
-vec3 membraneNormal(vec2 uv) {
-    float e = 0.004;
-    float dzdx = (membraneZ(uv + vec2(e, 0.0)) - membraneZ(uv - vec2(e, 0.0))) / (2.0 * e);
-    float dzdy = (membraneZ(uv + vec2(0.0, e)) - membraneZ(uv - vec2(0.0, e))) / (2.0 * e);
-    return normalize(vec3(-dzdx, -dzdy, 1.0));
-}
-
-// Scalloped catenary boundary stretched between 4 asymmetric anchor points
-// Returns signed distance inside membrane (< 0 inside, > 0 outside)
-float membraneMask(vec2 uv) {
-    // 4 anchor corners pulled outward; concave catenary scallops between them
-    float bx = abs(uv.x) - (0.50 + 0.36 * uv.y * uv.y);
-    float by = abs(uv.y) - (0.40 + 0.34 * uv.x * uv.x);
-    float box = max(bx, by);
-    // Corner rounding + organic tension waviness (low amplitude so edges stay clean)
-    float r = length(uv);
-    float wave = (fbm2(uv * 3.2 + vec2(uSeed * 2.3)) - 0.5) * 0.03;
-    return max(box, r - 0.96) + wave;
-}
-
-// Point on the membrane boundary along polar angle a (bisection on the mask, 10 steps)
-vec2 boundaryPoint(float a) {
-    vec2 d = vec2(cos(a), sin(a));
-    float lo = 0.0, hi = 1.2;
-    for (int i = 0; i < 10; i++) {
-        float m = 0.5 * (lo + hi);
-        if (membraneMask(d * m) < 0.0) lo = m; else hi = m;
-    }
-    return d * lo;
-}
-
-// Evaluate a single directional wandering silk filament layer
-float strandLayer(vec2 uv, float angle, float freq, float seed, out vec2 dir2) {
-    float ca = cos(angle), sa = sin(angle);
-    dir2 = vec2(ca, sa);
-    vec2 perp = vec2(-sa, ca);
-    float along = dot(uv, dir2);
-    float across = dot(uv, perp);
-    // Smooth organic wander perpendicular to filament axis
-    float wander = (fbm2(vec2(along * 2.2 + seed, across * 1.8 - seed)) - 0.5) * 0.28;
-    float phase = (across + wander) * freq;
-    float cell = floor(phase);
-    float f = fract(phase) - 0.5;
-    // Per-strand thickness & density variation
-    float h = hash11(cell * 1.91 + seed * 17.3);
-    float thick = mix(0.14, 0.34, h);
-    float strand = smoothstep(thick, thick * 0.18, abs(f));
-    // Subtle longitudinal modulation so strands overlap naturally
-    float modLen = 0.65 + 0.35 * vnoise2(vec2(along * 4.5 + cell * 0.7, cell * 1.3));
-    return strand * modLen * mix(0.55, 1.0, hash11(cell * 3.37 + seed));
-}
-
-// Multi-layer overlapping silk filament field + localized thin windows
-void silkFilamentField(vec2 uv, float seed, out float opticalDepth,
-                       out vec3 domTangent, out float relief, out float layerId) {
-    vec2 d0, d1, d2;
-    // Three crossed tensile directions following principal stress lines + fine gossamer haze
-    float s0 = strandLayer(uv,  0.32, 34.0, seed + 1.1, d0);
-    float s1 = strandLayer(uv, -0.44, 38.0, seed + 5.7, d1);
-    float s2 = strandLayer(uv,  1.28, 52.0, seed + 9.3, d2);
-    // Fine micro-fibril felt underlayer
-    float micro = fbm2(uv * 22.0 + vec2(seed * 3.1));
-
-    // Localized thin/fenestrated windows (3 distinct asymmetric thin areas!)
-    float w1 = exp(-dot(uv - vec2(-0.24,  0.18), uv - vec2(-0.24,  0.18)) / 0.048);
-    float w2 = exp(-dot(uv - vec2( 0.30, -0.14), uv - vec2( 0.30, -0.14)) / 0.062);
-    float w3 = exp(-dot(uv - vec2(-0.04, -0.34), uv - vec2(-0.04, -0.34)) / 0.032);
-    float thinZone = clamp(w1 * 0.92 + w2 * 0.85 + w3 * 0.78, 0.0, 0.95);
-
-    // Thicker structural tension ribs along diagonals & scalloped edges
-    float edgeDist = -membraneMask(uv);
-    float rimRib = smoothstep(0.14, 0.0, edgeDist) * 0.65;
-    float diagRib = exp(-abs(uv.x * 0.75 - uv.y * 0.66) * 8.0) * 0.38;
-
-    float baseMat = mix(0.52, 0.07, thinZone) + micro * mix(0.28, 0.08, thinZone);
-    float strands = (s0 * 0.58 + s1 * 0.54 + s2 * 0.36) * mix(1.0, 0.38, thinZone);
-    opticalDepth = clamp(baseMat + strands + rimRib + diagRib, 0.04, 2.4);
-
-    // Dominant local filament tangent projected onto the 3D saddle surface
-    vec2 t2 = normalize(d0 * (s0 + 0.05) + d1 * (s1 + 0.03) + d2 * (s2 * 0.6));
-    float e = 0.003;
-    float dz = (membraneZ(uv + t2 * e) - membraneZ(uv - t2 * e)) / (2.0 * e);
-    domTangent = normalize(vec3(t2.x, t2.y, dz));
-
-    relief = clamp(strands * 0.75 + micro * 0.25, 0.0, 1.0);
-    layerId = (s0 >= s1 && s0 >= s2) ? 0.22 : (s1 >= s2 ? 0.55 : 0.84);
-}
 
 // Closest distance from ray to segment for stray margin gossamer threads
 vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
@@ -208,6 +97,7 @@ vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
     return vec3(length((ro + rd * t) - (a + ab * u)), t, u);
 }
 
+int preset;
 struct LightRig {
     vec3 keyDir;  vec3 keyCol;
     vec3 fillDir; vec3 fillCol;
@@ -215,13 +105,13 @@ struct LightRig {
 };
 
 LightRig getLightRig() {
-    LightRig rig;
-    float mKey  = ((uLightMask & 1) != 0) ? 1.0 : 0.0;
-    float mFill = ((uLightMask & 2) != 0) ? 1.0 : 0.0;
-    float mBack = ((uLightMask & 4) != 0) ? 1.0 : 0.0;
+    LightRig rig; int mask=uLightMask==0 && uCamFov==0.?7:uLightMask;
+    float mKey  = ((mask & 1) != 0) ? 1.0 : 0.0;
+    float mFill = ((mask & 2) != 0) ? 1.0 : 0.0;
+    float mBack = ((mask & 4) != 0) ? 1.0 : 0.0;
     float rearBoost = clamp(uInternalLight, 0.0, 2.0);
 
-    if (uLightPreset == 1) {
+    if (preset == 1) {
         // Front / Key ONLY (same lamp intensity in front of the sheet!)
         rig.keyDir  = normalize(vec3(0.32, 0.42, 0.85));
         rig.keyCol  = vec3(1.00, 0.95, 0.88) * 3.4 * mKey;
@@ -229,7 +119,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.52, 0.62, 0.80) * 0.42 * mFill;
         rig.backDir = normalize(vec3(0.0, 0.1, -1.0));
         rig.backCol = vec3(0.0);
-    } else if (uLightPreset == 2) {
+    } else if (preset == 2) {
         // Grazing / Raking (skims across the saddle relief & overlapping strands)
         rig.keyDir  = normalize(vec3(0.95, 0.24, 0.20));
         rig.keyCol  = vec3(1.00, 0.90, 0.76) * 3.8 * mKey;
@@ -237,7 +127,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.45, 0.58, 0.82) * 0.28 * mFill;
         rig.backDir = normalize(vec3(-0.85, -0.15, -0.50));
         rig.backCol = vec3(1.00, 0.86, 0.68) * 0.65 * mBack;
-    } else if (uLightPreset == 3) {
+    } else if (preset == 3) {
         // Backlit (same lamp moved BEHIND the sheet -> dramatic warm transmission through thin windows!)
         rig.keyDir  = normalize(vec3(-0.22, -0.18, -0.96));
         rig.keyCol  = vec3(1.00, 0.90, 0.74) * (3.4 + 1.2 * rearBoost) * mKey;
@@ -245,7 +135,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.42, 0.52, 0.72) * 0.18 * mFill;
         rig.backDir = normalize(vec3(0.18, 0.22, -0.96));
         rig.backCol = vec3(1.00, 0.84, 0.60) * (1.8 * rearBoost) * mBack;
-    } else if (uLightPreset == 4) {
+    } else if (preset == 4) {
         vec3 ld = length(uLightDir) > 0.01 ? normalize(uLightDir) : normalize(vec3(0.35, 0.45, 0.8));
         rig.keyDir  = ld;
         rig.keyCol  = vec3(1.00, 0.94, 0.86) * 3.5 * mKey;
@@ -265,205 +155,155 @@ LightRig getLightRig() {
     return rig;
 }
 
-// Henyey-Greenstein forward scattering phase function
-float hgPhase(float cosTheta, float g) {
-    float g2 = g * g;
-    return (1.0 - g2) / max(4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 0.01), 1.5), 1e-4);
-}
-
-vec3 shadeMembraneLight(vec3 N, vec3 T, vec3 V, vec3 L, vec3 lCol, float tau, float relief) {
-    if (dot(lCol, lCol) < 1e-6) return vec3(0.0);
-    // Ensure N faces viewer for consistent front/back separation
-    vec3 Nf = dot(N, V) >= 0.0 ? N : -N;
-    float nlFront = max(dot(Nf, L), 0.0);
-    float nlBack  = max(dot(-Nf, L), 0.0);
-
-    // Pure diffuse ivory-silk pigment (no baked specular)
-    vec3 silkAlbedo = vec3(0.74, 0.70, 0.62);
-    // Warm amber-ivory absorption coefficient for transmitted silk light
-    vec3 sigmaT = vec3(0.85, 1.18, 1.72);
-    vec3 beerTrans = exp(-sigmaT * tau * 1.25);
-
-    // 1. Front reflection: Lambertian + anisotropic Kajiya-Kay sheen along silk tangent
-    vec3 H = normalize(L + V);
-    float th = dot(T, H);
-    float sinTH = sqrt(max(1.0 - th * th, 0.0));
-    float specAniso = pow(sinTH, 26.0) * 0.30 + pow(sinTH, 90.0) * 0.25;
-    float F = 0.045 + 0.955 * pow(1.0 - max(dot(Nf, V), 0.0), 4.0);
-    // Thicker areas reflect more front light; thin windows are semi-transparent
-    float opaqueFrac = clamp(1.0 - exp(-tau * 1.65), 0.08, 1.0);
-    vec3 frontRefl = (silkAlbedo * (nlFront / PI) * (0.65 + 0.35 * relief)
-                   + vec3(specAniso) * (0.28 + 0.72 * F) * nlFront) * opaqueFrac;
-
-    // 2. Back-to-front transmission (lights behind the sheet). Energy-bounded:
-    // HG lobe normalised to <= ~1 at forward peak, thin windows transmit most.
-    float phase = hgPhase(dot(-V, L), 0.55) * 0.9 + 0.12;
-    vec3 trans = beerTrans * (0.35 + 0.65 * nlBack) * phase * (0.55 + 0.45 * (1.0 - relief * 0.55)) * 0.55;
-    float backRim = pow(sinTH, 10.0) * nlBack * exp(-tau * 0.65) * 0.30;
-
-    return (frontRefl + trans * (1.0 + backRim)) * lCol;
-}
 
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-void main() {
-    vec2 uvScreen = (gl_FragCoord.xy - 0.5 * uResolution) / max(uResolution.y, 1.0);
-    vec3 ro = uCamPos;
-    vec3 fw = normalize(uCamTarget - ro);
-    vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(rt, fw);
-    float fovRad = radians(uCamFov > 1.0 ? uCamFov : 36.0);
-    float fLen = 0.5 / tan(0.5 * fovRad);
-    vec3 rd = normalize(fw * fLen + rt * uvScreen.x + up * uvScreen.y);
-    float pxScale = (2.0 * tan(0.5 * fovRad)) / max(uResolution.y, 1.0);
 
-    LightRig rig = getLightRig();
-    vec3 V = -rd;
-
-    // Dark studio backdrop with subtle glow hint if a strong rear lamp is directly behind
-    vec3 bg = mix(vec3(0.012, 0.013, 0.017), vec3(0.024, 0.026, 0.034), clamp(uvScreen.y + 0.5, 0.0, 1.0));
-    float rearLampSpot = pow(max(dot(rd, -rig.backDir), 0.0), 18.0) * length(rig.backCol) * 0.04;
-    bg += vec3(1.0, 0.88, 0.72) * rearLampSpot;
-
-    // 1. Raymarch exact thin tensile silk canopy surface z = membraneZ(p.xy)
-    float tHit = -1.0;
-    vec3 pHit = vec3(0.0);
-    {
-        // Bounding sphere r = 1.45 around origin
-        float b = dot(ro, rd);
-        float c = dot(ro, ro) - 1.45 * 1.45;
-        float disc = b * b - c;
-        if (disc > 0.0) {
-            float tStart = max(0.05, -b - sqrt(disc));
-            float tEnd   = -b + sqrt(disc);
-            float tPrev  = tStart;
-            float fPrev  = (ro + rd * tStart).z - membraneZ((ro + rd * tStart).xy);
-            const int STEPS = 72;
-            float dt = (tEnd - tStart) / float(STEPS);
-            for (int i = 1; i <= STEPS; i++) {
-                float tCur = tStart + dt * float(i);
-                vec3 pCur = ro + rd * tCur;
-                float fCur = pCur.z - membraneZ(pCur.xy);
-                if (fPrev * fCur <= 0.0) {
-                    // 5 bisection steps for exact surface intersection (zero overshoot/banding)
-                    float ta = tPrev, tb = tCur, fa = fPrev;
-                    for (int k = 0; k < 5; k++) {
-                        float tm = 0.5 * (ta + tb);
-                        vec3 pm = ro + rd * tm;
-                        float fm = pm.z - membraneZ(pm.xy);
-                        if (fa * fm <= 0.0) { tb = tm; } else { ta = tm; fa = fm; }
-                    }
-                    float tCand = 0.5 * (ta + tb);
-                    vec3 pCand = ro + rd * tCand;
-                    if (membraneMask(pCand.xy) < 0.03) {
-                        tHit = tCand;
-                        pHit = pCand;
-                        break;
-                    }
-                }
-                tPrev = tCur; fPrev = fCur;
-            }
-        }
+// Patch coordinates span [-1,1] on both material axes.
+float phase;
+vec2 sq2(vec2 x){return x*x;}
+float sq(float x){return x*x;}
+float gathers(vec2 d,float tilt){
+ float r=dot(d,vec2(.59,.41)),t=(d.y-d.x*tilt)/(.34+r);
+ float envelope=r*exp(-r*4.45-2.7*t*t);
+ return envelope*(.156*sin(9.*t+1.5*r+sin(5.*t))+.036*sin(21.*t-2.*r)+.011*sin(37.*t+.8));
+}
+vec3 sheet(vec2 q){
+ float x=q.x,y=q.y,a=1.-x*x,b=1.-y*y;
+ // Move along the approximate normal of the resting saddle. The
+ // product of the two edge factors pins both coordinates on every side.
+ float lift=a*b*(.056*sin(phase-1.85*x+.55*y)+.008*sin(5.*y+3.*x-phase*2.+2.*x*y));
+ float z=.185*x*y-.074*x+.026*y+.047*a*b+lift;
+ z+=gathers(1.-q,.79)-gathers(1.+q,1.17)+.68*gathers(1.-q*vec2(-1,1),1.3)-.88*gathers(1.+q*vec2(-1,1),.93);
+ return vec3(x*(.774-.121*b)-.057*y+.026*x*y-lift*(.185*y-.074-.094*x*b)/.69,
+             y*(.532-.113*a)+.063*x-.036*a-lift*(.185*x+.026-.094*y*a)/.47,z);
+}
+vec3 lamp(vec3 L,vec3 V,vec3 N,vec3 U,vec3 W,float tau,float blend){
+ float d=dot(N,L);
+ vec3 H=normalize(L+V+N*.00001);
+ float spec=mix(exp(-65.*sq(dot(W,H))),exp(-65.*sq(dot(U,H))),blend);
+ return vec3(.86,.91,.97)*((.039+.86*spec)*max(d,0.)+.008)
+   +exp(-vec3(.86,1.15,1.6)*tau)*max(-d,0.)*.026;
+}
+void main(){
+ phase=TAU*fract(uTime/3.);
+ preset=uLightMode>=2?uLightMode:uLightPreset;
+ LightRig r=getLightRig();
+ vec3 ro=length(uCamPos-uCamTarget)<.01?uCamTarget+vec3(.25,.32,2.45):uCamPos;
+ vec3 F=normalize(uCamTarget-ro),R=normalize(cross(F,abs(F.y)>.999?vec3(0,0,1):vec3(0,1,0))),B=cross(R,F);
+ float pixel=2.*tan(radians(uCamFov>1.?uCamFov:36.)*.5)/uResolution.y;
+ if(uCamMode==1)pixel*=.092;
+ vec2 s=(gl_FragCoord.xy-.5*uResolution)*pixel;
+ vec3 D=normalize(F+s.x*R+s.y*B),V=-D;
+ vec3 bg=vec3(.004,.007,.011)+vec3(.022,.037,.052)*exp(-20.*dot(s+.16,s+.16));
+ // Broad diffused light behind the sample, visible through open interstices.
+ vec2 rear=s-vec2(-.078,.047);
+ float disk=exp(-24.*dot(rear,rear));
+ bg+=vec3(1.,.68,.37)*disk*(preset==3?.19:.003)*length(r.backCol+r.keyCol*max(0.,-r.keyDir.z));
+ vec3 col=bg;
+ // Intersect the projected material patch, retaining its two material tangents.
+ vec3 X=R-s.x*F,Y=B-s.y*F;
+ mat3x2 P=transpose(mat2x3(X,Y));
+ vec2 q=clamp(s*length(ro)/vec2(.71,.49),-1.,1.);
+ vec3 p,U,W;
+ for(int i=0;i<7;i++){
+    p=sheet(q);
+    U=(sheet(q+vec2(.0005,0))-p)*2000.;
+    W=(sheet(q+vec2(0,.0005))-p)*2000.;
+    mat2 J=mat2(P*U,P*W);
+    if(i==6||abs(determinant(J))<.00001)break;
+    q=clamp(q-clamp(inverse(J)*(P*(p-ro)),-.38,.38),-1.04,1.04);
+ }
+ float e=1.-max(abs(q.x),abs(q.y)),aa=max(fwidth(e),.00001);
+ // Pack more ends near the longer, highly stressed peripheral paths.
+ vec2 grid=q*vec2(147.,98.)*(1.+vec2(.055,.09)*q.yx*q.yx*(.6+.4*q*q));
+ grid+=.68*vec2(vnoise2(q*4.+uSeed),vnoise2(q*5.-9.+uSeed))+.19*vec2(vnoise2(q*19.),vnoise2(q*17.+2.));
+ float bias=dot(q,vec2(112.,-156.))+3.2*fbm2(q*6.+uSeed)+.32*vnoise2(q*46.);
+ float filterBias=1.-smoothstep(.22,.78,fwidth(bias));
+ vec2 fw=.00001+sqrt(sq2(dFdx(grid))+sq2(dFdy(grid)));
+ vec3 N=normalize(cross(U,W));
+ U=normalize(U);W=normalize(W);
+ if(dot(N,V)<0.)N=-N;
+ float tau=0.,blend=.5;
+ if(e>-aa && length(P*(p-ro))<.001 && dot(p-ro,D)>0.){
+    float thin=.98*exp(-10.*dot(q+vec2(.36,-.29),q+vec2(.36,-.29)))+.94*exp(-8.*dot(q-vec2(.42,-.27),q-vec2(.42,-.27)))+.54*exp(-20.*dot(q+vec2(.16,.73),q+vec2(.16,.73)));
+    thin=clamp(thin+.38*(fbm2(q*6.+uSeed)-.5),0.,.97);
+    vec2 id=floor(grid+.5),f=grid-id;
+    vec2 variation=vec2(hash12(vec2(id.x+uSeed,17.2)),hash12(vec2(id.y+uSeed,43.6)));
+    vec2 yarnNoise=vec2(vnoise2(vec2(id.x,grid.y*.56)),vnoise2(vec2(id.y,grid.x*.58)))-.5;
+    variation=mix(vec2(.5),variation,1.-smoothstep(vec2(.26),vec2(.65),fw));
+    f+=.058*yarnNoise;
+    vec2 resolved=1.-smoothstep(vec2(.125),vec2(.49),fw);
+    vec2 radius=(.345-.214*thin)*(.91+.18*variation+.13*yarnNoise*resolved);
+    float parity=cos(PI*id.x)*cos(PI*id.y);
+    radius*=1.+.085*vec2(-1,1)*parity*cos(PI*f.yx)*min(resolved.x,resolved.y);
+    vec2 cover=mix(2.*radius,1.-smoothstep(radius-fw*.56,radius+fw*.56,abs(f)),resolved);
+    float over=.5+.5*cos(PI*id.x)*cos(PI*id.y)*min(resolved.x,resolved.y);
+    float unionArea=cover.x+cover.y-cover.x*cover.y;
+    blend=clamp((cover.y*(1.-cover.x*(1.-over))+.005)/(unionArea+.01),0.,1.);
+    vec2 crown=sqrt(max(vec2(0.),1.-sq2(f/radius)));
+    // Finer laid silk crossing the gauze on the bias, sparse in thin windows.
+    float laid=mix(.068,exp(-sq((fract(bias)-.5)/.038)),filterBias)*(1.-thin);
+    laid*=mix(.72,.22+.94*hash11(floor(bias)+uSeed),filterBias);
+    float rim=exp(-max(e,0.)*125.);
+    tau=.009+.028*(1.-thin)+.14*laid+dot(cover*(.62+.38*mix(vec2(.7),crown,resolved)),vec2(.43))+rim;
+    vec2 slope=.17*vec2(-sin(PI*f.x),sin(PI*f.y))*cos(PI*id.x)*cos(PI*id.y)*resolved;
+    U=normalize(U+N*slope.x);
+    W=normalize(W+N*slope.y);
+    // Flattened silk bundles, with shadow on the lower yarn at contact.
+    vec2 local=clamp(f/radius,-1.,1.);
+    vec2 twist=TAU*((3.1+.64*variation)*local+.39*grid.yx+.76*yarnNoise+variation);
+    vec2 silk=(cos(twist)+.56*sin(1.9*twist+variation*9.))*(1.-smoothstep(vec2(.019),vec2(.06),fw));
+    vec2 contour=resolved*(.78*(crown-.74)+.31*silk+.24*(variation-.5));
+    float occlusion=mix(cover.y*over,cover.x*(1.-over),blend)*min(resolved.x,resolved.y);
+    vec2 contact=exp(-9.*max(vec2(0.),abs(f)-radius))*resolved;
+    float shade=mix(contact.y*over,contact.x*(1.-over),blend);
+    float shine=max(.07,1.+mix(contour.x,contour.y,blend)-.46*shade-.14*occlusion);
+    float edge=max(0.,e);
+    float cord=exp(-sq((edge-.006)/(.004+aa*.4)));
+    shine*=1.-.3*exp(-60.*edge)+.85*cord;
+    vec3 c=r.keyCol*lamp(r.keyDir,V,N,U,W,tau,blend)+r.fillCol*lamp(r.fillDir,V,N,U,W,tau,blend)+r.backCol*lamp(r.backDir,V,N,U,W,tau,blend);
+    // Open windows have fewer binding filaments between bundles.
+    tau*=1.-.38*thin*(1.-rim);
+    float opacity=1.-exp(-tau*1.23/max(.47,abs(dot(N,V))));
+    vec3 scatter=c*shine*opacity;
+    float transmission=1.-opacity;
+    if(preset==3){
+       transmission=exp(-tau*2.8);
+       scatter*=.79;
     }
-
-    vec3 col = bg;
-    float memAlpha = 0.0;
-    vec3 dbgTan = vec3(0.0);
-    float dbgId = 0.0;
-    float dbgTau = 0.0;
-
-    if (tHit > 0.0) {
-        float edgeD = membraneMask(pHit.xy);
-        float edgeAA = smoothstep(0.025, -0.025, edgeD);
-        vec3 N = membraneNormal(pHit.xy);
-        float tau, relief, layerId;
-        vec3 T;
-        silkFilamentField(pHit.xy, uSeed, tau, T, relief, layerId);
-
-        // Micro-relief normal perturbation from overlapping silk strands
-        vec3 B = normalize(cross(N, T));
-        float rGrad = (fbm2(pHit.xy * 26.0 + vec2(0.05, 0.0)) - fbm2(pHit.xy * 26.0 - vec2(0.05, 0.0)));
-        vec3 Np = normalize(N + B * rGrad * 0.45);
-
-        vec3 memCol = shadeMembraneLight(Np, T, V, rig.keyDir,  rig.keyCol,  tau, relief)
-                    + shadeMembraneLight(Np, T, V, rig.fillDir, rig.fillCol, tau, relief)
-                    + shadeMembraneLight(Np, T, V, rig.backDir, rig.backCol, tau, relief);
-
-        // Opacity from Beer-Lambert optical depth: thin windows let dark backdrop peek through
-        memAlpha = edgeAA * clamp(1.0 - exp(-tau * 1.95), 0.10, 0.98);
-        col = mix(bg, memCol, memAlpha);
-        dbgTan = T;
-        dbgId = layerId;
-        dbgTau = tau;
-    }
-
-    // 2. Analytic gossamer: (a) chords bridging each concave scallop between two
-    // boundary points (so every stray starts and ends ON the sheet edge), and
-    // (b) four tension anchor threads leaving the corners toward off-frame supports.
-    vec3 strayAccum = vec3(0.0);
-    float strayAlpha = 0.0;
-    for (int i = 0; i < 24; i++) {
-        float fi = float(i);
-        vec3 pA, pB;
-        float r = 0.0011;
-        if (i < 4) {
-            float a = (fi + 0.5) * 0.5 * PI + (hash11(fi * 2.3 + uSeed) - 0.5) * 0.08;
-            vec2 c2 = boundaryPoint(a);
-            pA = vec3(c2, membraneZ(c2));
-            vec2 dir = normalize(c2);
-            pB = pA + vec3(dir * 0.9, 0.25 * (hash11(fi * 7.7) - 0.3));
-            r = 0.0022;
-        } else {
-            // scallop chords: start angle within a side, short arc span
-            float side = floor(hash11(fi * 3.17 + uSeed * 7.1) * 4.0);
-            float a0 = side * 0.5 * PI + 0.25 * PI + (hash11(fi * 5.71 + uSeed * 3.3) - 0.5) * 1.05;
-            float a1 = a0 + (0.22 + 0.30 * hash11(fi * 9.13)) * (hash11(fi * 1.7) > 0.5 ? 1.0 : -1.0);
-            vec2 b0 = boundaryPoint(a0), b1 = boundaryPoint(a1);
-            pA = vec3(b0, membraneZ(b0));
-            pB = vec3(b1, membraneZ(b1));
-        }
-        vec3 res = raySegClosest(ro, rd, pA, pB);
-        if (tHit < 0.0 || res.y < tHit + 0.02) {
-            float pxW = res.y * pxScale;
-            float halfW = max(r, 0.55 * pxW);
-            float cov = smoothstep(halfW + 0.65 * pxW, halfW - 0.65 * pxW, res.x) * pow(clamp(2.0 * r / max(pxW, 1e-5), 0.0, 1.0), 0.75);
-            if (cov > 0.004) {
-                vec3 tStray = normalize(pB - pA);
-                vec3 nS = normalize(cross(tStray, vec3(0.0, 0.0, 1.0)) + vec3(0.0, 0.0, 0.1));
-                vec3 sCol = shadeMembraneLight(nS, tStray, V, rig.keyDir,  rig.keyCol,  0.18, 0.5)
-                          + shadeMembraneLight(nS, tStray, V, rig.fillDir, rig.fillCol, 0.18, 0.5)
-                          + shadeMembraneLight(nS, tStray, V, rig.backDir, rig.backCol, 0.15, 0.5);
-                float w = cov * (1.0 - strayAlpha);
-                strayAccum += sCol * w;
-                strayAlpha = clamp(strayAlpha + w, 0.0, 1.0);
-                if (dbgId == 0.0 && cov > 0.15) {
-                    dbgTan = tStray;
-                    dbgId = 0.95;
-                    dbgTau = 0.15;
-                }
-            }
-        }
-    }
-    col = col * (1.0 - strayAlpha) + strayAccum;
-
-    if (uDebugMode == 1) {
-        fragColor = vec4((tHit > 0.0 || strayAlpha > 0.15) ? dbgTan * 0.5 + 0.5 : vec3(0.04), 1.0);
-        return;
-    } else if (uDebugMode == 2) {
-        vec3 idCol = dbgId > 0.0 ? 0.5 + 0.45 * cos(TAU * (dbgId + vec3(0.0, 0.33, 0.67))) : vec3(0.04);
-        fragColor = vec4(idCol, 1.0);
-        return;
-    } else if (uDebugMode == 3) {
-        float tv = clamp(dbgTau * 0.55, 0.0, 1.0);
-        fragColor = vec4((tHit > 0.0 || strayAlpha > 0.1) ? vec3(tv, 1.0 - tv, 0.25) : vec3(0.04), 1.0);
-        return;
-    }
-
-    float expScale = uExposure > 0.05 ? uExposure : 1.0;
-    col = acesToneMap(max(col * expScale, 0.0));
-    col = pow(col, vec3(1.0 / 2.2));
-    fragColor = vec4(col, 1.0);
+    vec3 biasT=normalize(U*1.39+W);
+    float glint=exp(-46.*sq(dot(biasT,normalize(V+r.keyDir+N*.0001))));
+    scatter+=r.keyCol*laid*(.026+.069*glint);
+    col=mix(bg,bg*transmission+scatter,smoothstep(-aa*.55,aa*.55,e));
+ }
+ // Free silk filaments bridging the bowed selvages.
+ for(int i=0;i<16;i++){
+   float j=float(i)+uSeed;
+   float l=-.97+1.48*hash11(j*4.23+1.1),h=min(.985,l+.22+.4*hash11(j*3.27+4.));
+   float side=i%2==0?1.:-1.;
+   vec3 a=sheet(i%4<2?vec2(l,side):vec2(side,l));
+   vec3 b=sheet(i%4<2?vec2(h,side):vec2(side,h));
+   vec3 hit=raySegClosest(ro,D,a,b);
+   float px=max(.00001,pixel*hit.y);
+   float weight=min(.56,.00049/px)*exp(-sq(hit.x/(px*.62+.00018)));
+   if(e<0.||hit.y<length(p-ro))col=mix(col,vec3(.43,.44,.42),weight*.74);
+ }
+ for(int i=0;i<4;i++){
+   vec2 k=vec2(i%2,i/2)*2.-1.;
+   vec3 A=sheet(k),C=A+vec3(k*.98,.08);
+   vec3 h=raySegClosest(ro,D,A,C);
+   float w=max(.00001,pixel*h.y);
+   col=mix(col,vec3(.42,.39,.32)*(.44+.56*exp(-sq(h.x/.0012)))*(.85+.15*cos(640.*h.z)),1.-smoothstep(.002-w*.5,.002+w*.5,h.x));
+ }
+ if(uDebugMode==1)col=.5+.5*U;
+ if(uDebugMode==2)col=vec3(blend,1.-blend,.1);
+ if(uDebugMode==3)col=vec3(tau*.5,1.-tau*.5,.25);
+ if(uDebugMode>0 && tau==0.)col=vec3(.04);
+ if(uDebugMode==0)col=pow(acesToneMap(max(vec3(0),col*(uExposure>.05?uExposure:1.))),vec3(1./2.2));
+ if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+ fragColor=vec4(col,1);
 }

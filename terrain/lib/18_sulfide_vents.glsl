@@ -44,87 +44,6 @@ const vec3 REVERSE = vec3(6.0, 5.4255805, 9.6);
 const vec3 RLOOK = vec3(-0.2, 5.8901906, 0.6);
 const vec3 SUN = vec3(-0.62, 0.62, -0.49);
 
-float basement(vec2 p) {
-  float pillow = ridge(R * p * vec2(.58, .84));
-  return .90 * pillow + .76 * fb(p * .16) + .24 * fb(p * 2.1);
-}
-float pipe(vec2 p, vec2 center, float radius, float h) {
-  vec2 d = (p - center) / radius;
-  float r = length(d), az = atan(d.y, d.x + .00001);
-  float outline = 1. + .10 * sin(3. * az) + .065 * cos(5. * az + radius);
-  r /= outline;
-  float apron = .22 * h * exp(-sq(r * .72));
-  float shell = (1. - band(.45, .97, r)) * .46 + .54 * exp(-sq(r * 1.54));
-  float bore = .40 * exp(-sq(r / .225));
-  return apron + h * (shell - bore);
-}
-float sulfide(vec2 p) {
-  vec2 a = p - vec2(.18 * sin(.9 * p.y), 0);
-  float main = pipe(a, vec2(0), 1.14, 3.65);
-  main = max(main, pipe(a, vec2(-1.13, .41), .48, 2.46));
-  main = max(main, pipe(a, vec2(.89, .72), .47, 2.03));
-  main = max(main, pipe(a, vec2(-.62, -.77), .38, 1.48));
-  float other = pipe(p, vec2(3.7, 6.4), 1.15, 3.05);
-  other = max(other, pipe(p, vec2(4.7, 6.7), .62, 1.8));
-  float back = pipe(p, vec2(-3.4, 11.1), 1.15, 2.86);
-  return max(main, max(other, back));
-}
-float height(vec2 p) {
-  float sulf = sulfide(p);
-  float crust = 0.;
-  if (sulf > .06) {
-    float mask = band(.06, .65, sulf);
-    float collar = fract(sulf * 1.8 + .79 * n(p * 2.9));
-    float ledge = band(.09, .33, collar) * (1. - band(.40, .96, collar));
-    float broken = n(p * 5.8);
-    crust = mask * (.14 + .17 * ledge * band(.23, .61, broken) + .22 * broken);
-  }
-  return basement(p) + sulf + crust;
-}
-vec3 material(vec3 p, vec3 N, float px) {
-  float mineral = band(.13, .8, sulfide(p.xz));
-  float bands = fb(vec2(p.y * 4.5 + p.x * .54, p.z * .83));
-  vec2 wall = vec2(p.x + 1.45 * p.z, p.y);
-  float pores = n(wall * 12. + n(wall * 3.));
-  float broken = band(.28, .60, pores);
-  // Dark abyssal pillow basalt with pale cream pelagic sediment settling in flat hollows
-  vec3 basaltDark = vec3(.042, .052, .056);
-  vec3 sediment = vec3(.22, .20, .155);
-  float sedMask = band(.68, .92, N.y) * band(.34, .68, fb(p.xz * 1.3));
-  vec3 basalt = mix(basaltDark, sediment, sedMask * .72);
-
-  // Polymetallic sulfide spires: dark iron-sulfide, brassy chalcopyrite, rust ochre, white anhydrite
-  vec3 pyrite = vec3(.036, .038, .040);
-  vec3 ochreRust = vec3(.42, .22, .08);
-  vec3 chalco = vec3(.46, .37, .17);
-  vec3 chimney = mix(pyrite, mix(ochreRust, chalco, band(.40, .72, pores)), (.18 + .72 * bands) * (.38 + .62 * broken));
-  float sulfate = band(.46, .68, bands) * broken * band(.48, .86, N.y);
-  chimney = mix(chimney, vec3(.68, .64, .52), sulfate * .85);
-  return mix(basalt, chimney, mineral);
-}
-
-// Billowing turbulent black-smoker mineral plume rising from main & secondary throats.
-float plumeAt(vec3 p, vec2 src, float baseH, float scale) {
-  float y = p.y - baseH;
-  if (y < -.1 || y > 11.5 * scale)
-    return 0.;
-  vec2 axis = src + vec2(.14 * y + .030 * y * y, .18 * y);
-  float width = (.20 + .15 * y) * scale;
-  float puff = .58 * fb(p.xz * 1.65 + p.y * vec2(.88, -.64)) +
-               .42 * ridge(p.xz * 2.8 - p.y * vec2(.45, .72));
-  return exp(-dot(p.xz - axis, p.xz - axis) / sq(width)) * (.38 + .85 * puff) * band(-.05, .42, y) *
-         (1. - band(5.5 * scale, 11.2 * scale, y));
-}
-
-float plume(vec3 p, float h0, float h1) {
-  return plumeAt(p, vec2(0.), h0, 1.0) + .65 * plumeAt(p, vec2(3.7, 6.4), h1, .85);
-}
-
-vec3 sky(vec3 v, vec3 sun) {
-  // Deep abyssal pelagic blue-teal water column
-  return mix(vec3(.003, .016, .026), vec3(.008, .034, .048), sat(v.y * .5 + .5));
-}
-
 vec3 aces(vec3 x) {
   const mat3 m1 = mat3(.59719, .07600, .02840, .35458, .90834, .13383, .04823, .01566, .83777);
   const mat3 m2 = mat3(1.60475, -.10208, -.00327, -.53108, 1.10813, -.07276, -.07367, -.00605, 1.07602);
@@ -133,177 +52,320 @@ vec3 aces(vec3 x) {
   vec3 b = v * (.983729 * v + .4329510) + .238081;
   return clamp(m2 * (a / b), 0., 1.);
 }
+uniform float uTime;
+uniform int uCamMode,uLightMode;
+float noise3(vec3 p){
+ vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ vec2 a=i.xz+i.y*vec2(37,17),b=a+vec2(37,17);
+ return mix(mix(mix(hash(a),hash(a+vec2(1,0)),f.x),mix(hash(a+vec2(0,1)),hash(a+1.),f.x),f.z),
+ mix(mix(hash(b),hash(b+vec2(1,0)),f.x),mix(hash(b+vec2(0,1)),hash(b+1.),f.x),f.z),f.y);
+}
+float joinRock(float a,float b,float k){
+ return min(a,b)-.25*k*sq(max(0.,1.-abs(a-b)/k));
+}
+float stack(vec3 p,vec2 top,float h,float r,vec2 lean){
+ float y=h-p.y+.104*(noise3(p*vec3(6.,.9,6.))-.5);
+ vec2 q=p.xz-top+lean*max(0.,y);
+ float s=length(q);
+ if(s>r+.6+max(0.,y)*(.051+.022*y))return max(-y,s-r-.1-max(0.,y)*(.051+.022*y));
+ float lobe=noise3(vec3(q*6.+top, p.y*1.14));
+ float wall=s-r-(.051+.022*y)*max(0.,y)-.125*(lobe-.5)*smoothstep(.04,.64,y);
+ return max(max(wall,-y),min(r*.48-s,.65-y));
+}
+float bed(vec2 p){ return .14+.7*fb(p*.29)+.18*fb(p*1.3)+.55*exp(-.2*dot(p,p))
+ +1.78*smoothstep(2.,8.,p.x)*ridge(p*.44)+2.8*smoothstep(6.,15.,p.y)*fb(p*.23);}
+float pillows(vec3 p){
+ vec2 q=R*p.xz*vec2(.88,1.32);
+ float run=n(q*.52);
+ q+=vec2(.27,.42)*n(q*1.36)+vec2(.93,-.43)*run;
+ float fractures=noise3(p*5.4);
+ float crack=1.-smoothstep(.0,.085,abs(noise3(p*2.7+.35*fractures)-.47));
+ float d=2.;
+ for(int j=-1;j<2;j++)for(int i=-1;i<2;i++){
+  vec2 id=floor(q)+vec2(i,j);
+  float k=hash(id);
+  vec2 a=id+.5+.46*(vec2(hash(id+26.),hash(id-31.))-.5);
+  vec2 x=transpose(R)*(a/vec2(.88,1.32));
+  float r=.19+.64*k;
+  vec2 delta=q-a;
+  delta.x+=delta.y*(hash(id-16.)-.5)*.68;
+  float pool=smoothstep(.27,.71,run);
+  float depth=p.y-.35-.43*exp(-.2*dot(x,x))-.22*pool;
+  float ell=length(vec3(delta*vec2(1.08,.92),depth*mix(1.12,1.96,k)));
+  float shear=dot(delta,vec2(.54,-.38))+depth*1.3;
+  d=min(d,max(ell-r,shear-r*.85)-.12*pool);
+ }
+ return d+.13*(fractures-.5)+.07*crack*smoothstep(.22,.61,run)+.037*(noise3(p*19.)-.5);
+}
+// Slumped fragments along the apron, in small pockets between lava lobes.
+float talus(vec3 p){
+ vec2 q=R*p.xz*4.2;
+ float d=1.;
+ for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+  vec2 id=floor(q-.5)+vec2(i,j);
+  float k=hash(id+37.)*smoothstep(.32,.71,n(id*.28));
+  vec2 a=id+.5+.74*(vec2(hash(id+15.),hash(id-63.))-.5);
+  vec2 x=transpose(R)*a/4.2;
+  float h=.53+.46*exp(-.2*dot(x,x))+.107*hash(id+78.);
+  vec3 b=vec3(q.x-a.x,(p.y-h)*4.2,q.y-a.y);
+  float turn=6.28*hash(id+4.);
+  b.xz=mat2(cos(turn),sin(turn),-sin(turn),cos(turn))*b.xz;
+  b.y+=dot(b.xz,vec2(hash(id+7.)-.5,hash(id+32.)-.5));
+  b.y=max(b.y,.31*b.y);
+  b.x+=.48*b.y;
+  b.z*=1.1+.83*hash(id-5.);
+  b.y*=.88+hash(id+49.);
+  float r=.013+.46*k;
+  if(k<.24)continue;
+  float facet=max(max(abs(b.x),abs(b.z)),abs(b.y));
+  d=min(d,max(max(facet,length(b)*.82),dot(b,vec3(-.86,.49,.59)))-r);
+ }
+ return d/4.2;
+}
+// Laterally spreading crust where seepage ponds beneath ledges.
+float ledge(vec3 p,vec3 center,vec2 radius,float depth){
+ vec3 q=p-center;
+ q.y+=.044*(noise3(p*3.7)-.5)+.05*q.x;
+ float l=length(q.xz/radius);
+ return max((l-1.)*min(radius.x,radius.y),max(q.y,-q.y-depth*(1.24-.96*l)))-.016;
+}
+// Vestimentiferan tubes rooted in the apron. Fan coordinates expand away from the seep.
+float colony(vec3 p,vec2 center,vec2 extent,out float tissue){
+ float y=p.y-.61;
+ vec2 q=p.xz-center;
+ q.x-=.081*y*y*sign(center.x)+.024*sin(3.*y+center.x)+.074*y*sin(q.y*5.+q.x*2.);
+ q+=.034*vec2(sin(5.*y+4.*q.x+3.*q.y),cos(4.*y+3.*q.y));
+ q.y+=.16*y;
+ q/=1.+.62*max(y,0.);
+ q*=14.;
+ float d=1.;tissue=0.;
+ for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+  vec2 id=floor(q-.5)+vec2(i,j);
+  float k=hash(id+center*15.);
+  vec2 root=id+.5+.55*(vec2(hash(id-9.),hash(id+12.))-.5);
+  float edge=length(root/(14.*extent));
+  float patchiness=n(id*.26+center);
+  edge+=.27*(.54-patchiness);
+  float h=(center.x<0.?.9:1.)*(.63+.83*k)*(.65+.51*patchiness)*(1.-smoothstep(.26,1.06,edge)*.52);
+  if(edge>1.||k<.39-.27*patchiness)continue;
+  vec2 r=q-root-.195*sin(y*vec2(5.,4.)+id);
+  float a=.009+.007*k;
+  float g=(y-h)/(.125*k);
+  float dist=max(length(r)*(.071+.035*y)-a*(.83+.30*exp(-sq((g+.47)*3.))-.64*smoothstep(-.4,0.,g))+.0004*sin(y*183.),y-h);
+  if(dist<d){d=dist;tissue=2.+max(-2.,g)-(hash(id+37.)<.24?1.2:0.);}
+ }
+ return d;
+}
+float field(vec3 p,out float mineral){
+ float floorD=p.y-bed(p.xz);
+ if(floorD<1.)floorD=min(floorD,pillows(p));
+ if(p.y<1.72 && length(p.xz)<4.4)floorD=min(floorD,max(talus(p),length(p.xz)-3.28+.63*n(p.xz)));
+ vec3 unwarped=p;
+ if(p.y<5.15){
+  vec3 w=p*vec3(4.7,7.,4.7);
+  p+=.069*(vec3(noise3(w),noise3(w+17.),noise3(w-32.))-.5);
+  p+=.023*(vec3(noise3(p*15.),noise3(p*16.+9.),noise3(p*14.+12.))-.5);
+ }
+ float d=max(length(p.xz)-2.6,p.y-5.1);
+ if(d<.55){
+ d=stack(p,vec2(0),4.8,.22,vec2(-.05,.04));
+ d=joinRock(d,stack(p,vec2(-.76,.14),3.47,.12,vec2(-.16,.06)),.23);
+ d=joinRock(d,stack(p,vec2(.91,-.22),3.04,.32,vec2(.17,-.13)),.34);
+ d=joinRock(d,stack(p,vec2(-.52,-.39),3.18,.125,vec2(-.05,-.02)),.115);
+ d=joinRock(d,stack(p,vec2(.41,-.26),4.22,.102,vec2(.06,-.08)),.08);
+ d=joinRock(d,stack(p,vec2(1.28,.08),3.68,.102,vec2(.21,.1)),.15);
+ d=joinRock(d,stack(p,vec2(.74,-.73),2.35,.14,vec2(.14,-.28)),.13);
+ d=joinRock(d,ledge(p,vec3(.23,3.61,-.21),vec2(.52,.35),.23),.068);
+ d=joinRock(d,ledge(p,vec3(-.19,3.76,-.16),vec2(.32,.26),.16),.052);
+ d=joinRock(d,ledge(p,vec3(.91,2.74,-.21),vec2(.66,.46),.42),.13);
+ d=joinRock(d,ledge(p,vec3(1.05,2.51,-.18),vec2(.75,.53),.31),.08);
+ d=joinRock(d,ledge(p,vec3(-.35,2.08,-.41),vec2(.66,.57),.42),.19);
+ }
+ d=min(d,stack(p,vec2(6.55,5.9),4.24,.19,vec2(.16,-.04)));
+ if(length(p.xz-vec2(6.4,5.9))<4.){
+  d=joinRock(d,stack(p,vec2(6.26,5.98),3.8,.23,vec2(-.03,.11)),.19);
+  d=joinRock(d,stack(p,vec2(6.95,5.73),2.55,.44,vec2(.17,-.1)),.24);
+  d=joinRock(d,stack(p,vec2(5.14,6.15),2.49,.31,vec2(-.21,.23)),.26);
+ }
+ d=min(d,max(length((p.xz-vec2(-7.7,6.6))*vec2(.35,.63))-1.27,p.y-2.1-1.12*fb(p.xz*.72)+.16*p.z+.31*(p.x+5.)-.55));
+ if(d<.48){
+  float shell=noise3(p*vec3(3.,8.,3.)+noise3(p*2.)*.58);
+  float flange=smoothstep(.37,.79,shell)*smoothstep(.28,.68,noise3(p*2.3));
+  float buds=noise3(p*vec3(23.,31.,23.));
+  d-=.041*flange+.017*smoothstep(.38,.8,buds)*smoothstep(.31,.67,shell);
+ }
+ mineral=smoothstep(-.19,.19,floorD-d);
+ p=unwarped;
+ float solid=joinRock(floorD,d,.32);
+ if(p.y<2.55 && p.z<.75 && p.z> -2.85 && abs(p.x)<3.65){
+  float g;
+  float tube=colony(p,vec2(1.55,-.99),vec2(.62,.32),g);
+  if(tube<solid){solid=tube;mineral=10.+g;}
+  tube=colony(p,vec2(-1.11,-.88),vec2(.23,.29),g);
+  if(tube<solid){solid=tube;mineral=10.+g;}
+ }
+ return solid;
+}
+float scene(vec3 p){float m;return field(p,m);}
+vec3 norm(vec3 p,float e){
+ const vec2 k=vec2(1,-1);
+ return normalize(k.xyy*scene(p+k.xyy*e)+k.yyx*scene(p+k.yyx*e)+k.yxy*scene(p+k.yxy*e)+k.xxx*scene(p+k.xxx*e));
+}
+// Two advected volumes trade weight with zero velocity of the blend at wrap.
+float jet(vec3 p,float t){
+ p.y-=t*1.93;
+ float a=noise3(p*4.95);
+ float b=noise3(p*10.9+a*2.6);
+ return .49*a+.33*b+.18*noise3(p*24.+b*2.);
+}
+vec3 plume(vec3 c,vec3 eye,vec3 v,vec3 src,float stop,float phase,float size){
+ vec3 o=eye-src;
+ vec2 flow=vec2(.34,.06);
+ vec2 k=v.xz-v.y*flow;
+ float mid=-dot(o.xz-o.y*flow,k)/max(.01,dot(k,k));
+ float h=o.y+v.y*mid;
+ float span=min(6.,(.37+1.08*max(0.,h))/max(.48,length(k)));
+ float start=max(.0,mid-span),end=min(stop,mid+span);
+ if(end<=start||max(o.y+v.y*start,o.y+v.y*end)<-.12)return c;
+ float tr=1.;vec3 fog=vec3(0);
+ float ds=(end-start)/96.;
+ for(int i=0;i<96;i++){
+  vec3 p=o+v*(start+(float(i)+.5)*ds);
+  float y=p.y;
+  if(y<-.12)continue;
+  float w=size*(.067+.34*max(0.,y));
+  vec2 q=p.xz-flow*max(y,0.);
+  float wave=6.2831853*phase-3.3*log(1.+y)+src.x;
+  q+=w*.21*vec2(sin(wave),cos(2.*wave))*smoothstep(.0,.65,y);
+  float r=length(q)/w;
+  if(r>2.45)continue;
+  vec3 coord=vec3(p.x-flow.x*y,y,p.z-flow.y*y)*size+src;
+  float a=mix(jet(coord,phase),jet(coord,phase-1.),smoothstep(0.,1.,phase));
+  float core=1.-smoothstep(.1,1.32,r);
+  a=.5+(a-.5)*1.65;
+  float edge=smoothstep(.02,.39,y);
+  float rho=smoothstep(.38,.69,mix(.50,a,.19+.81*edge)+.36*core-.193*r)*min(52.,5./w);
+  float ex=exp(-rho*ds);
+  vec3 tint=mix(vec3(.005,.009,.014),vec3(.21,.29,.33),
+     smoothstep(.29,1.61,r)*(.13+.87*sat(.45-q.x/w))*(.25+.75*a)*(.32+.68*edge));
+  fog+=tr*tint*(1.-ex);tr*=ex;
+  if(tr<.02)break;
+ }
+ return mix(c,fog+tr*c,1.-.81*smoothstep(6.,14.,mid));
+}
+vec3 render(vec2 fc){
+ vec3 eye=vec3(-.56,4.07,-6.43),look=vec3(.87,3.19,0.);
+ if(uView==1||uCamMode==1){eye=vec3(-.64,5.42,-2.28);look=vec3(-.18,4.34,0);}
+ if(uView==2){eye=vec3(7.9,5.72,5.2);look=vec3(0,3,0);}
+ if(length(uEye-uTarget)>.001){eye=uEye;look=uTarget;}
+ vec3 f=normalize(look-eye),right=normalize(cross(abs(f.y)>.999?vec3(0,0,1):vec3(0,1,0),f)),up=cross(f,right);
+ eye+=right*uSlide;
+ vec2 uv=(fc-.5*uResolution)/uResolution.y;
+ vec3 v=normalize(f+uv.x*right+uv.y*up);
+ vec3 lamp=eye+up*2.4-right*3.35+f*min(3.1,.46*length(look-eye));
+ if(uLight==1)lamp=eye+up*4.;
+ if(uLight==2||uLightMode==2)lamp=look+right*5.+up*1.;
+ if(uLightMode==3)lamp=look+f*3.+up*4.;
+ float t=0.,last=0.;int steps=0;bool hit=false;
+ for(int i=0;i<360;i++){
+  vec3 a=eye+t*v;steps=i;
+  if(t>30.||(a.y>6.&&v.y>0.))break;
+  float d=scene(a);
+  if(a.y<2.36&&abs(a.x)<3.2&&abs(a.z)<2.65)d*=.74;
+  if(a.y>2.48&&a.y<4.&&length(a.xz)<4.2) d=min(d,a.y-2.38);
+  if(d<.00045*max(1.,t)){hit=true;break;}
+  last=t;t+=d*(uReference?.28:.46);
+ }
+ vec3 water=vec3(.014,.116,.174)*(.13+.87*exp(-dot(uv+vec2(.19,-.21),uv+vec2(.19,-.21))*3.8));
+ vec3 c=water;
+ if(hit){
+  if(scene(eye+t*v)<0.)for(int i=0;i<5;i++){float m=.5*(last+t);if(scene(eye+m*v)>0.)last=m;else t=m;}
+  vec3 p=eye+t*v;
+  float px=t/uResolution.y;
+  vec3 N=norm(p,p.y<2.3&&abs(p.x)<3.?max(.0013,px*.28):max(.003,px*.85));
+  float ore;field(p,ore);float worm=ore;ore=min(1.,ore);
+  float a=noise3(p*5.),b=noise3(p*23.);
+  float older=1.-smoothstep(2.2,4.8,p.y+.45*a);
+  float weep=noise3(p*vec3(9.,1.6,9.)+a*.8);
+  float oxide=ore*smoothstep(.41,.82,.32*a+.42*weep+.26*older);
+  vec3 rock=mix(vec3(.049,.061,.068),vec3(.37,.126,.038),oxide);
+  float bore=length(p.xz)-.105;
+  float crown=smoothstep(4.35,4.82,p.y+.2*(weep-.5)+.06*b)*(1.-smoothstep(.24,.48,length(p.xz)));
+  rock=mix(rock,vec3(.013,.016,.022),crown*(1.-smoothstep(.0,.04,bore)));
+  // Fine broken sulphide crystals, suppressed below a projected pixel.
+  vec3 micro=p*237.+b;
+  float resolve=1.-smoothstep(.0025,.0072,px);
+  vec3 facets=vec3(noise3(micro),noise3(micro+19.),noise3(micro-47.))-.5;
+  float pits=smoothstep(.13,.41,facets.x)*resolve*ore;
+  rock*=1.-.58*pits;
+  float fleck=noise3(p*92.+b);
+  float veins=abs(noise3(p*vec3(9.,37.,9.)+a*2.)-.5);
+  float fresh=ore*smoothstep(.31,.66,weep)*smoothstep(.35,.65,b)*smoothstep(.32,.68,a)*(1.-smoothstep(.02,.15,veins));
+  rock=mix(rock,vec3(.62,.42,.16),fresh*.32);
 
-void main() {
-  vec3 eye = EYE, look = LOOK;
-  if (uView == 1) {
-    eye = CLOSE;
-    look = CLOOK;
+  float crystals=noise3(p*48.)*.58+.42*b;
+  float rind=ore*smoothstep(.46,.79,.29*crystals+.17*weep+.29*N.y+.42*crown)*smoothstep(-.01,.061,bore);
+  rock=mix(rock,vec3(.69,.64,.5),rind*(1.-.3*pits));
+  float silt=smoothstep(.43,.89,N.y)*smoothstep(.38,.72,fb(p.xz*1.4))*(1.-ore);
+  rock=mix(rock,vec3(.26,.23,.18),silt*.47);
+  rock*=(.45+1.02*crystals)*mix(.6+.8*fleck,1.,smoothstep(.007,.018,px));
+  if(worm>2.)rock=mix(vec3(.64,.56,.44)*smoothstep(.54,1.48,p.y),vec3(.68,.026,.018),smoothstep(10.92,11.16,worm));
+  vec3 grit=vec3(noise3(p*61.),noise3(p*59.+7.),noise3(p*64.+18.))-.5;
+  vec3 baseN=N;
+  N=normalize(N+facets*resolve*.48*ore+grit*.46*(1.-smoothstep(.008,.028,px)));
+  vec3 L=normalize(lamp-p);
+  float vis=1.,s=.03;
+  for(int j=0;j<32;j++){
+   float d=scene(p+baseN*.014+s*L);
+   vis=min(vis,sat(6.*d/s));s+=max(.016,.62*d);
+   if(vis<.01||s>length(lamp-p))break;
   }
-  if (uView == 2) {
-    eye = REVERSE;
-    look = RLOOK;
-  }
-  if (length(uEye - uTarget) > .001) {
-    eye = uEye;
-    look = uTarget;
-  }
-  vec3 f = normalize(look - eye),
-       right = normalize(cross(abs(f.y) > .999 ? vec3(0, 0, 1) : vec3(0, 1, 0), f)),
-       up = cross(f, right);
-  eye += uSlide * right;
-  vec2 uv = (2. * gl_FragCoord.xy - uResolution) / uResolution.y;
-  vec3 v = normalize(f + .50 * (uv.x * right + uv.y * up));
-  vec3 sun = normalize(uLight == 1 ? vec3(.32, .94, -.34) : uLight == 2 ? vec3(.8, .17, .4) : SUN);
-
-  float t = 0., lo = 0., gap = 0.;
-  bool hit = false;
-  int steps = 0;
-  float grade = 0.0, ceiling = 14.0;
-  float rise = v.y - grade * v.z;
-  float above = eye.y - grade * eye.z - ceiling;
-  if (above > 0.)
-    t = rise < 0. ? above / -rise : FAR + 1.;
-  for (int i = 0; i < 2200; i++) {
-    steps = i;
-    if (t > FAR)
-      break;
-    vec3 p = eye + t * v;
-    if (p.y - grade * p.z > ceiling + .01 && rise >= 0.) {
-      t = FAR + 1.;
-      break;
-    }
-    gap = p.y - height(p.xz);
-    if (gap <= 0.) {
-      hit = true;
-      break;
-    }
-    lo = t;
-    t += max((uReference ? .45 : 1.) *
-                 max(UNIT * .0015, t * (i < (uReference ? 920 : 460) ? .0015 : .005)),
-             min(gap / (.18 + max(0., -v.y) + (uReference ? SLOPE * 1.85 : SLOPE) * length(v.xz)),
-                 FAR * .012));
-    if (!uReference && i == 1499)
-      break;
-  }
-
-  vec3 lamp = eye + 3.2 * sun + vec3(0, .55, 0);
-  vec3 color = sky(v, sun);
-  if (hit) {
-    for (int i = 0; i < 7; i++) {
-      float m = (t + lo) * .5;
-      vec3 p = eye + m * v;
-      if (p.y > height(p.xz))
-        lo = m;
-      else
-        t = m;
-    }
-    vec3 p = eye + t * v;
-    vec2 q = p.xz;
-    float ground = height(q);
-    float footprint = max(.0001, t / uResolution.y);
-    float e = max(UNIT * .0012, footprint * .72);
-    vec2 dx = vec2(e, 0.);
-    float hx = height(q + dx) - height(q - dx), hz = height(q + dx.yx) - height(q - dx.yx);
-    vec3 normal = normalize(vec3(-hx, 2. * e, -hz));
-    vec3 albedo = material(vec3(q.x, ground, q.y), normal, footprint);
-
-    float grain = fb(q / (UNIT * .027));
-    float bumpScale = UNIT * .025;
-    vec2 b = q / bumpScale + vec2(p.y / bumpScale * .65, 0.);
-    float fade = 1. - band(.12, .8, footprint / bumpScale);
-    normal = normalize(
-        normal +
-        fade * .26 * vec3(n(b + .1) - n(b - .1), 0., n(b + vec2(.1, -.1)) - n(b - vec2(.1, -.1))));
-    albedo *= .86 + .22 * grain + .12 * (n(b * 6.) - .5) * (1. - band(.03, .18, footprint / bumpScale));
-
-    vec3 toLamp = lamp - p;
-    float ldist = length(toLamp);
-    vec3 lightDir = toLamp / max(ldist, .001);
-    float vis = 1.;
-    float reach = UNIT * .015;
-    for (int i = 0; i < 64; i++) {
-      if (reach >= ldist)
-        break;
-      vec3 a = p + normal * max(.008, .45 * e) + lightDir * reach;
-      float g = a.y - height(a.xz);
-      vis = min(vis, sat(.5 + g / (UNIT * .003 + reach * .055)));
-      if (vis < .001)
-        break;
-      reach += clamp(g * .57, reach * .095 + UNIT * .004, reach * .25 + UNIT * .032);
-    }
-
-    float lit = max(0., dot(normal, lightDir));
-    float beam = band(.56, .95, dot(normalize(p - lamp), f));
-    float atten = 1. / (1. + .005 * ldist * ldist);
-    vec3 lampCol = vec3(1.85, 1.65, 1.28) * exp(-ldist * vec3(.065, .028, .022));
-    vec3 irradiance = vec3(.042, .085, .105) * (.55 + .45 * normal.y) +
-                      lampCol * lit * (.30 + 1.05 * beam) * vis * atten;
-    // Wet mineral specular glints on chalcopyrite & glassy pillow basalt
-    vec3 halfV = normalize(lightDir - v);
-    float spec = pow(max(dot(normal, halfV), 0.), 42.) * (.22 + .55 * band(.2, .9, sulfide(q))) *
-                 vis * (.3 + .9 * beam) * atten;
-    vec3 surf = albedo * irradiance + lampCol * spec * .45;
-    // Deep-sea wavelength-dependent water attenuation (reds drop off fastest)
-    vec3 waterAbs = exp(-t * vec3(.095, .042, .034));
-    color = mix(sky(v, sun), surf, waterAbs);
-
-    if (uDebug == 1)
-      color = normal * .5 + .5;
-    if (uDebug == 2)
-      color = vec3(float(steps) / (uReference ? 2200. : 1500.), 0., t / FAR);
-  } else if (uDebug == 2)
-    color = t < FAR ? vec3(1, 0, 1) : vec3(0);
-
-  if (uDebug == 0) {
-    float stop = min(hit ? t : FAR, 24.);
-    float h0 = height(vec2(0.)), h1 = height(vec2(3.7, 6.4));
-    vec3 volAccum = vec3(0);
-    float trans = 1.;
-    float dt = stop / 28.;
-    for (int k = 0; k < 28; k++) {
-      float s = (float(k) + .5) * dt;
-      vec3 a = eye + v * s;
-      float dSmoke = plume(a, h0, h1);
-      // ROV floodlamp cone illumination on turbid water & mineral plume edges
-      vec3 toL = lamp - a;
-      float ld = length(toL);
-      float cone = band(.62, .96, dot(normalize(a - lamp), f)) / (1. + .012 * ld * ld);
-      vec3 lCol = vec3(.85, .92, .88) * exp(-ld * vec3(.08, .035, .028));
-      // Ambient turbid water scatter inside the ROV beam + dark smoky sulfide plume
-      float dens = .008 + 1.55 * dSmoke;
-      vec3 scCol = mix(vec3(.028, .085, .105) * (.18 + 1.2 * cone),
-                       vec3(.016, .022, .024) + lCol * .055 * cone,
-                       band(.02, .25, dSmoke));
-      float ext = exp(-dens * dt);
-      volAccum += trans * scCol * (1. - ext);
-      trans *= ext;
-    }
-    color = color * trans + volAccum;
-
-    // Subtle ROV-lit marine snow particles
-    float vz = abs(v.z) > abs(v.x) ? v.z : v.x;
-    float origin = abs(v.z) > abs(v.x) ? eye.z : eye.x;
-    for (int i = 0; i < 16; i++) {
-      float plane = floor(origin / .65) + (vz > 0. ? float(i + 1) : -float(i));
-      float pt = (plane * .65 - origin) / (abs(vz) > .01 ? vz : .01);
-      if (pt < .4 || pt > stop)
-        break;
-      vec3 a = eye + v * pt;
-      vec2 puv = vec2(abs(v.z) > abs(v.x) ? a.x : a.z, a.y) * 2.6;
-      vec2 cell = floor(puv) + plane;
-      float seed = hash(cell);
-      if (seed < .84)
-        continue;
-      vec2 center = .15 + .7 * vec2(seed, hash(cell + 52.));
-      float d = length(fract(puv) - center);
-      float rad = .007 + .012 * seed;
-      float aa = max(.006, 2.6 * pt / uResolution.y);
-      float cone = .25 + .75 * band(.55, .95, dot(normalize(a - lamp), f));
-      color += vec3(.26, .34, .32) * cone * max(0., 1. - d / (rad + aa)) * rad / (rad + aa) *
-               exp(-pt * .20);
-    }
-    color = aces(color * 1.25);
-  }
-  fragColor = vec4(pow(max(color, 0.), vec3(1. / 2.2)), 1.);
+  float ao=.18+.82*sat(scene(p+baseN*.32)/.32);
+  float pores=sat(scene(p+N*.045)/.045);
+  rock*=.53+.54*pores;
+  vec3 light=(.46+.74*exp(-.14*dot(p-look,p-look)))*vec3(6.25,5.54,4.62)*vis/(1.+.029*dot(lamp-p,lamp-p));
+  vec3 surf=rock*(vec3(.14,.24,.32)*ao+light*sat(dot(L,N)))+light*(.032+.14*fresh)*pow(sat(dot(N,normalize(L-v))),29.);
+  if(worm>2.)surf+=rock*.22;
+  vec3 fill=normalize(right*.91+up*.7-.26*f);
+  surf+=rock*vec3(.62,.94,1.31)*ao*sat(dot(fill,N))*exp(-.084*dot(p-look,p-look));
+  float outer=smoothstep(4.,8.,length(p.xz));
+  surf+=outer*rock*vec3(.24,.57,.81)*ao*sat(dot(N,vec3(-.62,.71,-.31)));
+  c=mix(water,surf,exp(-t*vec3(.145,.099,.093)));
+  if(uDebug==1)return N*.5+.5;
+  if(uDebug==2)return vec3(float(steps)/360.,0,t/FAR);
+ }else if(uDebug!=0)return vec3(0);
+ float phase=fract(uTime/3.);
+ float stop=hit?t:24.;
+ vec3 mainVent=vec3(0,4.8,0),farVent=vec3(6.55,4.24,5.9);
+ if(dot(v,farVent-mainVent)>0.){
+  c=plume(c,eye,v,farVent,stop,fract(phase+.42),.72);
+  c=plume(c,eye,v,mainVent,stop,phase,1.);
+ }else{
+  c=plume(c,eye,v,mainVent,stop,phase,1.);
+  c=plume(c,eye,v,farVent,stop,fract(phase+.42),.72);
+ }
+ // Slow eddies in the floodlight. Fixed depth planes in world space.
+ for(int j=0;j<21;j++){
+  float z=floor(eye.z*2.)+sign(v.z)*(float(j)+.5);
+  float s=(z*.5-eye.z)/(abs(v.z)<.001?.001:v.z);
+  if(s<.78||s>=stop)continue;
+  vec2 a=(eye+s*v).xy*2.35;
+  vec2 id=floor(a)+z*vec2(12.,31.);
+  float k=hash(id);
+  if(k<.71)continue;
+  float w=6.2831853*(phase+hash(id+9.));
+  vec2 delta=fract(a)-.5-.54*(vec2(hash(id+6.),hash(id+26.))-.5)-vec2(.104*sin(w),.071*cos(w));
+  float r=.003+.009*hash(id+35.);
+  float area=sq(r)+sq(1.85*s/uResolution.y)+sq(.014/max(1.,s*s));
+  c+=vec3(.18,.26,.28)*exp(-dot(delta,delta)/area-.14*s)*sq(r)/area;
+ }
+ c=aces(c);
+ if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+ return pow(max(c,0.),vec3(1./2.2));
+}
+void main(){
+ vec2 d=vec2(.245,-.186);
+ vec3 a=render(gl_FragCoord.xy+d);
+ vec3 b=render(gl_FragCoord.xy-d);
+ fragColor=vec4(.5*(a+b),1);
 }

@@ -6,12 +6,15 @@
 precision highp float;
 uniform vec2 uResolution;
 uniform float uTime;
+precision highp int;
+uniform int uCamMode,uLightMode;
+uniform float uOpen;
 out vec4 fragColor;
-const float PI=3.14159265;
-vec2 frame() {
-    return (2.*gl_FragCoord.xy-uResolution)/min(uResolution.x,uResolution.y);
-}
-
+// ACES curve by Krzysztof Narkowicz, see THIRD_PARTY_NOTICES.md.
+const float R=.7;
+float gap,c,h,b,D;
+vec3 key;
+float sq(float x){return x*x;}
 float hash(vec2 p) {
     vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
     q+=dot(q,q.yzx+33.33);
@@ -29,85 +32,142 @@ float terrain(vec2 p) {
            .06*noise2(m*m*m*p-8.3);
 }
 
-vec3 studio(vec3 d) {
-    vec3 c=mix(vec3(.055,.093,.102),vec3(.48,.61,.62),smoothstep(-.76,.87,d.y));
-    float panel=smoothstep(-.8,-.76,d.x)*(1.-smoothstep(-.33,-.28,d.x))
-               *smoothstep(-.1,-.04,d.y)*(1.-smoothstep(.88,.93,d.y));
-    float strip=exp(-20.*abs(d.x-.68-.13*d.y))*smoothstep(-.55,.20,d.y);
-    return c+vec3(1.,.94,.79)*panel+vec3(.65,.81,.91)*strip;
+// Circular meridian fitted to volume .05 after subtracting both spherical caps.
+// x parameterizes half-separation. Contact angle .36 rad through the water.
+void setup(){
+ float x=-cos(6.283185307*fract(uTime/3.));
+ gap=.125+.06*x;
+ c=.290496309+x*(-.025423621+x*(.010501449+x*(-.002352471+x*(.000275956+x*.000038869))));
+ h=gap+R-sqrt(R*R-c*c);
+ float a=.36+asin(c/R);
+ b=h/cos(a);
+ D=c+b*sin(a);
+ key=normalize(uLightMode==2?vec3(1.,.12,.08):uLightMode==3?vec3(-.55,.24,-1.):vec3(-.88,.44,.62));
 }
-
-const float ballRadius=.70;
-vec3 background(vec2 p) {
-    float glow=exp(-1.8*dot(p-vec2(-.43,.15),p-vec2(-.43,.15)));
-    float bands=.17*exp(-5.*abs(p.x-.40*p.y-.37))+.13*exp(-7.*abs(p.x+.60));
-    return mix(vec3(.16,.13,.12),vec3(.59,.47,.31),.22+.55*glow+bands);
+float radius(float y){return D-sqrt(max(.000001,b*b-y*y));}
+vec3 normalAt(vec3 p){return normalize(vec3(p.x,-p.y*length(p.xz)/sqrt(max(.000001,b*b-p.y*p.y)),p.z));}
+float sphere(vec3 p,vec3 d,float side){
+ p.y-=side*(R+gap);
+ float t=-dot(p,d),k=t*t+R*R-dot(p,p);
+ return k>0. && t>0.?t-sqrt(k):10.;
 }
-vec3 porcelain(vec3 n,vec3 view,float seed,float wet) {
-    float grain=.54+.37*(terrain(n.xy*20.+seed)-.5);
-    vec3 base=mix(vec3(.70,.67,.56),vec3(.91,.87,.72),grain);
-    float dust=smoothstep(.77,.92,noise2(n.xy*161.+seed));
-    base*=1.-.14*dust;
-    vec3 light=normalize(vec3(-.48,.64,.60));
-    float diffuse=.48+.53*max(dot(n,light),0.)+.08*n.y;
-    vec3 refl=reflect(-view,n);
-    return base*diffuse*(1.-.15*wet)+studio(refl)*(.055+.15*wet)+
-           vec3(.55,.52,.41)*pow(max(dot(refl,light),0.),52.);
+vec3 sky(vec3 d,float blur){
+ float l=dot(d,key);
+ float box=smoothstep(.93-blur,.95+blur,l)*(1.-smoothstep(.23-blur,.25+blur,abs(d.y-key.y)));
+ float rim=1.-smoothstep(.048,.06+blur,abs(d.x-.83+.08*d.y));
+ return vec3(.014,.027,.05)+vec3(1.,.89,.74)*(box*(17.+56.*smoothstep(.10,.17,key.y-d.y))+2.*exp(12.*(l-1.)))+
+ vec3(.57,.84,1.)*rim*(25.+28.*exp(-sq(d.y/.18)))*smoothstep(-.58,.15,d.y)+vec3(.38,.52,.71)*smoothstep(.45,.99,d.y);
 }
-float ballHit(vec3 ro,vec3 rd,vec3 center) {
-    vec3 q=ro-center;
-    float b=dot(rd,q), h=b*b-dot(q,q)+ballRadius*ballRadius;
-    if(h<=0.) return 100.;
-    float root=sqrt(h);
-    if(-b-root>.0001) return -b-root;
-    return -b+root>.0001?-b+root:100.;
+vec3 backdrop(vec3 p,vec3 d){
+ vec2 q=p.xy+1.5*d.xy;
+ return vec3(.009,.021,.038)+vec3(.029,.088,.109)*exp(-3.*dot(q+vec2(.45,.14),q+vec2(.45,.14)))+
+ vec3(.29,.14,.059)*exp(-6.*sq(q.x-.28*q.y-.64)-2.*sq(q.y-.2));
 }
-float neckRadius(float y,float gap) {
-    // An even meridian with a finite waist; the wetted contact radius broadens
-    // until the interface enters the two sphere surfaces.
-    float waist=.146+.26*(.18-gap);
-    float s=abs(y)/(.17+gap);
-    return waist+.20*s*s+.027*s*s*s*s;
+vec3 bead(vec3 p,vec3 d,bool wet){
+ float s=sign(p.y);
+ vec3 n=normalize(p-vec3(0,s*(R+gap),0));
+ vec2 uv=1.5*n.xz/(max(.15,1.-s*n.y))+s*8.;
+ float cloud=terrain(uv*10.);
+ vec2 grain=uv*142.+.39*vec2(noise2(uv*231.),noise2(uv*213.));
+ float fleck=noise2(grain);
+ float iron=smoothstep(.74,.92,noise2(.34*grain)+.12*(fleck-.5));
+ float pit=smoothstep(.78,.96,fleck);
+ vec3 clay=mix(vec3(.47,.28,.13),vec3(.92,.85,.66),.22+.75*cloud+.12*fleck)*(1.-.48*pit-.39*iron);
+ vec3 ns=normalize(n+.018*(vec3(noise2(uv*72.),fleck,cloud)-.5));
+ float contact=abs(p.y)-h;
+ float ao=.42+.58*smoothstep(-.025,.275,contact);
+ ao*=1.-.52*exp(-abs(contact)*140.);
+ float shade=smoothstep(-.23,.23,length(cross(vec3(0,-s*(R+gap),0)-p,key))-R);
+ if(dot(vec3(0,-s*(R+gap),0)-p,key)<0.)shade=1.;
+ vec3 diffuse=clay*(vec3(.058,.084,.108)+vec3(1.08,.9,.74)*shade*max(0.,dot(ns,key)))*ao;
+ vec3 r=reflect(d,ns);
+ float F=.042+.72*pow(max(0.,1.+dot(d,ns)),5.);
+ vec3 spec=sky(r,.085)*.53*F;
+ spec*=.12+.88*smoothstep(.49,.93,length(cross(vec3(0,-s*(R+gap),0)-p,r))+max(0.,s*r.y));
+ diffuse+=vec3(.048,.13,.14)*exp(-sq((contact-.033)/.042))*max(.0,-s*n.y)*smoothstep(-.4,.65,dot(n.xz,key.xz));
+ return wet?diffuse*vec3(.68,.98,1.07):diffuse+spec;
 }
-vec3 render(vec2 p) {
-    float t=uTime+2.41;
-    float gap=.12+.048*sin(.90*t);
-    vec3 top=vec3(0.,ballRadius+gap,0.),bottom=-top;
-    vec3 ro=vec3(p,2.4), rd=vec3(0.,0.,-1.);
-    float a=ballHit(ro,rd,top),b=ballHit(ro,rd,bottom);
-    float solid=min(a,b); vec3 col=background(p);
-    if(solid<10.) {
-        vec3 n=normalize(ro+solid*rd-(a<b?top:bottom));
-        float wet=1.-smoothstep(.24,.45,abs(p.y));
-        col=porcelain(n,-rd,a<b?12.:5.,wet);
-        col*=.94+.06*smoothstep(.01,.4,abs(p.y)-gap);
-    }
-    float r=neckRadius(p.y,gap);
-    float z=sqrt(max(0.,r*r-p.x*p.x));
-    if(abs(p.y)<gap+.125 && abs(p.x)<r && ro.z-z<solid) {
-        float slope=(neckRadius(p.y+.001,gap)-neckRadius(p.y-.001,gap))/.002;
-        vec3 n=normalize(vec3(p.x,-r*slope,z));
-        vec3 point=vec3(p,z),ray=refract(rd,n,1./1.333);
-        float t1=ballHit(point+.001*ray,ray,top),t2=ballHit(point+.001*ray,ray,bottom);
-        float travel=min(t1,t2);
-        vec3 through=background(p+ray.xy*1.55);
-        if(travel<2.) {
-            vec3 hit=point+ray*(travel+.001);
-            vec3 ballNormal=normalize(hit-(t1<t2?top:bottom));
-            float grazing=smoothstep(0.,.63,abs(dot(ballNormal,ray)));
-            through=mix(through,porcelain(ballNormal,-ray,2.,1.),grazing);
-        }
-        float thick=2.*z;
-        through*=exp(-vec3(3.4,.67,.46)*thick);
-        vec3 reflection=studio(reflect(rd,n));
-        float fres=.036+.86*pow(1.-max(0.,n.z),4.);
-        float strip=exp(-13.*abs(reflect(rd,n).x-.62));
-        col=mix(through,reflection,fres)+.09*reflection+vec3(.30,.40,.37)*strip;
-    }
-    return col;
+vec3 scene(vec3 p,vec3 d){
+ float t=min(sphere(p,d,1.),sphere(p,d,-1.));
+ if(t<3.)return bead(p+t*d,d,false);
+ float window=exp(-sq((d.x+.22+.26*d.y)/.18)-sq((d.y-.04)/.51));
+ vec3 behind=backdrop(p,d)+vec3(.54,.71,.78)*window+vec3(.032,.085,.112)*exp(-sq(d.y/.41));
+ behind*=.12+.88*smoothstep(.04,.26,abs(d.x-.08-.43*d.y));
+ behind+=vec3(.76,.95,1.)*exp(-sq((d.x+.51+.13*d.y)/.053));
+ return mix(sky(d,.008),behind,smoothstep(.22,.54,-d.z));
 }
-void main() {
-    vec2 p=mat2(.985,.174,-.174,.985)*frame()*.76; vec2 dx=vec2(.64/min(uResolution.x,uResolution.y),0.);
-    vec3 col=(render(p-dx-dx.yx)+render(p+dx-dx.yx)+render(p-dx+dx.yx)+render(p+dx+dx.yx))*.25;
-    fragColor=vec4(col,1.);
+vec3 water(vec3 p,vec3 d){
+ vec3 n=normalAt(p);
+ vec3 refl=scene(p,reflect(d,n));
+ float F=.0204+.9796*pow(max(0.,1.+dot(n,d)),5.);
+ d=refract(d,n,1./1.333);
+ vec3 sum=F*refl,weight=vec3(1.-F);
+ for(int j=0;j<3;j++){
+   float solid=min(sphere(p,d,1.),sphere(p,d,-1.));
+   float cap=(h-sign(d.y)*p.y)/max(abs(d.y),.000001);
+   float lo=0.,hi=min(.9,min(solid,cap));
+   vec3 q=p+hi*d;
+   bool hit=solid<=hi && length(q.xz)<=radius(q.y);
+   if(!hit){
+     for(int i=0;i<15;i++){
+       float m=.5*(lo+hi);
+       q=p+m*d;
+       if(length(q.xz)<radius(q.y))lo=m;else hi=m;
+     }
+   }
+   p+=hi*d;
+   weight*=exp(-vec3(3.4,1.12,.86)*hi);
+   if(hit)return sum+weight*bead(p,d,true);
+   n=normalAt(p);
+   vec3 outRay=refract(d,-n,1.333);
+   if(dot(outRay,outRay)>.1){
+     float f=.0204+.9796*pow(max(0.,1.-dot(outRay,n)),5.);
+     sum+=weight*(1.-f)*scene(p,outRay);
+     weight*=f;
+     if(weight.g<.04)break;
+   }
+   d=reflect(d,n);
+ }
+ return sum;
+}
+vec3 sampleRay(vec2 uv){
+ vec2 q=mat2(.966,.259,-.259,.966)*uv*(uCamMode==1?.364:.696);
+ // Orthographic elevation. Bound the wet surface by the contact cylinder,
+ // then minimize squared radial clearance before isolating the front root.
+ float slope=uCamMode==1?.26:.175;
+ vec3 d=normalize(vec3(0,-slope,-1));
+ float y=q.y/(-d.z);
+ vec3 ro=vec3(q.x,y+slope,1.);
+ float t=min(sphere(ro,d,1.),sphere(ro,d,-1.));
+ if(abs(q.x)<c){
+   float zmax=sqrt(max(0.,c*c-q.x*q.x));
+   float low=max(-zmax,(-h-y)/slope),high=min(zmax,(h-y)/slope);
+   if(high>low){
+     float mid=0.;
+     for(int i=0;i<6;i++){
+       float v=clamp(y+mid*slope,-h,h);
+       mid=slope*radius(v)*v/sqrt(b*b-v*v);
+     }
+     low=clamp(mid,low,high);
+     if(q.x*q.x+low*low<sq(radius(y+low*slope))){
+       for(int i=0;i<16;i++){
+         mid=.5*(high+low);
+         if(q.x*q.x+mid*mid<sq(radius(y+mid*slope)))low=mid;else high=mid;
+       }
+       if(high>1.+t*d.z+.000002)return water(vec3(q.x,y+high*slope,high),d);
+     }
+   }
+ }
+ if(t<3.)return bead(ro+t*d,d,false);
+ return backdrop(vec3(q,0),vec3(0,0,-1));
+}
+void main(){
+ setup();
+ vec2 uv=(gl_FragCoord.xy-.5*uResolution)*2./min(uResolution.x,uResolution.y);
+ vec3 col=vec3(0);
+ for(int i=0;i<4;i++)col+=.25*sampleRay(uv+(vec2(i%2,i/2)-.5)/min(uResolution.x,uResolution.y));
+ col=clamp((col*(2.51*col+.03))/(col*(2.43*col+.59)+.14),0.,1.);
+ col=pow(col,vec3(.454545));
+ if(uLightMode==1)col=vec3(dot(col,vec3(.213,.715,.072)));
+ fragColor=vec4(col,1);
 }
