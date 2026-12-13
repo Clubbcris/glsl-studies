@@ -77,7 +77,9 @@ def catalog():
         if count != int(total):
             errors.append(f"{group} lists {total}, found {count}")
     root_gallery = re.findall(r"\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+\.glsl)\)", readme)
-    expected = [(item["title"], item["animation"], item["live"]) for item in studies.values()]
+    compact = "https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/"
+    expected = [(item["title"], compact + key.replace("/", "-") + ".webp", item["live"])
+                for key, item in studies.items()]
     if Counter(root_gallery) != Counter(expected):
         errors.append("Root README previews must match the collection titles, animations and shaders.")
     for missing in sorted(files - {item["path"] for item in studies.values()}):

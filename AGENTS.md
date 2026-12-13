@@ -73,7 +73,7 @@ For automated coverage, see [the repository checker](tools/README.md). Use the f
    - **Never commit** scratch QA scripts, 6-panel contact sheets, temporary GIFs, or external look-development moodboard images (e.g., Seedream reference PNGs) into the repository.
 3. **Update `README.md`**:
    - Increment the total study count on line 3.
-   - Update the collection row in the summary table and add the preview to the full README gallery.
+   - Update the collection row in the summary table and add the 288 × 216 WebP from the readme-previews-v1 release to the root gallery. Keep the 640 × 480 WebP in the collection gallery.
    - Add a three-column gallery entry to the collection README or a linked gallery page. Keep each page to nine studies or fewer. Link the animated release asset and complete fragment. Keep a matching JPEG for offline use.
 4. **Update `credit.md` and `THIRD_PARTY_NOTICES.md`**:
    - Audit every new shader's source code for adapted snippets (Hoskins hash, Narkowicz/Hill ACES, Quilez SDF primitives / `smin` / Voronoi / `normalsSDF`, Jimenez IGN, Appleby MurmurHash3) and list them accurately per file in `credit.md`.
