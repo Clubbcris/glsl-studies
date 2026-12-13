@@ -5,6 +5,9 @@
 precision highp float;
 precision highp int;
 uniform vec2 uResolution;
+uniform float uTime;
+uniform int uCamMode, uLightMode;
+uniform float uOpen;
 out vec4 fragColor;
 
 float hash(vec2 p) {
@@ -41,77 +44,128 @@ float sq(float x) { return x*x; }
 
 float gauss(float x) { return exp(-sq(x)); }
 
-vec3 heightNormal(float height) {
-    return normalize(vec3(-dFdx(height),-dFdy(height),pixel()));
+// Coordinates relative to the mouth, Z out of the splash plate.
+const vec3 mouth=vec3(-.21,.23,.55);
+const vec3 axis=normalize(vec3(.216,-.84,.4970151));
+const vec3 across=vec3(.968492,.249041,0);
+vec2 body(vec3 p){
+    vec3 v=p-mouth;
+    float s=dot(v,axis), r=length(v-s*axis);
+    float shell=max(abs(r-.306)-.008,s);
+    float roll=length(vec2(r-.318,s))-.022;
+    float rib=length(vec2(r-.317,s+.135))-.014;
+    float collar=max(max(r-.354,.310-r),p.z-.052)-.009;
+    return vec2(min(min(shell,roll),min(rib,collar)),s);
 }
+float castShade(vec3 p,vec3 l){
+    float t=.009, a=1.;
+    for(int i=0;i<34;i++){
+        float d=body(p+t*l).x;
+        a=min(a,5.*d/t);
+        if(a<.005 || t>1.65)break;
+        t+=max(d,.003);
+    }
+    return clamp(a,0.,1.);
+}
+// Narkowicz ACES fit, see THIRD_PARTY_NOTICES.md
+vec3 film(vec3 x){
+    return sqrt(clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.));
+}
+void main(){
+    float a=6.2831853*fract(uTime/3.);
+    float scale=uCamMode==1?.445:1.;
+    vec2 uv=(2.*gl_FragCoord.xy-uResolution)*scale/min(uResolution.x,uResolution.y);
+    vec3 eye=normalize(vec3(.25,-.12,1.)), right=normalize(cross(vec3(0,1,0),eye));
+    vec3 up=cross(eye,right);
+    vec3 o=uv.x*right+uv.y*up+eye*1.2;
+    if(uCamMode==1)o.xy+=vec2(-.26,.207);
+    float end=o.z/eye.z,t=0.;
+    for(int i=0;i<96;i++){
+        float d=body(o-t*eye).x;
+        if(d<.00016 || t>=end)break;
+        t+=d;
+    }
+    bool pipe=t<end;
+    vec3 p=o-min(t,end)*eye;
+    vec3 v=p-mouth;
+    float s=dot(v,axis);
+    vec3 radial=v-axis*s;
+    float r=length(radial);
+    const vec2 k=vec2(1,-1);
+    const float h=.00035;
+    vec3 n=vec3(0,0,1);
+    if(pipe)n=normalize(k.xyy*body(p+h*k.xyy).x+k.yyx*body(p+h*k.yyx).x+
+                       k.yxy*body(p+h*k.yxy).x+k.xxx*body(p+h*k.xxx).x);
+    float lap=p.x-.76;
 
-vec3 studio(vec3 n,float rough) {
-    vec3 r=reflect(vec3(0.,0.,-1.),n);
-    float strip=gauss((r.x+.48*r.y+.32)/(.08+.42*rough));
-    float window=smoothstep(-.18-rough,.05+rough,r.y+.43*r.x);
-    float warm=gauss((r.y+.2*r.x+.40)/(.12+.26*rough));
-    return vec3(.14,.17,.21)+window*vec3(.52,.58,.64)+strip*vec3(.85,.91,.97)+warm*vec3(.57,.37,.19);
-}
-
-vec3 copper(vec3 n,float oxide,float grain) {
-    vec3 metal=vec3(.68,.355,.228)*(.32+.62*studio(n,.36));
-    metal*=.85+.20*grain;
-    vec3 crust=mix(vec3(.09,.31,.25),vec3(.52,.73,.58),grain);
-    return mix(metal,crust,clamp(oxide,0.,1.));
-}
-vec3 study(vec2 p) {
-    vec2 q=rotate(-.055)*p;
-    float weather=fbm(q*5.), grains=fbm(q*70.);
-    float run=.36-q.y;
-    float fan=.16+.30*smoothstep(.0,1.35,run);
-    float wander=.072*sin(3.*run)+.028*sin(8.*run);
-    float x=q.x+.32-wander;
-    float flow=fbm(vec2((x+.02*sin(8.*q.y))*16.,q.y*2.6));
-    float trickle=fbm(vec2(x*51.+1.6*sin(3.1*q.y),q.y*3.3));
-    float shelf=smoothstep(-.17,.05,run);
-    float wet=shelf*(1.-smoothstep(fan*.49,fan*1.39,abs(x)+.12*(flow-.5)));
-    // Two drainage lines leave opposite points of the lower lip, then feather into the wash.
-    float edgeFlow=gauss((abs(x+.024)-fan*.64)/(.023+.025*smoothstep(0.,1.,run)));
-    float trace=wet*(.16+.48*flow+.45*trickle+.12*weather+.22*edgeFlow);
-    // Repeated wetting leaves channels of exposed brown copper between pale crusts.
-    float streak=smoothstep(.38,.83,trace+.19*(grains-.5));
-    float margin=gauss((abs(x)-fan*.84)/.083)*shelf;
-    float lap=q.x-.81-.045*q.y;
-    float standing=.09*gauss(lap/.050)+.025*gauss((lap-.070)/.028);
-    float dents=.0034*fbm(q*13.)+.0003*grains;
-    vec3 n=heightNormal(standing+dents+.005*streak);
-    float general=smoothstep(.68,.85,weather+.15*grains+.21*gauss(lap/.14));
-    vec3 col=copper(n,max(streak,general*.70),.51*flow+.49*grains);
-    col*=.65+.20*weather+.17*gauss((q.x+.2*q.y+.5)/.74)+.15*streak;
-    col+=vec3(.06,.14,.12)*streak*trickle;
-    float ledge=gauss((length((q-vec2(-.29,.31))/vec2(.32,.12))-.69)/.63);
-    col*=1.-.40*ledge;
-    col=mix(col,vec3(.12,.20,.15),.32*margin*(1.-streak));
-    col*=1.-.32*gauss((lap-.053)/.019);
-    // Oblique drain barrel projects from above the plate. The lip is an elliptical annulus.
-    vec2 pipe=rotate(-.28)*(q-vec2(-.36,.38));
-    float width=.265;
-    float side=abs(pipe.x)-width;
-    float cut=length(vec2(pipe.x/width,pipe.y/.107));
-    float barrel=inside(side)*smoothstep(-.012,.012,pipe.y);
-    float shadow=exp(-max(0.,pipe.x-width-.047)/.073)*smoothstep(.0,.16,pipe.y)*smoothstep(.24,.29,pipe.x);
-    col*=1.-.36*shadow;
-    float nx=clamp(pipe.x/width,-1.,1.);
-    vec3 tubeN=normalize(vec3(nx,.15,sqrt(max(.001,1.-nx*nx))));
-    float tubeWeather=fbm(pipe*vec2(14.,4.));
-    float tarnish=smoothstep(.48,.79,tubeWeather+.10*grains+.12*abs(nx));
-    vec3 tube=copper(tubeN,tarnish,.45*tubeWeather+.55*grains);
-    tube*=.76+.24*sqrt(max(0.,1.-nx*nx))+.13*gauss((nx+.52)/.23);
-    float bead=gauss((pipe.y-.14)/.035);
-    tube+=bead*vec3(.16,.116,.064)-.11*gauss((pipe.y-.10)/.015);
-    col=mix(col,tube,barrel);
-    vec3 lip=copper(normalize(vec3(nx,-.53,1.)),.58*tarnish,grains)+.13*gauss((cut-.99)/.048);
-    col=mix(col,lip,inside(cut-1.08));
-    vec3 bore=mix(vec3(.037,.040,.03),vec3(.27,.155,.083),smoothstep(-.074,.082,pipe.y)*(.58+.39*tubeWeather));
-    return mix(col,bore,inside(cut-.86));
-}
-
-void main() {
-    vec2 position=(2.0*gl_FragCoord.xy-uResolution)/max(1.0,min(uResolution.x,uResolution.y));
-    fragColor=vec4(clamp(study(position),0.0,1.0),1.0);
+    if(!pipe)n=normalize(vec3(.136*lap/.002401*gauss(lap/.049)+.044*(lap-.064)/.000484*gauss((lap-.064)/.022),0,1));
+    vec3 front=cross(axis,across);
+    float angle=atan(dot(radial,across),dot(radial,front)+1.e-7);
+    vec2 q=pipe?vec2(.313*angle,s+.65*(r-.314)):p.xy;
+    // Crossfade the two unwraps before the cut on the underside.
+    float w=pipe?1.-smoothstep(-3.10,-1.96,angle):0.;
+    vec2 b=q+vec2(.313*6.2831853,0);
+    float cloud=mix(fbm(q*3.65+3.),fbm(b*3.65+3.),w);
+    float grit=mix(fbm(q*103.),fbm(b*103.),w);
+    float scalePit=mix(noise(rotate(.43)*q*286.),noise(rotate(.43)*b*286.),w);
+    float mottled=mix(fbm(q*22.+cloud*2.),fbm(b*22.+cloud*2.),w);
+    float age=.52*cloud+.31*mottled+.17*grit;
+    // The lower edge of the flashing is the source of the wall stain.
+    float run=.49-p.y;
+    float x=p.x+.36+.083*(fbm(p.xy*vec2(3.,2.))-.5)+.013*(mottled-.5);
+    float fan=.21+.22*smoothstep(0.,1.68,run);
+    float lane=x/fan;
+    float channel=fbm(vec2(lane*6.,p.y*.8));
+    float fine=fbm(vec2(x*81.,p.y*3.4));
+    float wash=smoothstep(-.38,.04,run)*(1.-smoothstep(.62,1.4,abs(lane)+.39*(cloud-.5)));
+    float branch=x-.064*(noise(vec2(p.y*3.1,1.))-.5);
+    float thread=gauss((branch+.142)/.025)+.84*gauss((branch-.079)/.054)
+                 +.71*gauss((lane-.79)/.089)+.56*gauss((lane+.95)/.067);
+    float pooling=fbm(vec2(10.*x,3.4*p.y)+3.);
+    float water=wash*(.52+1.45*(channel-.5)+.77*(fine-.5)+.39*thread
+                      +.87*(pooling-.5)-.105*run);
+    // Intermittent seepage also leaves a thin tide mark beyond the main catchment.
+    water+=.26*gauss((lane-1.19+.14*(cloud-.5))/.06)*smoothstep(.31,.77,run);
+    float joint=gauss((r-.364)/.078)+gauss((lap+.063)/.043)+.55*gauss((lap-.091)/.031);
+    float dose=age+.163*joint+.056*(fine-.5)-.023;
+    dose=mix(dose,.49+.72*(age-.5),wash*.86)+.304*water;
+    float rolled=gauss(s/.033)+gauss((s+.135)/.018);
+    if(pipe)dose=age+.125*smoothstep(.25,.7,dot(normalize(radial),vec3(0,-1,-1)))+.064-.083*rolled;
+    float patina=smoothstep(.56,.658,dose+.055*(scalePit-.5));
+    float salt=smoothstep(.67,.852,dose+.15*(grit-.5)+.08*(scalePit-.5));
+    float pit=smoothstep(.69,.91,scalePit+.23*(mottled-.5));
+    float relief=.006*cloud+.002*mottled+.00028*grit+.00065*patina+.00045*salt-.000085*pit;
+    vec2 grad=clamp(vec2(dFdx(relief),dFdy(relief))/(pixel()*scale),-.32,.32);
+    vec3 bump=grad.x*right+grad.y*up;
+    vec3 N=normalize(n-(bump-dot(n,bump)*n));
+    vec3 l=normalize(vec3(-.62+.56*sin(a),.68+.21*cos(a),1.));
+    if(uLightMode==2)l=normalize(vec3(-1.,.28+.29*cos(a),.24+.12*sin(a)));
+    if(uLightMode==3)l=normalize(vec3(.89,.58+.38*cos(a),-.26+.2*sin(a)));
+    float shadow=castShade(p+.002*n,l);
+    if(!pipe && l.x<0.)shadow*=.28+.72*smoothstep(.03,.14,abs(lap-.058)+max(lap,0.)*max(l.z,.0)/(-l.x));
+    float ao=pipe?.58+.42*smoothstep(.0,.19,p.z):.25+.75*smoothstep(.0,.31,body(p).x);
+    if(!pipe)ao*=1.-.67*gauss((lap-.047)/.025);
+    float bore=pipe?(1.-smoothstep(.298,.303,r))*(1.-smoothstep(-.047,-.004,s)):0.;
+    ao*=mix(1.,.012+.17*exp(10.*s),bore);
+    vec3 R=reflect(-eye,N);
+    vec3 lookup=normalize(R+.39*p);
+    float box=gauss((lookup.x-l.x)/.32)*gauss((lookup.y-l.y)/.63)*smoothstep(-.1,.5,R.z);
+    float strip=gauss((R.x-.74)/.17)*gauss((R.y+.05)/.69);
+    float sky=smoothstep(.08,.46,R.y);
+    float nl=max(0.,dot(l,N))*shadow;
+    vec3 env=vec3(.056,.063,.084)+sky*vec3(.38,.46,.56)+vec3(1.,.91,.81)*box*1.68*shadow+
+             vec3(.94,.83,.74)*strip+.34*vec3(.7,.33,.14)*gauss((R.y+.64)/.19);
+    float brush=mix(noise(q*vec2(6,411)),noise(b*vec2(6,411)),w);
+    float polish=clamp(.81-1.34*age+.35*rolled*float(pipe)+.11*(grit-.5),.065,1.);
+    polish*=1.+.27*(brush-.5);
+    env*=.48+.52*shadow;
+    vec3 metal=vec3(.91,.392,.21)*env*polish+vec3(.081,.024,.013)*(.18+nl);
+    vec3 mineral=mix(vec3(.012,.072,.061),vec3(.104,.34,.267),salt);
+    mineral=mix(mineral,vec3(.34,.53,.40),smoothstep(.821,.99,dose+.2*(grit-.5)));
+    vec3 crust=mineral*(.46+.77*nl+.31*N.y)*(.68+.62*grit)+.024*env;
+    vec3 color=mix(metal,crust,patina)*ao*(1.-.24*pit);
+    color*=1.-.26*dot(uv,uv)/(1.+dot(uv,uv));
+    color=film(color+.002);
+    if(uLightMode==1)color=vec3(dot(color,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(color,1.);
 }

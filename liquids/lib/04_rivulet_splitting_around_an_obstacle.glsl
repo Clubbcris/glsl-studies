@@ -7,11 +7,15 @@ precision highp float;
 uniform vec2 uResolution;
 uniform float uTime;
 out vec4 fragColor;
-const float PI=3.14159265;
-vec2 frame() {
-    return (2.*gl_FragCoord.xy-uResolution)/min(uResolution.x,uResolution.y);
-}
 
+precision highp int;
+uniform int uCamMode,uLightMode;
+uniform float uOpen;
+const float TAU=6.2831853;
+float phase,px;
+vec3 L;
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
 float hash(vec2 p) {
     vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
     q+=dot(q,q.yzx+33.33);
@@ -29,91 +33,123 @@ float terrain(vec2 p) {
            .06*noise2(m*m*m*p-8.3);
 }
 
-// Signed banks of two unequal flow paths, measured in the plane of the slab.
-float banks(vec2 p) {
-    float bend=.12*sin(3.3*p.y+.7)+.085*p.y;
-    float split=exp(-pow(abs(p.y+.01)/.51,2.6));
-    float axis=mix(bend,-.12*p.y,split);
-    float left=abs(p.x-axis+.396*split)-(.158+.027*sin(5.*p.y+1.));
-    float right=abs(p.x-axis-.367*split)-(.094+.027*cos(4.*p.y));
-    float pool=length((p-vec2(.01,.01))/vec2(.365,.447))-1.;
-    return min(min(left,right),.25*pool)+.021*(terrain(vec2(14.,8.)*p)-.5);
+// Longitudinal coordinate is positive uphill. The broader west bypass takes more discharge.
+float axis(float y){return .10*sin(4.*y+.27)-.026-.48*y*bell(y/.51);}
+float spread(float y){return exp(-pow(abs((y+.035)/.525),2.43));}
+float radius(vec2 p){
+    vec2 q=vec2(p.x+.115*p.y,p.y-.08*p.x)/vec2(.325,.382);
+    q.x*=1.+.115*q.y;
+    return pow(pow(abs(q.x),2.38)+pow(abs(q.y),2.38),1./2.38)
+        +.16*(terrain(p*4.+8.)-.5)+.035*(terrain(21.*p)-.5);
 }
-float flowHeight(vec2 p,float t) {
-    float d=banks(p);
-    float full=1.-smoothstep(-.065,.007,d);
-    float phase=35.*p.y+11.*p.x*p.x+4.*sin(6.*p.x+2.*p.y)+5.2*t;
-    float ripples=(sin(phase)+.38*sin(1.83*phase+2.4*p.x))*.006;
-    float meniscus=.023*exp(-abs(d+.016)/.018);
-    return full*(.031+ripples)+meniscus;
+float banks(vec2 p){
+    float y=p.y,x=p.x-axis(y);
+    float w=.221+.022*sin(6.*y+1.4)+.016*sin(11.*y-.5);
+    return abs(x+.034*spread(y))-w-.355*spread(y)
+        +.079*(terrain(p*vec2(5.,3.)+19.)-.5)+.013*(terrain(p*24.)-.5);
 }
-vec3 granite(vec2 p) {
-    float fold=.13*terrain(4.*p)+.045*noise2(18.*p);
-    float bedding=terrain(vec2(3.,13.)*vec2(p.x,p.y+.41*p.x+fold));
-    float pits=noise2(132.*p);
-    float mica=smoothstep(.69,.91,pits)*noise2(55.*p);
-    float crack=abs(sin(7.*(p.y+.28*p.x+fold)+1.5*terrain(2.*p)));
-    vec3 col=mix(vec3(.32,.265,.19),vec3(.72,.63,.47),bedding);
-    col*=.79+.27*noise2(47.*p)+.14*pits;
-    col*=.89+.11*smoothstep(.006,.037,crack)*(.55+.45*noise2(8.*p));
-    return col+vec3(.18,.15,.10)*mica;
+float path(float y,float lane){
+    float edge=axis(y)-.034*spread(y)+sign(lane)*(.221+.022*sin(6.*y+1.4)+.016*sin(11.*y-.5)+.355*spread(y));
+    float inside=mix(axis(y),-.115*y,spread(y))+sign(lane)*.346*exp(-pow(abs(y/.405),2.85));
+    return mix(inside,edge,abs(lane));
 }
-vec3 pebble(vec2 p,vec2 center,vec2 axes,float angle,float seed,vec3 under) {
-    mat2 rot=mat2(cos(angle),sin(angle),-sin(angle),cos(angle));
-    vec2 q=rot*(p-center)/axes;
-    float radial=length(q)+.056*(terrain(3.4*q+seed)-.5);
-    float aa=max(.001,fwidth(radial));
-    float shadow=length(rot*(p-center-vec2(.035,-.048)*axes.x/.32)/(axes*1.07));
-    under*=.52+.48*smoothstep(.74,1.18,shadow);
-    float cap=sqrt(max(0.,1.-radial*radial));
-    vec2 xy=transpose(rot)*(q*vec2(.85,1.08));
-    vec3 n=normalize(vec3(xy,1.22*cap+.01));
-    vec2 tex=q+vec2(.44,-.34)*cap;
-    float grain=terrain(tex*7.+seed);
-    float quartz=abs(sin(4.*tex.y+2.7*tex.x+2.*terrain(3.*tex+seed)));
-    float seam=(1.-smoothstep(.018,.068,quartz))*(.45+.55*noise2(38.*tex));
-    vec3 mineral=mix(vec3(.155,.168,.162),vec3(.46,.41,.32),grain);
-    mineral+=vec3(.32,.29,.21)*seam+.095*(noise2(76.*tex)-.5);
-    float light=max(0.,dot(n,normalize(vec3(-.48,.59,.66))));
-    vec3 rock=mineral*(.55+.86*light)*mix(.66,1.,smoothstep(.02,.47,cap));
-    rock+=vec3(.21,.23,.21)*pow(max(dot(n,normalize(vec3(-.23,.35,.91))),0.),19.);
-    return mix(under,rock,1.-smoothstep(1.-aa,1.+aa,radial));
+// Periodic noise advected downhill in curved stream coordinates
+float drift(vec2 p,float count){
+    float v=p.y*count,f=fract(v); v=floor(v);
+    return mix(noise2(vec2(p.x,mod(v,count))),noise2(vec2(p.x,mod(v+1.,count))),f*f*(3.-2.*f));
 }
-void main() {
-    vec2 p=frame(); p=mat2(.955,-.296,.296,.955)*p;
-    p.y=p.y*1.16+.035; float t=uTime+1.7;
-    float d=banks(p),aa=max(fwidth(d),.0015);
-    vec2 e=vec2(.0025,0.);
-    vec2 slope=vec2(flowHeight(p+e,t)-flowHeight(p-e,t),
-                    flowHeight(p+e.yx,t)-flowHeight(p-e.yx,t))/.005;
-    vec3 n=normalize(vec3(-slope,1.));
-    vec3 ray=reflect(normalize(vec3(.07,.39,-.92)),n);
-    vec3 bed=granite(p)*mix(.52,1.,smoothstep(.00,.09,d));
-    vec3 water=granite(p-.055*n.xy)*vec3(.66,.77,.74);
-    float trees=smoothstep(.30,.67,terrain(ray.xy*vec2(5.,7.)+3.));
-    vec3 reflected=mix(vec3(.18,.27,.22),vec3(.72,.84,.85),trees);
-    water=mix(water,reflected,.16+.45*pow(1.-abs(dot(n,normalize(vec3(-.07,-.39,.92)))),2.));
-    water+=vec3(.65,.65,.54)*pow(max(dot(ray,normalize(vec3(-.37,.58,.72))),0.),48.);
-    float trace=pow(.5+.5*sin(61.*p.x+4.*sin(5.*p.y)+5.*terrain(p*9.+vec2(0,.9*t))),8.);
-    water+=.055*trace*(1.-smoothstep(-.10,0.,d));
-    // Small bubbles follow each bypass rather than crossing the obstacle.
-    float foam=0.;
-    for(int i=0;i<16;i++) {
-        float id=float(i),side=i<7?1.:-1.;
-        float y=1.68-3.36*fract(.15*t+hash(vec2(id,18.)));
-        float fork=exp(-pow(abs(y+.01)/.51,2.6));
-        float x=mix(.12*sin(3.3*y+.7)+.085*y,-.12*y,fork);
-        x+=fork*(side>0.?.367:-.396)+.108*(hash(vec2(id,5.))-.5);
-        float rr=.004+.006*hash(vec2(id,17.));
-        vec2 local=p-vec2(x,y);
-        float bubble=abs(length(local)-rr);
-        foam=max(foam,(1.-smoothstep(rr*.19,rr*.38+aa,bubble))*(.25+.48*fork));
+float surface(vec2 p){
+    float y=p.y,d=banks(p),r=(radius(p)-1.)*.34;
+    float side=smoothstep(-.12,.12,p.x-axis(y))*2.-1.;
+    float x=p.x-mix(path(y,-.55),path(y,.55),.5+.5*side);
+    float s=y/3.6+phase+.026*side*x*sin(5.*y)+.021*x*x;
+    float a=drift(vec2(9.*x,s),14.);
+    float b=drift(vec2(22.*x+2.*a,s+.016*a),31.);
+    float wave=(a-.5)*.019+(b-.5)*.007+.002*sin(TAU*11.*s+4.*a+2.*b);
+    // Converging surface disturbances below the lee of the stone.
+    float wake=bell((y+.58)/.23)*bell((p.x-axis(y))/.17);
+    wave+=.006*wake*(drift(vec2(14.*x+2.*b,s+.013*a+.036*sqrt(.001+sq(p.x-axis(y)))),42.)-.5);
+    float runup=.023*bell((y-.39)/.16)*bell(p.x/.23);
+    return smoothstep(-.012,.104,-d)*(.036+wave+runup+.019*exp(-max(0.,r)/.034))
+           +.007*bell((d+.016)/.018);
+}
+vec3 sky(vec3 v){
+    float gap=terrain(v.xy*2.7+12.)+.17*v.z-.41*v.x-.18*v.y;
+    return mix(vec3(.056,.088,.069),vec3(1.28,1.98,2.6),smoothstep(.48,.77,gap))
+        +vec3(10.,8.,6.)*pow(max(0.,dot(v,L)),76.);
+}
+float sun(vec2 p){return .16+.84*smoothstep(.29,.62,terrain(p*1.68+2.)+.26*bell(length(p)/.75));}
+vec3 slab(vec2 p,float wet,vec2 refr){
+    float coarse=terrain(p*3.7);
+    vec2 q=p+refr+.105*coarse+.005*terrain(34.*p);
+    float feld=terrain(q*35.),grain=noise2(q*139.);
+    float mica=smoothstep(.58,.79,feld*.6+grain*.4);
+    float seam=abs(q.y+.48*q.x+.33*terrain(q*2.)-.84);
+    float crack=1.-smoothstep(.001,.009,seam);
+    float h=.022*coarse+.006*feld+.0013*grain-.004*crack;
+    vec3 n=normalize(vec3(-dFdx(h),-dFdy(h),px+length(refr)*.5));
+    vec3 c=mix(vec3(.076,.062,.058),vec3(.49,.406,.31),coarse);
+    c*= (.48+feld*.73+.37*grain)*(1.-.82*mica)*(1.-.78*crack);
+    c+=vec3(.38)*smoothstep(.72,.86,grain)*feld;
+    c*=.77+.42*smoothstep(.28,.68,feld);
+    c*=mix(vec3(1.),vec3(.32,.39,.405),wet);
+    float shadow=smoothstep(.8,1.14,radius(p-.235*mat2(.914,-.406,.406,.914)*L.xy));
+    return c*(vec3(.19,.25,.33)+vec3(1.22,1.,.73)*max(0.,dot(n,L))*sun(p)*shadow);
+}
+vec3 stone(vec2 p,float r){
+    float z=sqrt(max(.0001,1.-r*r));
+    vec2 q=p+vec2(.07,-.13)*z;
+    float grit=terrain(q*29.),fine=noise2(q*167.);
+    float vein=q.y-.46*q.x+.058*terrain(q*8.)+.008*grit+.036;
+    float band=1.-smoothstep(.006,.014,abs(vein)+.018*(grit-.5)+.005*(fine-.5));
+    band+=.48*bell((vein-.024+.013*terrain(q*15.))/.003);
+    float h=.202*z+.018*terrain(q*7.)+.002*grit+.00036*fine+.0004*band;
+    vec3 n=normalize(vec3(-dFdx(h),-dFdy(h),px));
+    vec3 c=mix(vec3(.018,.025,.031),vec3(.113,.112,.095),terrain(q*9.));
+    c=mix(c,vec3(.53,.44,.34)*(.18+grit+.4*fine),band);
+    c*=.36+.71*grit+.56*fine;
+    c+=.09*smoothstep(.77,.95,fine)*grit;
+    c*=vec3(.2,.29,.43)+vec3(1.25,1.,.75)*max(dot(n,L),0.)*sun(p);
+    vec3 v=reflect(vec3(0,0,-1),n);
+    return (c+.011*sky(v)+.24*pow(max(0.,dot(v,L)),12.))*(.24+.76*smoothstep(.08,.6,z));
+}
+vec3 bubbles(vec2 p,vec3 c){
+    for(int i=0;i<36;i++){
+        float id=float(i),y=3.6*(.5-fract(phase+hash(vec2(id,5.))));
+        float lane=(i<22?-1.:1.)*(.36+.26*hash(vec2(id,6.)));
+        float rad=.003+.01*sq(hash(vec2(id,7.)));
+        vec2 q=(p-vec2(path(y,lane),y))/rad;
+        float r=length(q);
+        float alpha=1.-smoothstep(.91,1.05+px/rad,r);
+        vec3 gas=c*.42+vec3(.55,.7,.77)*(bell((r-.81)/.19)*(.48-.32*q.y)+2.*bell(length(q-vec2(-.29,.38))/.32));
+        c=mix(c,gas,alpha*min(1.,rad/px));
     }
-    water=mix(water,vec3(.84,.87,.77),foam);
-    vec3 col=mix(bed,water,1.-smoothstep(-aa,aa,d));
-    col=pebble(p,vec2(.024,.01),vec2(.32,.395),-.38,1.4,col);
-    col=pebble(p,vec2(-.65,.55),vec2(.097,.064),.58,8.,col);
-    col=pebble(p,vec2(.61,-.56),vec2(.053,.084),.8,14.,col);
-    col=pebble(p,vec2(.52,-.64),vec2(.032,.037),-.3,20.,col);
-    fragColor=vec4(col,1.);
+    return c;
+}
+// Filmic curve by Krzysztof Narkowicz, see THIRD_PARTY_NOTICES.md.
+void main(){
+    phase=fract(uTime/3.);
+    L=normalize(uLightMode==2?vec3(-1,.24,.19):uLightMode==3?vec3(.2,1,.46):vec3(-.58,.56,.78));
+    vec2 uv=(2.*gl_FragCoord.xy-uResolution)/uResolution.y;
+    px=2./uResolution.y;
+    if(uCamMode==1){uv=uv*.43+vec2(-.395,.21);px*=.43;}
+    vec2 p=mat2(.914,-.406,.406,.914)*uv*vec2(1.,1.16);
+    float d=banks(p),r=radius(p);
+    vec2 e=vec2(.0028,0.);
+    vec3 n=normalize(vec3(surface(p-e)-surface(p+e),surface(p-e.yx)-surface(p+e.yx),.0056));
+    n.xy=mat2(.914,.406,-.406,.914)*n.xy;
+    vec3 v=reflect(normalize(vec3(-.09,.34,-1)),n);
+    float wet=1.-smoothstep(-.01,.105,d+.09*(terrain(p*10.)-.5));
+    vec3 bed=slab(p,wet,-.052*mat2(.914,-.406,.406,.914)*n.xy*smoothstep(0.,.045,-d));
+    float ao=.21+.79*smoothstep(.97,1.32,r);
+    float glint=bell((d+.009)/.004)*(.3+.7*terrain(p*13.));
+    vec3 water=bed*vec3(.52,.85,.86)*ao+sky(v)*(.049+.6*pow(max(0.,1.-n.z),3.))*ao;
+    water+=vec3(.13,.16,.21)*glint;
+    water=bubbles(p,water);
+    vec3 c=mix(bed,water,1.-smoothstep(-px,px,d));
+    c=mix(c,stone(p,r),1.-smoothstep(1.-px*3.,1.+px*3.,r));
+    c*=max(.38,1.2-.27*dot(uv,uv));
+    c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(sqrt(c),1.);
 }

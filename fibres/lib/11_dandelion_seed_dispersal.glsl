@@ -15,12 +15,12 @@ precision highp int;
 //   - Botanical architecture (Taraxacum officinale):
 //     1. Close stationary seed head: slender curved herbaceous scape rising
 //        from dark rippled pond water, 12 reflexed green-bronze involucre
-//        bracts, pitted creamy-ochre receptacle dome, and 44 golden-angle
+//        bracts, pitted creamy-ochre receptacle dome, and 108 golden-angle
 //        phyllotactic florets (fluted achene + slender beak + flaring silky
 //        pappus umbrella) with a leeward release gap on the +X side.
 //     2. Sideways drifting seed: a detached pappus-achene diaspore sailing
-//        across the dark water on a seamless 3.0s wind loop, maintaining one
-//        stationary head and one drifting seed in frame across the cycle.
+//        across the dark water on a seamless 3.0s wind loop, with the next
+//        release blended in at the socket after the previous fruit exits.
 //   - Primary references:
 //     * Cummins et al. (2018), "A separated vortex ring underlies the flight
 //       of the dandelion", Nature 562 — porous pappus filament spacing & drag.
@@ -89,9 +89,9 @@ const float WATER_Y  = -0.34;
 const vec3  HEAD_POS = vec3(-0.38, 0.17, 0.02);
 const float HEAD_R   = 0.056;
 
-const int   NUM_HEAD_SEEDS  = 44;
-const int   HEAD_FIL_COUNT  = 14;
-const int   DRIFT_FIL_COUNT = 36;
+const int   NUM_HEAD_SEEDS  = 108;
+const int   HEAD_FIL_COUNT  = 64;
+const int   DRIFT_FIL_COUNT = 96;
 const float NEAR_Z   = 0.08;
 
 // -----------------------------------------------------------------------------
@@ -148,48 +148,26 @@ float smin(float a, float b, float k) {
 // Seamless 3.0s Wind & Release Choreography
 // -----------------------------------------------------------------------------
 float getLoopPhase(float t) {
-    return fract(t / 3.0 + 0.12);
+    return fract(t / 3.0 + 0.054);
 }
 
 vec3 getHeadCenter(float phase, float openAmt) {
-    float sway = 0.014 * sin(TAU * phase) + 0.005 * sin(2.0 * TAU * phase + 0.9);
+    float sway = 0.009 * sin(TAU * phase) + 0.005 * sin(2.0 * TAU * phase + 0.9);
     float gust = openAmt * 0.012 * (0.5 + 0.5 * sin(TAU * phase + 0.4));
     return HEAD_POS + vec3(sway + gust, -0.003 * abs(sway) * 10.0, 0.005 * cos(TAU * phase));
 }
 
 void evalDriftingSeedPose(float s, float phase, float openAmt,
                           out vec3 acheneBase, out vec3 axis, out float pappusFlare, out float vis) {
-    float headX = HEAD_POS.x + 0.16;
-    float x;
-    if (s < 0.0) {
-        float u = clamp((s + 0.07) / 0.07, 0.0, 1.0);
-        u = u * u * (3.0 - 2.0 * u);
-        x = mix(headX, -0.02, u);
-    } else if (s < 0.87) {
-        float u = s / 0.87;
-        x = mix(-0.02, 0.72, u) + 0.025 * sin(u * PI);
-    } else {
-        float u = clamp((s - 0.87) / 0.13, 0.0, 1.0);
-        x = mix(0.72, 1.42, u * u * 0.6 + 0.4 * u);
-    }
-
-    float arch = -0.135 * sin(clamp(s, 0.0, 1.0) * PI);
-    float flutter = 0.014 * sin(TAU * phase * 2.0 + s * 4.0);
-    float y = 0.20 + arch + flutter + 0.06 * max(s - 0.75, 0.0);
-    if (s < 0.0) {
-        float u = clamp((s + 0.07) / 0.07, 0.0, 1.0);
-        float sm = u * u * (3.0 - 2.0 * u);
-        y = mix(HEAD_POS.y + 0.04, 0.20, sm) + flutter * sm;
-    }
-    float z = 0.06 + 0.09 * sin(clamp(s, 0.0, 1.0) * PI * 0.9);
-
-    float tiltX = 0.26 + 0.16 * sin(clamp(s, 0.0, 1.0) * PI) + 0.06 * sin(TAU * phase);
-    float tiltZ = 0.14 * cos(TAU * phase + 0.7);
-    axis = normalize(vec3(tiltX, 0.95, tiltZ));
-
-    acheneBase = vec3(x, y - 0.13, z);
-    pappusFlare = mix(0.96, 1.10, smoothstep(-0.05, 0.18, s)) + 0.14 * openAmt;
-    vis = smoothstep(-0.07, -0.01, s) * (1.0 - smoothstep(0.92, 1.0, s));
+    vec3 hc=getHeadCenter(phase,openAmt);
+    float a=TAU*s;
+    vec3 socket=normalize(vec3(.92,.25,.32));
+    float turn=smoothstep(.035,.29,s);
+    axis=normalize(mix(socket,vec3(.20+.19*sin(2.*a+.9)+.11*openAmt,1.,.18+.15*sin(a)),turn));
+    acheneBase=hc+socket*.052+vec3(.71*s+.066*sin(a)+.13*s*s*s,
+        .049*sin(a)-.155*s,.82*sin(2.28*s)*smoothstep(0.,.23,s));
+    pappusFlare=1.04+.045*sin(2.*a)+.09*openAmt;
+    vis=smoothstep(0.,.05,s)*(1.-smoothstep(.92,1.,s));
 }
 
 // -----------------------------------------------------------------------------
@@ -209,21 +187,21 @@ void getHeadSeedTransform(int idx, vec3 headC, float phase, float openAmt,
                           out vec3 basePos, out vec3 dir, out float missing) {
     float fi = float(idx);
     float frac = (fi + 0.5) / float(NUM_HEAD_SEEDS);
-    // Stop above the reflexed bract collar (yLocal >= -0.22)
-    float yLocal = mix(0.95, -0.22, frac);
+    // Stop above the reflexed bract collar (yLocal >= -0.72)
+    float yLocal = mix(1.0, -0.72, frac);
     float rHoriz = sqrt(max(1.0 - yLocal * yLocal, 0.0));
     float az = fi * GOLDEN + 0.35;
     vec3 nDir = normalize(vec3(rHoriz * cos(az), yLocal, rHoriz * sin(az)));
 
     missing = 0.0;
-    if (nDir.x > 0.68 && nDir.y > -0.10 && abs(nDir.z) < 0.56) {
+    if (dot(nDir,normalize(vec3(.92,.25,.32))) > .79 + .06*sin(fi)) {
         missing = 1.0;
     }
 
-    float lean = smoothstep(0.25, 0.72, nDir.x) * (0.14 + 0.24 * openAmt);
+    float lean = smoothstep(0.25, 0.72, nDir.x) * (0.036 + 0.08 * openAmt);
     float sway = 0.030 * sin(TAU * phase + fi * 1.3) * (0.4 + 0.6 * max(nDir.x, 0.0));
     dir = normalize(nDir + vec3(lean + sway, 0.03 * openAmt, 0.02 * cos(TAU * phase + fi)));
-    basePos = headC + nDir * (HEAD_R * 0.94);
+    basePos = headC + nDir * (HEAD_R * .915 / length(nDir / vec3(1.,.86,1.)));
 }
 
 float waterHeight(vec2 xz, float phase, vec2 stemEntryXZ) {
@@ -259,22 +237,22 @@ vec3 waterNormal(vec2 xz, float phase, vec2 stemEntryXZ) {
 
 float receptaclePitField(vec3 uDir) {
     // Fast O(1) window around the matching phyllotactic index using trig recurrence
-    float yCl = clamp(uDir.y, -0.26, 0.97);
-    float fiEst = ((0.95 - yCl) / 1.17) * float(NUM_HEAD_SEEDS) - 0.5;
+    float yCl = clamp(uDir.y, -0.72, 1.0);
+    float fiEst = ((1.0 - yCl) / 1.72) * float(NUM_HEAD_SEEDS) - 0.5;
     int iCenter = int(clamp(floor(fiEst + 0.5), 0.0, float(NUM_HEAD_SEEDS - 1)));
     const float cG = cos(GOLDEN);
     const float sG = sin(GOLDEN);
-    int iStart = max(iCenter - 3, 0);
-    int iEnd = min(iCenter + 3, NUM_HEAD_SEEDS - 1);
+    int iStart = max(iCenter - 14, 0);
+    int iEnd = min(iCenter + 14, NUM_HEAD_SEEDS - 1);
     float az0 = float(iStart) * GOLDEN + 0.35;
     float cAz = cos(az0);
     float sAz = sin(az0);
     float minD2 = 10.0;
-    for (int idx = 0; idx < 7; idx++) {
+    for (int idx = 0; idx < 29; idx++) {
         int cur = iStart + idx;
         if (cur > iEnd) break;
         float frac = (float(cur) + 0.5) / float(NUM_HEAD_SEEDS);
-        float yL = mix(0.95, -0.22, frac);
+        float yL = mix(1.0, -0.72, frac);
         float rH = sqrt(max(1.0 - yL * yL, 0.0));
         vec3 nD = vec3(rH * cAz, yL, rH * sAz);
         vec3 dv = uDir - nD;
@@ -316,33 +294,33 @@ float headBodySDF(vec3 p, vec3 headC, out int matId, out float matAux) {
 
     float dHead = smin(dStem, dRec, 0.015);
 
-    // 3. Polar-folded 12 lanceolate reflexed involucre bracts (two staggered whorls)
-    float dBracts = 1e4;
+    // 3. Polar-folded 12 lanceolate reflexed involucre bracts (alternating lengths)
+    float dBracts = max(.02,length(p-headC)-.16);
     float bractAux = 0.0;
-    vec3 qbRoot = p - (headC - vec3(0.0, 0.048, 0.0));
-    if (dot(qbRoot, qbRoot) < 0.15 * 0.15) {
+    vec3 qbRoot = p - (headC - vec3(0.0, 0.043, 0.0));
+    if (dot(qbRoot, qbRoot) < 0.175 * 0.175) {
         float ang = atan(qbRoot.z, qbRoot.x);
         const float SEC = TAU / 12.0;
         float secIdx = floor((ang + 0.5 * SEC) / SEC);
-        float locAng = ang - secIdx * SEC;
+        float locAng = ang - secIdx * SEC; secIdx=mod(secIdx,12.);
         float rXZ = length(qbRoot.xz);
         float rx = rXZ * cos(locAng);
         float rz = rXZ * sin(locAng);
         float ry = qbRoot.y;
 
         float isOuter = mod(abs(secIdx), 2.0);
-        float bractLen = mix(0.090, 0.108, isOuter) + 0.008 * (hash11(secIdx * 3.1 + 0.7) - 0.5);
-        float jitter = 0.006 * (hash11(secIdx * 5.7 + 1.3) - 0.5);
+        float bractLen = mix(0.066, 0.09, isOuter) + 0.038 * (hash11(secIdx * 3.1 + 0.7) - 0.5);
+        float jitter = 0.032 * (hash11(secIdx * 5.7 + 1.3) - 0.5);
         float u = clamp(-ry / bractLen, 0.0, 1.0);
         // Reflexed curl outward, slight midrib keel, and pointed lanceolate taper
-        float targetR = 0.017 + 0.004 * isOuter + 0.046 * sin(u * 1.38) + 0.012 * u * u + jitter * u;
-        float halfW = 0.0135 * pow(max(1.0 - u * 0.94, 1e-4), 0.72);
-        float thick = mix(0.0040, 0.0010, u);
+        float targetR = 0.017 + 0.004 * isOuter + 0.038 * sin(u * 2.3) + 0.008 * u * u + jitter * u;
+        float halfW = 0.009 * pow(max(1.0 - u * 0.997, 1e-4), 0.72);
+        float thick = mix(0.0040, 0.00048, u);
         // Elliptical cross-section with central keel ridge
         float keel = 0.0010 * exp(-abs(rz) / max(halfW * 0.28, 0.001));
         float qx = (rx - targetR + keel * 0.4) / max(thick + keel, 1e-4);
         float qz = rz / max(halfW, 1e-4);
-        float dSec = (length(vec2(qx, qz)) - 1.0) * min(thick, halfW);
+        float dSec = max((length(vec2(qx, qz)) - 1.0) * min(thick, halfW),max(abs(rx-targetR)-thick-.0014,abs(rz)-halfW));
         float dy = max(ry - 0.002, -bractLen - ry);
         dBracts = max(dSec, dy) * 0.62;
         float edgeFrac = clamp(abs(rz) / max(halfW, 1e-4), 0.0, 1.0);
@@ -408,6 +386,13 @@ bool rayTaperedSeg(vec3 ro, vec3 rd, vec3 a, vec3 b, float rA, float rB,
 
     vec3 pAxis = a + ba * u;
     float r = mix(rA, rB, u);
+    if(baba>.001){
+        r*=.71+.48*sin(PI*pow(u,1.45))-.47*smoothstep(.84,1.,u);
+        vec3 lateral=normalize(cross(ba,rd)+vec3(1e-9));
+        float side=dot(lateral,ro+rd*t-pAxis)/r;
+        float tooth=sin(85.*u+side*3.+sin(u*37.));
+        r*=1.+.11*max(0.,tooth)*smoothstep(.35,.70,u);
+    }
     vec3 pRay = ro + rd * t;
     float dist = length(pRay - pAxis);
     if (dist > r || t < NEAR_Z) return false;
@@ -425,8 +410,8 @@ bool rayTaperedSeg(vec3 ro, vec3 rd, vec3 a, vec3 b, float rA, float rB,
 // Orthonormal Basis & Quadratic Bezier Pappus Filament Evaluation
 // -----------------------------------------------------------------------------
 void makeBasis(vec3 axis, out vec3 b1, out vec3 b2) {
-    vec3 up = abs(axis.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    b1 = normalize(cross(up, axis));
+    // Parallel transport from +Y keeps azimuth continuous as the fruit pitches.
+    b1=axis.y<-.9999 ? vec3(1.,0.,0.) : normalize(vec3(1.,0.,0.)-axis.x*(axis+vec3(0,1,0))/(1.+axis.y));
     b2 = cross(axis, b1);
 }
 
@@ -438,8 +423,8 @@ vec3 evalPappusFilament(vec3 crown, vec3 axis, int id, int totalFil, float s,
     vec3 rnd = hash31(fid * 2.17 + seed * 17.3 + 1.9);
 
     float tier = (totalFil > 16) ? mod(fid, 2.0) : 0.0;
-    float az = fid * GOLDEN + seed * 4.1 + (rnd.x - 0.5) * 0.18;
-    float polar = mix(0.92, 1.32, (fid + 0.5) / ftot * 0.45 + 0.35 * tier + 0.20 * rnd.y) * flare;
+    float az = fid * GOLDEN + .48*sin(3.*fid*GOLDEN+seed)*.25 + seed * 4.1 + (rnd.x - 0.5) * 0.18;
+    float polar = mix(0.88, 1.425, (fid + 0.5) / ftot * 0.45 + 0.35 * tier + 0.20 * rnd.y) * flare;
     polar = clamp(polar, 0.42, 1.50);
 
     vec3 b1, b2;
@@ -447,12 +432,12 @@ vec3 evalPappusFilament(vec3 crown, vec3 axis, int id, int totalFil, float s,
     vec3 radial = cos(az) * b1 + sin(az) * b2;
     vec3 dir = normalize(radial * sin(polar) + axis * cos(polar));
 
-    vec3 p0 = crown + radial * (0.0018 + 0.0012 * tier);
-    vec3 p1 = p0 + normalize(mix(axis, dir, 0.54)) * (len * 0.48);
+    vec3 p0 = crown + radial * (.0006 + .00035 * tier);
+    vec3 p1 = p0 + normalize(mix(axis, dir, 0.71)) * (len * 0.48);
 
-    float flutter = 0.005 * sin(TAU * phase * 2.0 + fid * 0.7 + seed * 3.0);
-    vec3 p2 = p0 + dir * len
-            + axis * (0.14 * len + flutter)
+    float flutter = .002 * sin(TAU * phase * 2.0 + fid * 0.7 + seed * 3.0);
+    vec3 p2 = p0 + dir * len * (.74+.30*rnd.z)
+            + axis * (0.045 * len + flutter)
             + radial * ((rnd.z - 0.5) * 0.05 * len);
 
     float om = 1.0 - s;
@@ -461,13 +446,13 @@ vec3 evalPappusFilament(vec3 crown, vec3 axis, int id, int totalFil, float s,
     tangent = normalize(dpos + vec3(1e-6));
 
     // Fine botanical taper down to delicate gossamer tip
-    rad = baseRad * mix(1.0, 0.12, pow(max(s, 0.0), 0.78));
+    rad = baseRad * mix(1.0, 0.29, pow(max(s, 0.0), 0.78));
     return pos;
 }
 
 float filamentTipFade(float s) {
     // Solid botanical attachment at s=0, silky gossamer fade toward s=1
-    return 1.0 - 0.78 * smoothstep(0.60, 1.0, s);
+    return 1.0 - 0.94 * smoothstep(0.72, 1.0, s);
 }
 
 // -----------------------------------------------------------------------------
@@ -489,7 +474,7 @@ vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
 
 float exactStrandCoverage(float dist, float r, float pxWorld, float tipFade) {
     float halfW = max(r, 0.50 * pxWorld);
-    float edge = smoothstep(halfW + 0.72 * pxWorld, halfW - 0.62 * pxWorld, dist);
+    float edge = 1.-smoothstep(halfW - 0.70 * pxWorld, halfW + 0.70 * pxWorld, dist);
     float thin = clamp((2.0 * r) / max(pxWorld, 1e-5), 0.0, 1.0);
     return edge * pow(max(thin, 1e-6), 0.88) * tipFade;
 }
@@ -632,7 +617,7 @@ LightRig getLightRig(int lightMode) {
         rig.rimDir  = normalize(vec3(0.30, 0.22, -0.93));
         rig.rimCol  = vec3(1.00, 0.95, 0.84) * 1.9;
     } else {
-        rig.keyDir  = normalize(vec3(0.58, 0.38, 0.54));
+        rig.keyDir  = normalize(vec3(0.58, 0.38, 0.71));
         rig.keyCol  = vec3(1.00, 0.92, 0.80) * 2.5;
         rig.fillDir = normalize(vec3(-0.68, 0.42, 0.58));
         rig.fillCol = vec3(0.40, 0.54, 0.80) * 0.42;
@@ -762,25 +747,11 @@ float shadeSolidGray(vec3 p, vec3 N, vec3 V, float alb, float rough, LightRig ri
 
 vec3 evalSky(vec3 rd, LightRig rig, int lightMode) {
     vec3 zenith  = vec3(0.015, 0.023, 0.040);
-    vec3 horizon = vec3(0.036, 0.052, 0.082);
-    if (lightMode == 3) {
-        horizon = vec3(0.072, 0.062, 0.076);
-    } else if (lightMode == 2) {
-        horizon = vec3(0.052, 0.046, 0.064);
-    }
-    vec3 col = mix(horizon, zenith, pow(max(clamp(rd.y + 0.10, 0.0, 1.0), 1e-6), 0.65));
-
-    // Subtle twilight atmospheric horizon band
-    float mist = exp(-abs(rd.y - 0.01) * 14.0) * 0.012;
-    col += mix(vec3(0.55, 0.65, 0.85), vec3(0.85, 0.68, 0.48), float(lightMode >= 2)) * mist;
-
-    vec3 sunDir = (lightMode == 3) ? rig.keyDir : rig.rimDir;
-    float sunCos = max(dot(rd, sunDir), 0.0);
-    float glowAmt = (lightMode == 3) ? 0.90 : (lightMode == 2 ? 0.45 : 0.16);
-    float glow = (pow(sunCos, 24.0) * 0.05 + pow(sunCos, 96.0) * 0.14) * glowAmt;
-    vec3 glowTint = (lightMode == 2 || lightMode == 3) ? vec3(0.95, 0.72, 0.44) : vec3(0.60, 0.68, 0.86);
-    col += glowTint * glow * smoothstep(-0.08, 0.35, rd.y);
-    return max(col, vec3(0.014, 0.020, 0.034));
+    vec2 q=rd.xy;
+    float grove=vnoise2(q*10.)+.48*vnoise2(q*24.)+.18*vnoise2(q*53.);
+    vec3 c=mix(vec3(.004,.014,.019),vec3(.016,.049,.056),smoothstep(.32,1.38,grove));
+    float sun=exp(-length((q-vec2(.050,.19))*vec2(5.,4.)));
+    return c+vec3(.175,.093,.038)*sun*(.11+grove*grove)*smoothstep(.03,.19,q.y);
 }
 
 // -----------------------------------------------------------------------------
@@ -846,13 +817,13 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         fovDeg = uCamFov > 1.0 ? uCamFov : 38.0;
     } else if (uCamMode == 1) {
         // ~2.5x macro close-up framing the stationary head receptacle, reflexed bracts & release notch
-        ro = vec3(-0.04, 0.22, 0.98);
-        ta = vec3(-0.34, 0.14, 0.02);
-        fovDeg = 36.0;
+        ro = vec3(-.13, .49, 1.33);
+        ta = vec3(-.35,.165,.02);
+        fovDeg = 20.8;
     } else {
-        ro = vec3(0.10, 0.18, 1.95);
-        ta = vec3(0.06, 0.02, 0.00);
-        fovDeg = 38.0;
+        ro = vec3(-0.05, 0.26, 1.95);
+        ta = vec3(-0.10, 0.09, 0.00);
+        fovDeg = 26.8;
     }
 
     vec3 fw = normalize(ta - ro);
@@ -894,10 +865,10 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         float t = NEAR_Z;
         float tMax = min(tWater, 6.0);
         float tPrev = t;
-        for (int i = 0; i < 56; i++) {
+        for (int i = 0; i < 140; i++) {
             vec3 p = ro + rd * t;
             float d = headBodySDFOnly(p, headC);
-            if (d < 0.0008) {
+            if (d < 0.00036) {
                 float lo = tPrev, hi = t;
                 for (int k = 0; k < 4; k++) {
                     float mid = 0.5 * (lo + hi);
@@ -910,7 +881,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                 break;
             }
             tPrev = t;
-            t += max(d * 0.68, 0.00025);
+            t += max(d * 0.68, 0.00015);
             if (t > tMax) break;
         }
     }
@@ -927,11 +898,11 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         getHeadSeedTransform(i, headC, phase, uOpen, baseP, sDir, miss);
         if (miss > 0.5) continue;
 
-        vec3 acheneEnd = baseP + sDir * 0.036;
+        vec3 acheneEnd = baseP + sDir * 0.042;
         vec3 midA = 0.5 * (baseP + acheneEnd);
         vec3 oc = ro - midA;
         float b = dot(oc, rd);
-        if (b * b - (dot(oc, oc) - 0.024 * 0.024) < 0.0) continue;
+        if (b * b - (dot(oc, oc) - 0.028 * 0.028) < 0.0) continue;
 
         float tA, uA; vec3 nA;
         if (rayTaperedSeg(ro, rd, baseP, acheneEnd, 0.0022, 0.0044, tA, uA, nA) && tA < tSolid) {
@@ -939,30 +910,29 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
             solidN = nA;
             solidType = 11;
             solidAux = uA;
-            solidAz = atan(nA.z, nA.x);
+            solidAz = atan(nA.z, nA.x+1e-8);
         }
     }
 
-    for (int ds = 0; ds < 2; ds++) {
-        float sVal = (ds == 0) ? phase : (phase - 1.0);
-        if (ds == 1 && phase < 0.93) continue;
+    for (int ds = 0; ds < 1; ds++) {
+        float sVal = phase;
         vec3 dBase, dAxis; float dFlare, dVis;
         evalDriftingSeedPose(sVal, phase, uOpen, dBase, dAxis, dFlare, dVis);
         if (dVis < 0.01) continue;
 
-        vec3 dAcheneEnd = dBase + dAxis * 0.068;
-        vec3 dCrownPos = dAcheneEnd + dAxis * 0.155;
+        vec3 dAcheneEnd = dBase + dAxis * 0.042;
+        vec3 dCrownPos = dAcheneEnd + dAxis * 0.118;
         vec3 midD = 0.5 * (dBase + dAcheneEnd);
         vec3 oc = ro - midD;
         float b = dot(oc, rd);
         if (b * b - (dot(oc, oc) - 0.045 * 0.045) >= 0.0) {
             float tA, uA; vec3 nA;
-            if (rayTaperedSeg(ro, rd, dBase, dAcheneEnd, 0.0038, 0.0076, tA, uA, nA) && tA < tSolid) {
+            if (rayTaperedSeg(ro, rd, dBase, dAcheneEnd, 0.0022*dVis, 0.0044*dVis, tA, uA, nA) && tA < tSolid) {
                 tSolid = tA;
                 solidN = nA;
                 solidType = 11;
                 solidAux = uA;
-                solidAz = atan(nA.z, nA.x);
+                solidAz = atan(nA.z, nA.x+1e-8);
             }
         }
         // Small discoid pappus-collar receptacle at the apex of the drifting seed beak
@@ -972,7 +942,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         float bC = dot(ocC, rd);
         if (bC * bC - (dot(ocC, ocC) - 0.009 * 0.009) >= 0.0) {
             float tC, uC; vec3 nC;
-            if (rayTaperedSeg(ro, rd, collarBase, collarTop, 0.0012, 0.0023, tC, uC, nC) && tC < tSolid) {
+            if (rayTaperedSeg(ro, rd, collarBase, collarTop, 0.0012*dVis, 0.0023*dVis, tC, uC, nC) && tC < tSolid) {
                 float zC = tC * max(dot(rd, fw), 0.05);
                 if (zC > NEAR_Z + 0.035) {
                     tSolid = tC;
@@ -1018,7 +988,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         {
             vec3 dBase, dAxis; float dFlare, dVis;
             evalDriftingSeedPose(phase, phase, uOpen, dBase, dAxis, dFlare, dVis);
-            vec3 dCrown = dBase + dAxis * 0.223;
+            vec3 dCrown = dBase + dAxis * 0.160;
             vec3 toD = normalize(dCrown - pw);
             float angDist = length(rRd - toD) * length(dCrown - pw);
             float fadeDist = exp(-0.45 * dot(pw.xz - dCrown.xz, pw.xz - dCrown.xz));
@@ -1039,7 +1009,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         // Tight capillary meniscus contact collar (centered accurately at stemEntryXZ)
         float dStemW = length(pw.xz - stemEntryXZ);
         float stemContact = mix(0.68, 1.0, smoothstep(0.014, 0.028, dStemW));
-        float meniscusSheen = exp(-max(dStemW - 0.015, 0.0) / 0.008) * 0.06;
+        float meniscusSheen = exp(-max(dStemW - 0.014, 0.0) / 0.009) * 0.18;
 
         if (isGray) {
             float skyG = mix(0.105, 0.070, clamp(rRd.y * 0.6 + 0.4, 0.0, 1.0));
@@ -1067,7 +1037,9 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
             float distFade = 1.0 - exp(-0.018 * pw.z * pw.z);
             baseCol = mix(deepWater, reflSky + reflObj, clamp(fres * 0.85 + 0.04, 0.0, 0.85)) * stemContact
                     + specCol + reflSky * meniscusSheen;
-            baseCol = mix(baseCol, evalSky(vec3(rd.x, 0.02, rd.z), rig, uLightMode), distFade * 0.65);
+            float shimmer=exp(-42.*abs(rRd.x-.050)-19.*abs(rRd.y-.19));
+            baseCol+=vec3(1.,.64,.32)*shimmer*1.18*smoothstep(.027,.073,Nw.z+.032);
+            baseCol=mix(baseCol,evalSky(rd,rig,uLightMode),smoothstep(2.2,10.,-pw.z));
         }
     } else {
         vec3 pHit = ro + rd * tSolid;
@@ -1089,11 +1061,11 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
             float rgh = 0.54;
             float trn = 0.22;
             if (solidType == 1) {
-                float gn = vnoise3(pHit * 36.0);
+                float gn = vnoise3(pHit * vec3(340.,22.,340.));
                 float neckWarm = smoothstep(0.82, 1.0, solidAux);
                 alb = mix(vec3(0.10, 0.15, 0.06), vec3(0.19, 0.18, 0.10), solidAux * 0.55 + gn * 0.25);
                 alb = mix(alb, vec3(0.24, 0.15, 0.11), neckWarm * 0.38);
-                rgh = 0.50; trn = 0.26;
+                alb*=.46+.75*gn+.23*vnoise3(pHit*vec3(1300.,50.,1300.)); rgh = 0.50; trn = 0.26;
             } else if (solidType == 2) {
                 // Socket center warm-ochre tan, raised socket rim creamy-ivory
                 float micro = vnoise3(pHit * 85.0);
@@ -1111,12 +1083,15 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                 // Longitudinal ribs along achene length
                 float rib = sin(solidAz * 9.0 + vnoise3(pHit * 50.0) * 1.2);
                 alb = mix(vec3(0.13, 0.08, 0.04), vec3(0.24, 0.15, 0.07), 0.5 + 0.5 * rib);
-                rgh = 0.52; trn = 0.14;
+                alb*=.6+.55*vnoise3(pHit*940.)+.26*sin(85.*solidAux+solidAz*4.+sin(solidAux*37.))*smoothstep(.4,.68,solidAux); rgh = 0.52; trn = 0.14;
             } else if (solidType == 12) {
                 alb = vec3(0.36, 0.31, 0.21);
                 rgh = 0.52; trn = 0.24;
             }
             baseCol = shadeSolidPBR(pHit, solidN, V, alb, rgh, trn, rig, shKey);
+            float rim=pow(max(0.,1.-abs(dot(solidN,V))),2.);
+            baseCol*=.22+.42*max(0.,solidN.x)+.4*smoothstep(.11,.43,length(pHit-headC));
+            baseCol+=vec3(.47,.25,.068)*rim*max(0.,solidN.x);
         }
     }
 
@@ -1134,27 +1109,27 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
     float cosRay = max(dot(rd, fw), 0.05);
     float zSolid = tSolid * cosRay;
 
-    // 5A. Stationary Head Seeds' Beaks + Pappus Umbrellas (44 seeds x 14 filaments x 3 segs)
+    // 5A. Stationary Head Seeds' Beaks + Pappus Umbrellas (108 sites x 64 filaments x 4 segments)
     for (int i = 0; i < NUM_HEAD_SEEDS; i++) {
         vec3 baseP, sDir; float miss;
         getHeadSeedTransform(i, headC, phase, uOpen, baseP, sDir, miss);
         if (miss > 0.5) continue;
 
-        vec3 acheneEnd = baseP + sDir * 0.036;
-        vec3 crown = acheneEnd + sDir * 0.088;
+        vec3 acheneEnd = baseP + sDir * 0.042;
+        vec3 crown = acheneEnd + sDir * 0.118;
 
         // Smooth AA beak strand
         {
             vec3 midB = 0.5 * (acheneEnd + crown);
             vec3 ocB = ro - midB;
             float bB = dot(ocB, rd);
-            if (bB * bB - (dot(ocB, ocB) - 0.055 * 0.055) >= 0.0) {
+            if (bB * bB - (dot(ocB, ocB) - 0.066 * 0.066) >= 0.0) {
                 vec3 resB = raySegClosest(ro, rd, acheneEnd, crown);
                 float zB = resB.y * cosRay;
                 if (zB > NEAR_Z && zB < zSolid) {
-                    float covB = exactStrandCoverage(resB.x, mix(0.0014, 0.0009, resB.z), resB.y * pxScale, 1.0);
+                    float covB = exactStrandCoverage(resB.x, mix(0.00083, 0.00049, resB.z), resB.y * pxScale, 1.0);
                     if (covB > 0.003) {
-                        vec3 bCol = isGray ? vec3(0.45) : vec3(0.36, 0.30, 0.20) * (0.45 + 0.55 * headSphereShadow(ro + rd * resB.y, rig.keyDir, headC));
+                        vec3 bCol = isGray ? vec3(0.45) : vec3(0.25, 0.19, 0.12) * (0.45 + 0.55 * headSphereShadow(ro + rd * resB.y, rig.keyDir, headC));
                         insertDepthHit(tArr, aArr, cArr, hitCount, zB, covB, bCol);
                     }
                 }
@@ -1164,14 +1139,14 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
         vec3 pappusCenter = crown + sDir * 0.042;
         vec3 oc = ro - pappusCenter;
         float b = dot(oc, rd);
-        float c = dot(oc, oc) - 0.145 * 0.145;
+        float c = dot(oc, oc) - 0.119 * 0.119;
         if (b * b - c < 0.0) continue;
 
         float seedId = float(i) * 1.37 + 2.1;
         for (int f = 0; f < HEAD_FIL_COUNT; f++) {
             vec3 tPrev; float rPrev;
             vec3 pPrev = evalPappusFilament(crown, sDir, f, HEAD_FIL_COUNT, 0.0,
-                                            0.112, 1.05 + 0.10 * uOpen, phase, seedId, tPrev, rPrev, 0.00125);
+                                            0.089, 1.05 + 0.10 * uOpen, phase, seedId, tPrev, rPrev, 0.00025);
 
             float bestAlpha = 0.0;
             float bestT = 1e5;
@@ -1186,7 +1161,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                 float s1 = float(seg) / float(H_SEGS);
                 vec3 tCur; float rCur;
                 vec3 pCur = evalPappusFilament(crown, sDir, f, HEAD_FIL_COUNT, s1,
-                                               0.112, 1.05 + 0.10 * uOpen, phase, seedId, tCur, rCur, 0.00125);
+                                               0.089, 1.05 + 0.10 * uOpen, phase, seedId, tCur, rCur, 0.00025);
 
                 if (useGauss) {
                     float aG, zG, m2G, anG;
@@ -1210,7 +1185,8 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                     if (zR > NEAR_Z && zR < zSolid) {
                         float rMid = mix(rPrev, rCur, res.z);
                         float tf = filamentTipFade(mix(s0, s1, res.z));
-                        float cov = exactStrandCoverage(res.x, rMid, res.y * pxScale, tf);
+                        float coc=.00096*smoothstep(.025,.22,headC.z-pCur.z+.05)*smoothstep(.0,.38,s1);
+                        float cov = exactStrandCoverage(res.x, rMid, res.y * pxScale+coc, tf);
                         if (cov > bestAlpha) {
                             bestAlpha = cov;
                             bestT = zR;
@@ -1244,21 +1220,25 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                          + shadeFilament(bestTan, V, rig.fillDir, rig.fillCol, 0.85, filTone * 0.7, lumenWarm)
                          + shadeFilament(bestTan, V, rig.rimDir,  rig.rimCol,  shR, filTone * 0.7, lumenWarm);
                 }
+                if(!isGray && uRenderMode!=3){
+                    vec3 rel=bestPos-headC;
+                    float sun=smoothstep(-.15,.24,dot(rel,vec3(.69,.75,-.25)));
+                    fCol*=mix(vec3(.30,.36,.43),vec3(1.55,1.38,1.12),sun)*(.52+.74*filTone);
+                }
                 insertDepthHit(tArr, aArr, cArr, hitCount, bestT, bestAlpha, fCol);
             }
         }
     }
 
-    // 5B. Drifting Seed's AA Beak + Rich 36-Filament Pappus Umbrella (+ Emerging Socket Seed)
-    for (int ds = 0; ds < 2; ds++) {
-        float sVal = (ds == 0) ? phase : (phase - 1.0);
-        if (ds == 1 && phase < 0.93) continue;
+    // 5B. Drifting Seed's AA Beak + Rich 96-Filament Pappus Umbrella
+    for (int ds = 0; ds < 1; ds++) {
+        float sVal = phase;
         vec3 dBase, dAxis; float dFlare, dVis;
         evalDriftingSeedPose(sVal, phase, uOpen, dBase, dAxis, dFlare, dVis);
         if (dVis < 0.01) continue;
 
-        vec3 dAcheneEnd = dBase + dAxis * 0.068;
-        vec3 dCrown = dAcheneEnd + dAxis * 0.155;
+        vec3 dAcheneEnd = dBase + dAxis * 0.042;
+        vec3 dCrown = dAcheneEnd + dAxis * 0.118;
 
         // Smooth AA beak strand for drifting seed
         {
@@ -1270,7 +1250,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                 float zB = resB.y * cosRay;
                 if (zB > NEAR_Z && zB < zSolid) {
                     float nearB = smoothstep(NEAR_Z, NEAR_Z + 0.045, zB);
-                    float covB = exactStrandCoverage(resB.x, mix(0.0022, 0.0012, resB.z), resB.y * pxScale, 1.0) * dVis * nearB;
+                    float covB = exactStrandCoverage(resB.x, mix(0.00083, 0.00049, resB.z), resB.y * pxScale, 1.0) * dVis * nearB;
                     if (covB > 0.003) {
                         vec3 bCol = isGray ? vec3(0.55) : (vec3(0.42, 0.35, 0.24) * 0.85 + vec3(0.22, 0.19, 0.14) * rig.keyCol.r * 0.25);
                         insertDepthHit(tArr, aArr, cArr, hitCount, zB, covB, bCol);
@@ -1279,17 +1259,17 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
             }
         }
 
-        vec3 pappusCenter = dCrown + dAxis * 0.082;
+        vec3 pappusCenter = dCrown + dAxis * .028;
         vec3 oc = ro - pappusCenter;
         float b = dot(oc, rd);
-        float c = dot(oc, oc) - 0.26 * 0.26;
+        float c = dot(oc, oc) - 0.12 * 0.12;
         if (b * b - c < 0.0) continue;
 
         float seedId = 71.3;
         for (int f = 0; f < DRIFT_FIL_COUNT; f++) {
             vec3 tPrev; float rPrev;
             vec3 pPrev = evalPappusFilament(dCrown, dAxis, f, DRIFT_FIL_COUNT, 0.0,
-                                            0.205, dFlare, phase, seedId, tPrev, rPrev, 0.00155);
+                                            0.096, dFlare, phase, seedId, tPrev, rPrev, 0.00022);
 
             float bestAlpha = 0.0;
             float bestT = 1e5;
@@ -1305,7 +1285,7 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                 float s1 = uSeg * mix(1.0, sqrt(uSeg), 0.70);
                 vec3 tCur; float rCur;
                 vec3 pCur = evalPappusFilament(dCrown, dAxis, f, DRIFT_FIL_COUNT, s1,
-                                               0.205, dFlare, phase, seedId, tCur, rCur, 0.00155);
+                                               0.096, dFlare, phase, seedId, tCur, rCur, 0.00022);
 
                 if (useGauss) {
                     float aG, zG, m2G, anG;
@@ -1361,6 +1341,11 @@ vec4 evaluateSample(vec2 fragCoord, float phase) {
                     fCol = shadeFilament(bestTan, V, rig.keyDir,  rig.keyCol,  0.96, 0.6 + 0.4 * filTone, lumenWarm)
                          + shadeFilament(bestTan, V, rig.fillDir, rig.fillCol, 0.95, 0.6 + 0.4 * filTone, lumenWarm)
                          + shadeFilament(bestTan, V, rig.rimDir,  rig.rimCol,  0.98, 0.6 + 0.4 * filTone, lumenWarm);
+                }
+                if(!isGray && uRenderMode!=3){
+                    vec3 rel=bestPos-headC;
+                    float sun=smoothstep(-.15,.24,dot(rel,vec3(.69,.75,-.25)));
+                    fCol*=mix(vec3(.30,.36,.43),vec3(1.55,1.38,1.12),sun)*(.52+.74*filTone);
                 }
                 insertDepthHit(tArr, aArr, cArr, hitCount, bestT, bestAlpha, fCol);
             }
@@ -1426,7 +1411,7 @@ void main() {
         float lum = acesToneMapScalar(max(col.r, 0.0));
         lum = max(lum, 0.002);
         lum = pow(lum, 1.0 / 2.2);
-        float dither = (hash12(gl_FragCoord.xy + fract(uTime)) + hash12(gl_FragCoord.xy + 19.3) - 1.0) / 255.0;
+        float dither = (hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy + 19.3) - 1.0) / 255.0;
         lum = clamp(lum + dither, 0.0, 1.0);
         fragColor = vec4(vec3(lum), 1.0);
         return;
@@ -1435,7 +1420,7 @@ void main() {
     col = acesToneMap(max(col, 0.0));
     col = max(col, vec3(0.002));
     col = pow(col, vec3(1.0 / 2.2));
-    float dither = (hash12(gl_FragCoord.xy + fract(uTime)) + hash12(gl_FragCoord.xy + 19.3) - 1.0) / 255.0;
+    float dither = (hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy + 19.3) - 1.0) / 255.0;
     col = clamp(col + dither, 0.0, 1.0);
     fragColor = vec4(col, 1.0);
 }

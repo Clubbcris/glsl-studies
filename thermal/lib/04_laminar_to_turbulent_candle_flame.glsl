@@ -9,34 +9,11 @@ uniform int uLightMode;
 uniform int uCamMode;
 
 out vec4 fragColor;
-
-// Material IDs
-const float MAT_BENCH = 0.0;
-const float MAT_WAX   = 1.0;
-const float MAT_POOL  = 2.0;
-const float MAT_WICK  = 3.0;
-
-const float PI = 3.14159265359;
-
-// ---------------------------------------------------------------------------
-// Hash & Noise Utilities (pure procedural, zero external assets)
-// ---------------------------------------------------------------------------
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
 float hash13(vec3 p3) {
     p3 = fract(p3 * 0.1031);
     p3 += dot(p3, p3.zyx + 31.32);
     return fract((p3.x + p3.y) * p3.z);
 }
-
-float ign(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
 float noise3(vec3 p) {
     vec3 i = floor(p);
     vec3 f = fract(p);
@@ -61,298 +38,19 @@ float noise3(vec3 p) {
 
     return mix(nxy0, nxy1, f.z);
 }
-
-float fbm3(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat3 m = mat3(
-         0.00,  0.80,  0.60,
-        -0.80,  0.36, -0.48,
-        -0.60, -0.48,  0.64
-    );
-    for (int i = 0; i < 4; i++) {
-        v += a * noise3(p);
-        p = m * p * 2.03 + vec3(17.1, 31.7, 11.3);
-        a *= 0.5;
-    }
-    return v;
-}
-
-float noise2(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = hash12(i);
-    float b = hash12(i + vec2(1.0, 0.0));
-    float c = hash12(i + vec2(0.0, 1.0));
-    float d = hash12(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-// ---------------------------------------------------------------------------
-// SDF Primitives & Boolean Ops
-// ---------------------------------------------------------------------------
 float smin(float a, float b, float k) {
     float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
     return mix(b, a, h) - k * h * (1.0 - h);
 }
-
 float smax(float a, float b, float k) {
     return -smin(-a, -b, k);
 }
-
 float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
     vec3 pa = p - a;
     vec3 ba = b - a;
     float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
     return length(pa - ba * h) - r;
 }
-
-// ---------------------------------------------------------------------------
-// Flame Dynamics Helpers
-// ---------------------------------------------------------------------------
-float flameFlicker(float t, float turb) {
-    float calm = 0.025 * sin(t * 3.1) + 0.015 * sin(t * 7.4 + 1.2);
-    float gust = 0.12 * sin(t * 11.3) + 0.08 * sin(t * 17.9 + 0.7) + 0.06 * sin(t * 5.7 - 2.1);
-    return 1.0 + calm + turb * gust;
-}
-
-vec2 flameCenterline(float h, float t, float turb) {
-    float hc = max(h, 0.0);
-    // Gentle laminar breathing sway
-    vec2 calmSway = vec2(
-        0.012 * sin(t * 2.3 - hc * 2.5),
-        0.008 * cos(t * 1.9 - hc * 2.1)
-    ) * pow(hc, 1.3);
-
-    // Draft lean + travelling buoyancy Kelvin-Helmholtz wave
-    float draftGust = 0.65 + 0.35 * sin(t * 3.4) * cos(t * 1.7 + 0.6);
-    vec2 lean = vec2(0.24 * draftGust, -0.07 * draftGust) * pow(hc, 1.55);
-
-    float wavePhase = hc * 6.8 - t * 10.5;
-    vec2 wave = vec2(
-        0.075 * sin(wavePhase) + 0.035 * sin(wavePhase * 1.9 + 1.4),
-        0.055 * cos(wavePhase * 0.85 - 0.8) + 0.025 * sin(wavePhase * 2.1)
-    ) * pow(hc, 1.25);
-
-    return calmSway + turb * (lean + wave);
-}
-
-// ---------------------------------------------------------------------------
-// Hero SDF: Sculpted Beeswax Pillar + Concave Melted Pool + Braided Wick
-// Returns vec2(distance, materialID)
-// ---------------------------------------------------------------------------
-float sdWick(vec3 p) {
-    // Curved cotton wick rising from center of melted wax pool (y=1.18 to y=1.55)
-    vec3 w0 = vec3(0.000, 1.18, 0.000);
-    vec3 w1 = vec3(0.008, 1.33, 0.004);
-    vec3 w2 = vec3(0.024, 1.46, 0.010);
-    vec3 w3 = vec3(0.048, 1.545, 0.014);
-
-    float d = sdCapsule(p, w0, w1, 0.025);
-    d = smin(d, sdCapsule(p, w1, w2, 0.022), 0.012);
-    d = smin(d, sdCapsule(p, w2, w3, 0.018), 0.012);
-
-    // Bulbous charred carbon mushroom tip
-    float dTip = length(p - w3) - 0.0255;
-    d = smin(d, dTip, 0.010);
-
-    // Braided 3-strand cotton fiber micro-relief along the shaft
-    if (d < 0.05 && p.y > 1.19 && p.y < 1.525) {
-        vec2 cAxis = mix(w0.xz, w3.xz, clamp((p.y - 1.18) / 0.365, 0.0, 1.0));
-        vec2 rel = p.xz - cAxis;
-        float ang = atan(rel.y, rel.x);
-        float braid = sin(3.0 * ang + p.y * 110.0) * sin(p.y * 55.0 - ang);
-        float mask = smoothstep(1.20, 1.26, p.y) * smoothstep(1.53, 1.48, p.y);
-        d -= 0.0022 * braid * mask;
-    }
-    return d;
-}
-
-vec2 mapHero(vec3 p) {
-    float r = length(p.xz);
-    float ang = atan(p.z, p.x);
-
-    // Sculpted beeswax pillar stub (radius ~0.60, undulating melted rim ~1.34..1.42)
-    float rimWave = 0.042 * sin(2.0 * ang + 0.65)
-                  + 0.024 * cos(3.0 * ang - 1.15)
-                  + 0.012 * sin(5.0 * ang + 2.10);
-    float topY = 1.37 + rimWave;
-
-    // Subtle hand-poured taper and organic wax undulations on pillar wall
-    float yNorm = clamp(p.y / 1.38, 0.0, 1.0);
-    float baseRadius = 0.605 - 0.018 * yNorm + 0.012 * sin(yNorm * PI);
-    float wallOrganic = 0.008 * sin(3.0 * ang + p.y * 2.4)
-                      + 0.005 * cos(5.0 * ang - p.y * 3.8);
-
-    // Solidified wax drip rivulets running down upper half of the pillar
-    float drip1 = exp(-pow(sin(0.5 * (ang - 0.85)), 2.0) * 58.0)
-                * smoothstep(0.52, 0.88, p.y) * smoothstep(1.40, 1.22, p.y);
-    float drip2 = exp(-pow(sin(0.5 * (ang + 1.75)), 2.0) * 72.0)
-                * smoothstep(0.74, 1.05, p.y) * smoothstep(1.38, 1.24, p.y);
-    float drip3 = exp(-pow(sin(0.5 * (ang - 2.35)), 2.0) * 85.0)
-                * smoothstep(0.62, 0.96, p.y) * smoothstep(1.39, 1.25, p.y);
-    float drips = 0.026 * drip1 + 0.022 * drip2 + 0.018 * drip3;
-
-    // Slight beaded wax bulge at the bottom of the main drip
-    float bead1 = exp(-pow(sin(0.5 * (ang - 0.85)), 2.0) * 90.0)
-                * exp(-pow((p.y - 0.64) * 14.0, 2.0)) * 0.016;
-    float bead2 = exp(-pow(sin(0.5 * (ang + 1.75)), 2.0) * 110.0)
-                * exp(-pow((p.y - 0.84) * 16.0, 2.0)) * 0.013;
-
-    float waxR = baseRadius + wallOrganic + drips + bead1 + bead2;
-
-    // Rounded cylinder for pillar body
-    vec2 dCyl = vec2(r - waxR, abs(p.y - 0.5 * topY) - 0.5 * topY);
-    float dPillar = length(max(dCyl, 0.0)) + min(max(dCyl.x, dCyl.y), 0.0);
-    // Soften top/bottom bevel slightly
-    dPillar -= 0.022;
-    // Flatten exact bottom contact on bench y = 0
-    dPillar = smax(dPillar, -p.y, 0.014);
-
-    // Carve smooth concave melted bowl out of the top
-    vec3 bowlP = p - vec3(0.0, 1.44, 0.0);
-    bowlP.xz *= vec2(1.0, 1.03);
-    float dBowl = length(bowlP * vec3(1.0, 1.72, 1.0)) - 0.485;
-    float dWax = smax(dPillar, -dBowl, 0.055);
-
-    // Subtle wax surface micro-ripples (tiny, Lipschitz-safe)
-    if (dWax < 0.08) {
-        float waxGrain = (noise3(p * 18.0) - 0.5) * 0.0018;
-        dWax += waxGrain;
-    }
-
-    // Liquid melted wax pool inside the concave cavity (with gentle wall meniscus)
-    float meniscus = 0.024 * smoothstep(0.24, 0.47, r);
-    float poolH = 1.235 + meniscus;
-    float dPool = max(p.y - poolH, r - 0.495);
-    dPool = max(dPool, 1.05 - p.y);
-
-    // Braided cotton wick
-    float dWick = sdWick(p);
-
-    // Combine hero parts with clean material IDs
-    vec2 res = vec2(dWax, MAT_WAX);
-    if (dPool < res.x) {
-        res = vec2(dPool, MAT_POOL);
-    }
-    if (dWick < res.x) {
-        res = vec2(dWick, MAT_WICK);
-    }
-    return res;
-}
-
-float mapScene(vec3 p) {
-    return min(p.y, mapHero(p).x);
-}
-
-// ---------------------------------------------------------------------------
-// Zero-Bug Rule (1): Unit-weight tetrahedral normals
-// ---------------------------------------------------------------------------
-vec3 calcNormalHero(vec3 p) {
-    const float e = 0.0012;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapHero(p + k.xyy * e).x +
-        k.yyx * mapHero(p + k.yyx * e).x +
-        k.yxy * mapHero(p + k.yxy * e).x +
-        k.xxx * mapHero(p + k.xxx * e).x
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Zero-Bug Rule (3): Hero-only soft shadow (clean min(res, k*h/t), no ph)
-// ---------------------------------------------------------------------------
-float softShadow(vec3 ro, vec3 rd, float tMax, float k) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 44; i++) {
-        float h = mapHero(ro + rd * t).x;
-        res = min(res, k * h / t);
-        if (res < 0.004 || t > tMax) break;
-        t += max(h, 0.015);
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-// Ambient occlusion against hero + bench
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.02 + 0.08 * float(i);
-        float d = mapScene(p + h * n);
-        occ += (h - d) * sca;
-        sca *= 0.72;
-    }
-    return clamp(1.0 - 1.85 * occ, 0.12, 1.0);
-}
-
-// ---------------------------------------------------------------------------
-// Studio Environment Sky (Softboxes + Negative-Fill Flags)
-// ---------------------------------------------------------------------------
-vec3 studioSky(vec3 rd, int lightMode) {
-    float up = clamp(rd.y, -1.0, 1.0);
-    // Smooth dark studio cyclorama gradient (never pure zero black)
-    vec3 baseSky = mix(vec3(0.024, 0.025, 0.029), vec3(0.052, 0.056, 0.066), smoothstep(-0.15, 0.75, up));
-
-    if (lightMode == 1) {
-        baseSky = vec3(mix(0.06, 0.14, smoothstep(-0.2, 0.8, up)));
-    } else if (lightMode == 3) {
-        baseSky = mix(vec3(0.022, 0.024, 0.030), vec3(0.048, 0.054, 0.068), smoothstep(-0.15, 0.75, up));
-    }
-
-    // Overhead diffused studio softbox
-    float topBox = smoothstep(0.62, 0.88, rd.y) * smoothstep(0.65, 0.15, abs(rd.x)) * smoothstep(0.65, 0.15, abs(rd.z));
-
-    // Left key softbox
-    vec3 keyDir = normalize(vec3(-0.75, 0.45, 0.48));
-    float keyBox = smoothstep(0.84, 0.96, dot(rd, keyDir));
-
-    // Right cool fill strip
-    vec3 fillDir = normalize(vec3(0.82, 0.30, 0.48));
-    float fillBox = smoothstep(0.82, 0.96, dot(rd, fillDir));
-
-    // Back rim softbox (strong in backlit mode)
-    vec3 backDir = normalize(vec3(-0.10, 0.28, -0.95));
-    float backBox = smoothstep(0.76, 0.95, dot(rd, backDir));
-
-    // Negative-fill flags on lower sides to carve studio contrast
-    float negFlagL = smoothstep(0.78, 0.93, dot(rd, normalize(vec3(-0.92, -0.05, -0.38))));
-    float negFlagR = smoothstep(0.78, 0.93, dot(rd, normalize(vec3(0.92, -0.05, -0.38))));
-    float negMask = 1.0 - 0.55 * max(negFlagL, negFlagR);
-
-    vec3 col = baseSky * negMask;
-    if (lightMode == 0) {
-        col += vec3(0.32, 0.34, 0.38) * topBox * 0.45;
-        col += vec3(0.40, 0.42, 0.48) * keyBox * 0.38;
-        col += vec3(0.24, 0.30, 0.40) * fillBox * 0.35;
-        col += vec3(0.28, 0.32, 0.38) * backBox * 0.22;
-    } else if (lightMode == 1) {
-        col += vec3(0.55) * topBox * 0.55;
-        col += vec3(0.70) * keyBox * 0.65;
-        col += vec3(0.32) * fillBox * 0.45;
-    } else if (lightMode == 2) {
-        // Grazing raking softbox from hard side
-        vec3 grazeDir = normalize(vec3(-0.94, 0.18, 0.28));
-        float grazeBox = smoothstep(0.86, 0.97, dot(rd, grazeDir));
-        col += vec3(0.95, 0.92, 0.88) * grazeBox * 0.72;
-        col += vec3(0.18, 0.21, 0.26) * topBox * 0.22;
-    } else {
-        // Backlit mode
-        col += vec3(1.15, 1.08, 0.98) * backBox * 0.85;
-        col += vec3(0.22, 0.26, 0.34) * topBox * 0.28;
-    }
-    return col;
-}
-
-// ---------------------------------------------------------------------------
-// Volumetric Layered Diffusion Flame
-//   1. Blue CH-radical outer base cup
-//   2. Dark unburnt fuel vapor cone
-//   3. Luminous golden-yellow incandescent soot mantle
-//   4. Turbulent flickering tip pinch-off (uOpen: 0=laminar -> 1=turbulent)
-// ---------------------------------------------------------------------------
 vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
     vec3 invD = 1.0 / (rd + vec3(1e-7));
     vec3 t0 = (bMin - ro) * invD;
@@ -363,227 +61,6 @@ vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
     float tFar  = min(min(tbg.x, tbg.y), tbg.z);
     return vec2(tNear, tFar);
 }
-
-void renderFlameVolume(
-    vec3 ro, vec3 rd, float tMax, float t, float turb, int lightMode,
-    out vec3 outEmit, out float outTrans
-) {
-    outEmit = vec3(0.0);
-    outTrans = 1.0;
-
-    float y0 = 1.355;
-    float H_f = mix(1.08, 1.62, turb);
-    float R_f = mix(0.205, 0.235, turb);
-
-    vec3 bMin = vec3(-0.78, 1.24, -0.78);
-    vec3 bMax = vec3( 0.92, y0 + H_f * 1.42, 0.78);
-    vec2 boxHit = intersectBox(ro, rd, bMin, bMax);
-
-    float tStart = max(boxHit.x, 0.02);
-    float tEnd   = min(boxHit.y, tMax);
-    float flicker = flameFlicker(t, turb);
-
-    vec3 accum = vec3(0.0);
-    float trans = 1.0;
-
-    if (tEnd > tStart) {
-    const int STEPS = 48;
-    float dt = (tEnd - tStart) / float(STEPS);
-    float jitter = ign(gl_FragCoord.xy);
-
-    for (int i = 0; i < STEPS; i++) {
-        float s = tStart + (float(i) + jitter) * dt;
-        vec3 q = ro + rd * s;
-
-        float h = (q.y - y0) / H_f;
-        if (h < -0.06 || h > 1.38) continue;
-
-        vec2 cXZ = flameCenterline(h, t, turb);
-        vec2 relXZ = q.xz - cXZ;
-
-        // Rising buoyancy-driven turbulence (negligible at base, grows upward with uOpen)
-        float turbAmp = smoothstep(0.16, 0.78, h) * (0.015 + 0.165 * turb);
-        vec3 flowP = vec3(relXZ * 4.6, q.y * 3.0 - t * (3.8 + 2.8 * turb));
-        float nA = fbm3(flowP) - 0.5;
-        float nB = fbm3(flowP * 1.45 + vec3(5.2, -t * 1.8, 8.7)) - 0.5;
-        vec2 turbDisp = vec2(nA, nB) * turbAmp;
-
-        vec2 pLocal = relXZ + turbDisp;
-        float rad = length(pLocal);
-
-        // Classic teardrop diffusion flame radial profile
-        float hClamped = clamp(h, 0.0, 1.0);
-        float profile = R_f * pow(max(hClamped + 0.015, 0.0), 0.42) * pow(max(1.0 - hClamped, 0.0), 0.76) * 2.02;
-        // Slight breath modulation
-        profile *= (1.0 + 0.04 * (flicker - 1.0));
-
-        // 1. Dark unburnt fuel vapor cone (inner core around upper wick)
-        float coneH = clamp((h - 0.01) / 0.39, 0.0, 1.0);
-        float coneR = profile * 0.58 * (1.0 - coneH);
-        float inVaporCone = smoothstep(coneR + 0.028, coneR - 0.015, rad)
-                          * smoothstep(-0.02, 0.05, h)
-                          * smoothstep(0.42, 0.24, h);
-
-        // 2. Blue CH-radical outer base cup (thin stoichiometric reaction sheet at base)
-        float rn = rad / max(profile, 0.008);
-        float blueShell = exp(-pow((rn - 0.90) / 0.18, 2.0));
-        float blueBottom = exp(-pow(h / 0.045, 2.0)) * smoothstep(1.08, 0.35, rn);
-        float blueHeight = smoothstep(-0.04, 0.03, h) * smoothstep(0.36, 0.11, h);
-        float blueDensity = (blueShell * blueHeight + blueBottom * 0.65) * (1.0 - 0.75 * inVaporCone);
-
-        // 3. Luminous golden-yellow incandescent soot mantle
-        float sootEnv = smoothstep(1.04, 0.68, rn) * smoothstep(0.09, 0.26, h) * smoothstep(1.03, 0.84, h);
-        // Annular diffusion shell brightness (brightest in soot reaction sheet, softer core)
-        float shellBoost = mix(0.72, 1.28, smoothstep(0.15, 0.72, rn));
-        // Carved out by dark vapor cone at lower center
-        float sootDensity = sootEnv * shellBoost * (1.0 - 0.92 * inVaporCone);
-        // Modulate upper mantle with rising turbulent eddies when uOpen > 0
-        float eddyMod = mix(1.0, 0.62 + 0.85 * clamp(nA + 0.55, 0.0, 1.0), smoothstep(0.35, 0.85, h) * turb);
-        sootDensity *= eddyMod;
-
-        // 4. Turbulent flickering tip pinch-off wisps (detached pockets above h ~ 0.78)
-        float pinchDensity = 0.0;
-        if (h > 0.68 && turb > 0.02) {
-            float pinchH = (h - 0.70) / 0.62;
-            float pinchRad = R_f * 0.42 * (1.0 - 0.72 * clamp(pinchH, 0.0, 1.0));
-            // Advected discrete puffing cells
-            float puffWave = sin(q.y * 11.5 - t * 14.5 + nA * 3.5);
-            float puffMask = smoothstep(0.05, 0.68, puffWave * 0.5 + 0.5);
-            float wispNoise = fbm3(vec3(relXZ * 5.8, q.y * 3.8 - t * 6.5));
-            float wispShape = smoothstep(pinchRad + 0.05, pinchRad * 0.2, length(relXZ + turbDisp * 1.35));
-            pinchDensity = wispShape * smoothstep(0.42, 0.74, wispNoise) * puffMask
-                         * smoothstep(0.68, 0.85, h) * smoothstep(1.34, 0.88, h)
-                         * smoothstep(0.02, 0.45, turb);
-        }
-
-        // Physical blackbody-inspired soot color ramp
-        // Hottest pale creamy-yellow near inner-mid mantle -> golden -> deep amber at tip
-        float temp = clamp(1.0 - 0.68 * hClamped - 0.22 * rn + 0.16 * (1.0 - rn) * smoothstep(0.2, 0.55, h), 0.0, 1.0);
-        vec3 colHot   = vec3(1.00, 0.94, 0.74);
-        vec3 colGold  = vec3(1.00, 0.62, 0.15);
-        vec3 colAmber = vec3(0.95, 0.27, 0.03);
-        vec3 sootCol  = mix(colAmber, mix(colGold, colHot, smoothstep(0.42, 0.92, temp)), smoothstep(0.05, 0.58, temp));
-
-        // CH* / C2* radical blue-cyan emission
-        vec3 blueCol = mix(vec3(0.14, 0.36, 1.25), vec3(0.28, 0.62, 1.48), smoothstep(0.0, 0.25, h));
-
-        // Pinch-off tip wisps are cooler incandescent orange-red soot
-        vec3 pinchCol = mix(vec3(0.92, 0.24, 0.03), vec3(1.00, 0.52, 0.10), clamp(1.0 - (h - 0.75) * 1.8, 0.0, 1.0));
-
-        vec3 stepEmit = sootCol * sootDensity * 9.5 * flicker
-                      + blueCol * blueDensity * 4.8
-                      + pinchCol * pinchDensity * 6.2 * flicker;
-
-        // Absorption: dark vapor cone & incandescent soot absorb slightly for volumetric depth
-        float sigmaA = sootDensity * 1.35 + inVaporCone * 1.85 + blueDensity * 0.35 + pinchDensity * 0.95;
-
-        if (lightMode == 1) {
-            // Mode 1: pure neutral grayscale, flame emission muted to soft silhouette
-            float sil = clamp(sootDensity * 0.45 + blueDensity * 0.28 + pinchDensity * 0.35, 0.0, 1.0);
-            stepEmit = vec3(sil * 0.55);
-            sigmaA = sil * 0.55 + inVaporCone * 0.25;
-        }
-
-        float stepTrans = exp(-sigmaA * dt);
-        accum += trans * stepEmit * dt;
-        trans *= stepTrans;
-        if (trans < 0.02) break;
-    }
-    }
-
-    // Subtle photographic optical bloom halo around flame core (evaluated for all rays, skip in grayscale silhouette mode)
-    if (lightMode != 1) {
-        vec2 cMid = flameCenterline(0.38, t, turb);
-        vec3 glowCenter = vec3(cMid.x, y0 + H_f * 0.38, cMid.y);
-        vec3 toG = glowCenter - ro;
-        float tProj = clamp(dot(toG, rd), 0.0, tMax);
-        float dLine = length((ro + rd * tProj) - glowCenter);
-        float halo = exp(-dLine * 3.4) * 0.14 * flicker + exp(-dLine * 1.4) * 0.038 * flicker;
-        accum += vec3(1.00, 0.56, 0.18) * halo;
-    }
-
-    outEmit = accum;
-    outTrans = trans;
-}
-
-// ---------------------------------------------------------------------------
-// Physically Inspired PBR + Beeswax SSS Shading
-// ---------------------------------------------------------------------------
-float D_GGX(float NoH, float rough) {
-    float a = rough * rough;
-    float a2 = a * a;
-    float d = NoH * NoH * (a2 - 1.0) + 1.0;
-    return a2 / (PI * d * d + 1e-6);
-}
-
-float G_SchlickGGX(float NoV, float rough) {
-    float r = rough + 1.0;
-    float k = (r * r) / 8.0;
-    return NoV / (NoV * (1.0 - k) + k);
-}
-
-float G_Smith(float NoV, float NoL, float rough) {
-    return G_SchlickGGX(NoV, rough) * G_SchlickGGX(NoL, rough);
-}
-
-vec3 F_Schlick(float VoH, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - VoH, 0.0, 1.0), 5.0);
-}
-
-vec3 evalDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 albedo, float rough, vec3 F0) {
-    vec3 H = normalize(V + L);
-    float NoL = max(dot(N, L), 0.0);
-    float NoV = max(dot(N, V), 0.001);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    if (NoL <= 0.0) return vec3(0.0);
-
-    float D = D_GGX(NoH, rough);
-    float G = G_Smith(NoV, NoL, rough);
-    vec3  F = F_Schlick(VoH, F0);
-
-    vec3 spec = (D * G * F) / (4.0 * NoV * NoL + 1e-5);
-    vec3 kD = (1.0 - F);
-    vec3 diff = kD * albedo / PI;
-    return (diff + spec) * NoL;
-}
-
-// Beer-Lambert optical thickness & subsurface scattering through beeswax
-vec3 evalWaxSSS(vec3 p, vec3 N, vec3 V, vec3 flamePos, vec3 flameCol, float turb) {
-    vec3 toFlame = flamePos - p;
-    float dist = length(toFlame);
-    vec3 L = toFlame / max(dist, 0.001);
-
-    // Sample interior thickness along direction toward flame
-    float thick = 0.0;
-    float d1 = mapHero(p + L * 0.09).x;
-    float d2 = mapHero(p + L * 0.22).x;
-    float d3 = mapHero(p + L * 0.40).x;
-    thick += max(-d1, 0.0) * 1.15;
-    thick += max(-d2, 0.0) * 1.65;
-    thick += max(-d3, 0.0) * 2.10;
-
-    // Additional depth attenuation down the candle body (upper rim glows brightest)
-    float depthFromTop = max(1.34 - p.y, 0.0);
-    float optDepth = thick * 3.8 + depthFromTop * 2.15 + dist * 0.45;
-
-    // Beeswax Beer-Lambert spectral absorption (red passes farthest, green mid, blue rapid)
-    vec3 sigmaWax = vec3(1.05, 2.55, 5.85);
-    vec3 transmittance = exp(-sigmaWax * optDepth);
-
-    // Forward-scattering phase + soft wrap around the rim
-    float wrap = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-    float backScatter = pow(clamp(dot(V, -L) * 0.5 + 0.5, 0.0, 1.0), 2.0);
-    float rimThin = smoothstep(0.92, 1.38, p.y);
-
-    float atten = 1.0 / (0.35 + dist * dist * 1.35);
-    vec3 sss = flameCol * transmittance * atten * (0.65 + 0.55 * wrap + 0.45 * backScatter + 0.85 * rimThin);
-    return sss * 2.65;
-}
-
-// ---------------------------------------------------------------------------
-// ACES Filmic Tone Mapping (calibrated for hero lum 10-248, 0% black/clipped)
-// ---------------------------------------------------------------------------
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -591,262 +68,189 @@ vec3 acesToneMap(vec3 x) {
     const float d = 0.59;
     const float e = 0.14;
     vec3 mapped = clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-    // Soft ceiling compression to guarantee zero clipped pixels (<= 248/255)
+    // Leave headroom before gamma correction.
     return mapped * 0.945;
 }
-
-// ---------------------------------------------------------------------------
-// Main Render
-// ---------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / uResolution.y;
-    float t = uTime;
-    float turb = clamp(uOpen, 0.0, 1.0);
-    float flicker = flameFlicker(t, turb);
-
-    // Camera setup: uCamMode 0 = Hero, 1 = ~2.5x Macro on wax pool, wick & flame base
-    vec3 ro, ta;
-    float focal;
-    if (uCamMode == 1) {
-        ro = vec3(0.30, 1.88, 1.78);
-        ta = vec3(0.01, 1.46, 0.00);
-        focal = 2.35;
-    } else {
-        ro = vec3(0.55, 1.55, 5.85);
-        ta = vec3(0.02, 1.15, 0.00);
-        focal = 1.65;
+// Laminar to turbulent candle flame | thermal/04
+// Original credit.md#shader-thermal-lib-04-laminar-to-turbulent-candle-flame
+// Hoskins hash, Narkowicz filmic curve, Quilez distances, blends and normals.
+// See THIRD_PARTY_NOTICES.md. Replaces original Jimenez IGN with midpoint sampling.
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float phase, draft, intensity, height;
+vec2 axis(float h){
+    float a=h*6.1-3.*phase;
+    float b=h*10.-5.*phase;
+    return vec2(.046*smoothstep(.0,.24,h),0.)+
+        (h*h/(1.+2.3*sq(max(0.,h-.66))))*vec2(.095*sin(a)+draft*(.33+.111*sin(b)+.029*sin(1.7*h+2.*b)),
+                 .036*cos(a)+draft*.07*cos(b));
+}
+// Pool level is the origin. Gravity stretches each overflow below a low lip.
+float runnel(vec3 p,float x,float y,float top,float w){
+    float z=sqrt(.36-x*x);
+    vec3 q=p-vec3(x,y,z);
+    q.x+=.011*sin(q.y*13.+x*21.);
+    float r=w*(.64+.35*bell(q.y/w)+.42*smoothstep(y,top,p.y));
+    q.y-=clamp(q.y,0.,top-y);
+    return length(q)-r;
+}
+// Counter-twisted fibres disappear as the char opens up.
+float braid(vec3 p){
+    vec2 q=p.xz-vec2(.009,.004)*clamp((p.y+.04)/.183,0.,1.);
+    float a=atan(q.y,q.x+1.e-7);
+    return sin(4.*a+183.*p.y)*cos(2.*a-100.*p.y)*(1.-smoothstep(.117,.16,p.y));
+}
+float wick(vec3 p){
+    vec3 a=vec3(0,-.04,0),b=vec3(.009,.143,.004),c=vec3(.045,.222,.002),d=vec3(.094,.253,-.01);
+    float w=smin(sdCapsule(p,a,b,.021),sdCapsule(p,b,c,.018),.012);
+    w=smin(w,sdCapsule(p,c,d,.016),.014);
+    w=smin(w,length((p-d)*vec3(.86,1,1))-.022,.008);
+    if(w<.025)w+=.004*(noise3(p*135.)-.5)+.00165*braid(p);
+    return w;
+}
+vec2 scene(vec3 p){
+    float r=length(p.xz);
+    if(r>.81||p.y>.36)return vec2(max(r-.74,p.y-.31),0.);
+    float a=atan(p.x,p.z+1e-7);
+    float lip=.082-.036*cos(a)+.034*sin(3.*a+.24)+.023*sin(6.*a-1.)+.009*cos(11.*a);
+    lip=.026+.5*(lip-.026+sqrt(sq(lip-.026)+.0004));
+    float wall=r-.60-.009*sin(4.*a+p.y*2.)-.006*sin(9.*a-3.*p.y);
+    float relief=noise3(p*vec3(15,8,15))-.5;
+    wall+=.008*relief;
+    float wax=smax(wall,p.y-lip+.012*relief,.068);
+    float bowl=r-.427-.016*sin(5.*a)-.035*sin(a)-.74*p.y;
+    wax=smax(wax,min(-bowl,p.y+.14),.068);
+    if(p.z>.16){
+        wax=smin(wax,runnel(p,-.355,-.39,.008,.053),.031);
+        wax=smin(wax,runnel(p,-.253,-.144,.009,.04),.027);
+        wax=smin(wax,runnel(p,.412,-.26,.072,.066),.044);
     }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + focal * cw);
-
-    // Raymarch solid scene (hero + bench plane y = 0)
-    float tHit = 0.0;
-    bool hit = false;
-    for (int i = 0; i < 120; i++) {
-        vec3 p = ro + rd * tHit;
-        float d = mapScene(p);
-        if (d < 0.0006) {
-            hit = true;
-            break;
+    float pool=p.y-.015*exp(-max(-bowl,0.)*31.)-.019*exp(-max(r-.023,0.)*61.);
+    pool=max(pool,r-.55);
+    vec2 res=pool<wax?vec2(pool,1.):vec2(wax,0.);
+    float w=wick(p);
+    return w<res.x?vec2(w,2.):res;
+}
+vec3 normalAt(vec3 p){
+    vec2 k=vec2(1,-1);
+    float e=.0007;
+    return normalize(k.xyy*scene(p+k.xyy*e).x+k.yyx*scene(p+k.yyx*e).x+
+        k.yxy*scene(p+k.yxy*e).x+k.xxx*scene(p+k.xxx*e).x);
+}
+vec3 flame(vec3 ro,vec3 rd,float end,vec3 bg){
+    vec2 hit=intersectBox(ro,rd,vec3(-.36,.02,-.32),vec3(1.21,1.72,.36));
+    float start=max(hit.x,0.),dt=(min(end,hit.y)-start)/80.;
+    if(dt<=0.)return bg;
+    vec3 light=vec3(0);
+    float tr=1.;
+    for(int i=0;i<80;i++){
+        vec3 p=ro+rd*(start+(float(i)+.5)*dt);
+        float h=(p.y-.045)/height;
+        if(h<0.||h>1.18)continue;
+        vec2 q=p.xz-axis(h);
+        float eddy=1.18*draft*smoothstep(.24,.88,h);
+        float s=h*13.-phase*6.;
+        q+=eddy*.031*sin(vec2(s,1.4*h+s*2.)+q.yx*15.);
+        float r=length(q);
+        float pulse=sin(s+1.6*sin(h*4.-phase*2.));
+        float radius=.194*sqrt(1.-exp(-14.*h))*max(0.,1.-h)*(1.+eddy*.39*pulse);
+        radius+=.033*eddy*bell((h-.94)/.105)*pulse;
+        float edge=r-radius;
+        float blue=bell((edge-.005)/.0095)*smoothstep(0.,.047,h)*(1.-smoothstep(.12,.32,h));
+        float vapor=.158*(1.-smoothstep(.105,.43,h-.30*q.x));
+        float hot=smoothstep(.118,.325,h+.28*q.x-.42*q.y+.025*sin(s)*draft+.048*sq(r/.15))*smoothstep(-.024,.024,r-vapor);
+        float soot=hot*(1.-smoothstep(-.022,.003,edge))*smoothstep(.0,.038,radius)*(1.-smoothstep(.975,1.12,h));
+        float heat=bell((h-.42)/.35)*(1.-.33*smoothstep(-.06,0.,edge));
+        vec3 fire=mix(vec3(1.,.225,.012),vec3(1.,.63,.192),heat);
+        vec3 e=fire*soot*(11.+10.*heat)*intensity+blue*vec3(.095,.71,4.75);
+        if(uLightMode==1)e=vec3(.75*soot+.92*blue);
+        light+=tr*e*dt;
+        tr*=exp(-dt*(1.65*soot+.18*blue));
+        if(tr<.02)break;
+    }
+    return light+tr*bg;
+}
+vec3 shade(vec3 p,vec3 n,vec3 v,float id){
+    vec2 c=axis(.34);
+    vec3 delta=vec3(c.x,.045+.34*height,c.y)-p;
+    vec3 l=normalize(delta),r=reflect(-v,n);
+    float f=noise3(p*92.);
+    float fleck=noise3(p*263.);
+    float grain=.55*noise3(p*22.)+.3*f+.15*fleck;
+    vec3 key=normalize(uLightMode==3?vec3(.2,.5,-1):uLightMode==2?vec3(-1,.07,.13):vec3(-.7,.65,.35));
+    float power=uLightMode==0?.052:uLightMode==1?.54:.39;
+    float nl=max(0.,dot(key,n));
+    vec3 fill=vec3(.76,.82,1.)*power*(.09+nl+.65*pow(max(0.,dot(key,r)),32.));
+    float gain=uLightMode==1?0.:intensity;
+    vec3 amber=vec3(1.,.48,.169)*gain;
+    if(id>1.5){
+        float charred=smoothstep(.022,.103,p.y+.042*(grain-.5));
+        float ember=smoothstep(.16,.28,p.y+.064*(f-.5));
+        return fill*.18+mix(vec3(.43,.216,.068),vec3(.004),charred)*(.32+grain-.24*braid(p))*(.33+gain)
+            +vec3(1.,.084,.006)*ember*(.066+3.8*fleck*f*f)*gain;
+    }
+    if(id>.5){
+        float rho=length(p.xz);
+        float shore=length(p.xz)-.427-.016*sin(5.*atan(p.x,p.z+1e-7))-.035*p.x/max(rho,.001);
+        float fr=.034+.966*pow(clamp(1.-dot(n,v),0.,1.),5.);
+        vec3 reflectedWall=vec3(.84,.315,.061)*smoothstep(-.22,.105,-r.y);
+        float ray=max(.0,-dot(r.xz,p.xz)/max(.001,dot(r.xz,r.xz)));
+        float shadow=1.-smoothstep(.012,.026,length(p.xz+ray*r.xz-vec2(.01,.002)));
+        vec3 refl=flame(p,r,2.,gain*reflectedWall+vec3(.012));
+        refl*=1.-.92*shadow;
+        refl+=gain*vec3(1.,.49,.18)*.32*bell((r.y-.23)*9.)*bell((r.x+.14)*4.)*(1.-shadow);
+        refl+=gain*vec3(2.,1.14,.65)*bell((r.y-.48)*32.)*smoothstep(.25,.84,-r.z);
+        float contact=smoothstep(.02,.097,length(p.xz));
+        vec3 transmitted=amber*(vec3(.058,.046,.036)+vec3(.51,.36,.17)*exp(shore*13.)
+             +vec3(.33,.21,.105)*exp(-rho*6.));
+        return mix((fill+transmitted)*(.13+.87*contact),refl,fr);
+    }
+    vec3 frost=vec3(noise3(p*111.),noise3(p*98.+32.),noise3(p*123.))-.5;
+    float bloom=smoothstep(.0,.36,-p.y+.07*grain);
+    n=normalize(n+frost*(.023+.07*bloom));
+    r=reflect(-v,n);
+    float depth=max(0.,.036-p.y);
+    float thick=0.;
+    for(int i=1;i<=8;i++)thick+=clamp(-scene(p+l*.055*float(i)).x*24.,0.,1.)*.055;
+    float ndl=dot(n,l);
+    vec3 through=exp(-vec3(3.2,6.4,11.)*(.77*depth+thick));
+    vec3 wax=vec3(1.,.77,.50)*(.86+.28*grain+.075*bloom*(fleck-.5));
+    vec3 glow=amber*(through*(.31+.14*ndl)+.21*max(ndl,0.))/(.27+dot(delta,delta));
+    float spec=pow(max(0.,dot(r,l)),58.);
+    vec3 sheen=vec3(1.,.82,.58)*(.24*pow(max(0.,dot(r,normalize(vec3(-.77,.28,-.6)))),45.)+
+        .16*pow(max(0.,dot(r,normalize(vec3(.75,.41,-.5)))),65.));
+    float occ=clamp(scene(p+n*.057).x/.057,.2,1.);
+    return wax*(fill+glow)*(.58+.42*occ)+sheen+amber*spec*.53+vec3(.007,.005,.004);
+}
+void main(){
+    phase=6.28318530718*fract(uTime/3.);
+    draft=mix(.54*pow(.5+.5*cos(phase-3.6),3.),1.,clamp(uOpen,0.,1.));
+    intensity=1.+.045*sin(phase*4.)+draft*.13*sin(phase*6.);
+    height=1.11+.053*sin(phase*3.)+.026*cos(phase*5.)+draft*(.095+.085*sin(phase*5.));
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    bool macro=uCamMode==1;
+    vec3 ro=macro?vec3(.12,.74,2.25):vec3(.11,1.23,5.);
+    vec3 fw=normalize((macro?vec3(.018,.163,0):vec3(.046,.397,0))-ro);
+    vec3 rt=normalize(cross(fw,vec3(0,1,0)));
+    vec3 rd=normalize(fw*(macro?2.74:2.32-.16*clamp(uOpen,0.,1.))+uv.x*rt+uv.y*cross(rt,fw));
+    vec3 col=vec3(.006,.008,.015)*(1.3-.84*dot(uv,uv));
+    float t=length(ro)-1.5;
+    for(int i=0;i<290;i++){
+        vec3 p=ro+rd*t;
+        vec2 d=scene(p);
+        if(d.x<.00038){col=shade(p,normalAt(p),-rd,d.y);break;}
+        t+=d.x*.55;
+        if(t>length(ro)+1.3){t=12.;break;}
+    }
+    col=flame(ro,rd,t,col);
+    if(uLightMode!=1){
+        for(int i=0;i<9;i++){
+            float h=.19+.081*float(i);
+            vec2 x=axis(h);
+            vec3 q=vec3(x.x,.045+h*height,x.y)-ro;
+            float d=length(cross(q,rd));
+            col+=vec3(1.,.314,.063)*intensity*(1.-h)*(.025*exp(-5.*d)+.062*exp(-13.*d));
         }
-        tHit += d * 0.85;
-        if (tHit > 18.0) break;
-    }
-
-    // Flame light sources
-    vec2 fMidXZ = flameCenterline(0.36, t, turb);
-    vec3 flamePos = vec3(fMidXZ.x, 1.68 + 0.14 * turb, fMidXZ.y);
-    vec3 flameCol = vec3(1.00, 0.62, 0.22) * (1.85 * flicker);
-    if (uLightMode == 1) {
-        flameCol = vec3(0.0); // Neutral grayscale mode mutes flame lighting
-    }
-
-    // Studio key & fill directions per uLightMode
-    vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
-    if (uLightMode == 0) {
-        // Hero mode: subtle cool-neutral studio fill so flame warmth dominates
-        keyDir  = normalize(vec3(-0.72, 0.56, 0.42));
-        keyCol  = vec3(0.42, 0.46, 0.54);
-        fillDir = normalize(vec3(0.78, 0.34, 0.52));
-        fillCol = vec3(0.22, 0.27, 0.36);
-        rimDir  = normalize(vec3(-0.18, 0.42, -0.89));
-        rimCol  = vec3(0.34, 0.38, 0.48);
-    } else if (uLightMode == 1) {
-        // Pure neutral grayscale studio inspection
-        keyDir  = normalize(vec3(-0.68, 0.62, 0.40));
-        keyCol  = vec3(1.25);
-        fillDir = normalize(vec3(0.75, 0.35, 0.55));
-        fillCol = vec3(0.42);
-        rimDir  = normalize(vec3(-0.12, 0.45, -0.88));
-        rimCol  = vec3(0.48);
-    } else if (uLightMode == 2) {
-        // Grazing raking key light
-        keyDir  = normalize(vec3(-0.95, 0.18, 0.25));
-        keyCol  = vec3(1.55, 1.48, 1.38);
-        fillDir = normalize(vec3(0.85, 0.22, 0.48));
-        fillCol = vec3(0.16, 0.19, 0.24);
-        rimDir  = normalize(vec3(0.20, 0.35, -0.91));
-        rimCol  = vec3(0.32, 0.36, 0.42);
-    } else {
-        // Backlit mode
-        keyDir  = normalize(vec3(-0.60, 0.45, 0.65));
-        keyCol  = vec3(0.24, 0.27, 0.32);
-        fillDir = normalize(vec3(0.70, 0.28, 0.65));
-        fillCol = vec3(0.18, 0.22, 0.28);
-        rimDir  = normalize(vec3(-0.08, 0.26, -0.96));
-        rimCol  = vec3(2.15, 2.02, 1.84);
-    }
-
-    vec3 col = studioSky(rd, uLightMode);
-
-    if (hit) {
-        vec3 p = ro + rd * tHit;
-        vec2 heroHit = mapHero(p);
-        float dHero = heroHit.x;
-
-        // Zero-Bug Rule (2): explicit bench vs hero classification
-        bool isBench = (p.y <= dHero + 0.001);
-        float matID = isBench ? MAT_BENCH : heroHit.y;
-
-        vec3 N = isBench ? vec3(0.0, 1.0, 0.0) : calcNormalHero(p);
-        vec3 V = -rd;
-
-        // Material parameters
-        vec3 albedo = vec3(0.5);
-        float rough = 0.45;
-        vec3 F0 = vec3(0.04);
-        vec3 emissive = vec3(0.0);
-
-        if (matID < 0.5) {
-            // Dark studio slate bench with subtle micro-grain
-            float g1 = noise2(p.xz * 7.5);
-            float g2 = noise2(p.xz * 28.0);
-            float grain = g1 * 0.65 + g2 * 0.35;
-            albedo = mix(vec3(0.052, 0.054, 0.060), vec3(0.082, 0.084, 0.092), grain);
-            rough = mix(0.46, 0.32, grain);
-            F0 = vec3(0.038);
-            // Subtle normal micro-perturbation on bench
-            N = normalize(N + vec3(g2 - 0.5, 0.0, g1 - 0.5) * 0.018);
-        } else if (matID < 1.5) {
-            // Sculpted natural beeswax pillar
-            float strata = 0.5 + 0.5 * sin(p.y * 16.0 + noise3(p * 6.0) * 2.2);
-            float fine = noise3(p * 24.0);
-            albedo = mix(vec3(0.84, 0.69, 0.38), vec3(0.92, 0.78, 0.47), strata * 0.6 + fine * 0.4);
-            // Slightly deeper golden-amber near melted rim
-            albedo = mix(albedo, vec3(0.82, 0.58, 0.24), smoothstep(1.12, 1.38, p.y) * 0.35);
-            rough = mix(0.36, 0.20, smoothstep(1.05, 1.36, p.y));
-            F0 = vec3(0.036);
-        } else if (matID < 2.5) {
-            // Liquid melted wax pool (glossy honey-amber meniscus)
-            albedo = vec3(0.54, 0.33, 0.11);
-            rough = 0.055;
-            F0 = vec3(0.042);
-        } else {
-            // Braided charred-tip cotton wick
-            float charT = smoothstep(1.26, 1.44, p.y);
-            float fiber = 0.5 + 0.5 * sin(p.y * 130.0 + atan(p.z, p.x) * 4.0);
-            vec3 cottonCol = mix(vec3(0.42, 0.35, 0.24), vec3(0.56, 0.48, 0.34), fiber);
-            vec3 charCol   = vec3(0.035, 0.032, 0.030);
-            albedo = mix(cottonCol, charCol, charT);
-            rough = mix(0.86, 0.72, charT);
-            F0 = vec3(0.025);
-
-            // Glowing incandescent carbon ember tip
-            float tipGlow = smoothstep(1.505, 1.545, p.y);
-            if (uLightMode != 1) {
-                emissive = vec3(1.00, 0.28, 0.04) * tipGlow * (2.6 * flicker);
-            }
-        }
-
-        // Pure neutral grayscale override for uLightMode == 1
-        if (uLightMode == 1) {
-            float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
-            if (matID < 0.5) {
-                albedo = vec3(mix(0.14, 0.19, lum * 4.0));
-            } else if (matID < 1.5) {
-                albedo = vec3(0.56);
-            } else if (matID < 2.5) {
-                albedo = vec3(0.34);
-            } else {
-                albedo = vec3(mix(0.32, 0.12, smoothstep(1.28, 1.45, p.y)));
-            }
-        }
-
-        float ao = calcAO(p, N);
-        vec3 shOrigin = p + N * 0.014; // Zero-Bug Rule (3) shadow bias
-
-        // Studio direct lights
-        float shKey = softShadow(shOrigin, keyDir, 6.0, 12.0);
-        vec3 direct = evalDirectBRDF(N, V, keyDir, albedo, rough, F0) * keyCol * shKey;
-        direct += evalDirectBRDF(N, V, fillDir, albedo, rough, F0) * fillCol * (0.5 + 0.5 * ao);
-        direct += evalDirectBRDF(N, V, rimDir, albedo, rough, F0) * rimCol * softShadow(shOrigin, rimDir, 6.0, 10.0);
-
-        // Flame direct illumination + soft shadow
-        if (uLightMode != 1) {
-            vec3 toF = flamePos - p;
-            float fDist = length(toF);
-            vec3 Lf = toF / max(fDist, 0.001);
-            float fAtten = 1.0 / (0.28 + fDist * fDist * 1.15);
-            float shFlame = softShadow(shOrigin, Lf, fDist - 0.12, 7.0);
-            direct += evalDirectBRDF(N, V, Lf, albedo, rough, F0) * flameCol * fAtten * shFlame;
-
-            // Soft warm wax-glow bounce onto the bench around the candle base
-            if (isBench) {
-                float rBench = length(p.xz);
-                float waxBounce = exp(-max(rBench - 0.60, 0.0) * 1.65) * smoothstep(0.45, 0.66, rBench);
-                vec3 bounceCol = vec3(1.00, 0.52, 0.16) * 0.24 * flicker;
-                direct += (albedo / PI) * bounceCol * waxBounce * ao;
-                // Broad warm flame illumination on bench further out
-                float broad = exp(-rBench * 0.62) * 0.28 * flicker;
-                direct += (albedo / PI) * vec3(1.00, 0.58, 0.22) * broad * (0.35 + 0.65 * shFlame);
-            }
-
-            // Beeswax Subsurface Scattering (SSS) from flame
-            if (matID > 0.5 && matID < 1.5) {
-                direct += evalWaxSSS(p, N, V, flamePos, flameCol, turb) * albedo;
-                // Backlit mode extra studio rim translucency
-                if (uLightMode == 3) {
-                    float backThick = max(-mapHero(p + rimDir * 0.24).x, 0.0) * 3.2;
-                    vec3 backTrans = exp(-vec3(1.05, 2.55, 5.85) * (backThick + 0.45));
-                    float backPhase = pow(clamp(dot(V, -rimDir) * 0.5 + 0.5, 0.0, 1.0), 2.5);
-                    direct += rimCol * backTrans * albedo * (0.55 + 1.25 * backPhase) * 0.85;
-                }
-            }
-
-            // Melted wax pool internal glow & crisp flame reflection
-            if (matID > 1.5 && matID < 2.5) {
-                float rPool = length(p.xz);
-                float poolGlow = exp(-rPool * 2.4) * 0.55 * flicker;
-                direct += vec3(1.00, 0.54, 0.14) * poolGlow;
-            }
-        }
-
-        // Studio environment ambient & specular reflection
-        vec3 R = reflect(-V, N);
-        vec3 envSpec = studioSky(R, uLightMode);
-        vec3 envDiff = studioSky(N, uLightMode);
-        vec3 F = F_Schlick(max(dot(N, V), 0.0), F0);
-        vec3 ambient = (1.0 - F) * albedo * envDiff * 0.52 * ao
-                     + F * envSpec * mix(0.85, 0.18, rough) * ao;
-
-        col = direct + ambient + emissive;
-
-        // Subtle studio distance fog on far bench so horizon blends seamlessly
-        if (isBench) {
-            float fogT = smoothstep(3.8, 13.5, tHit);
-            col = mix(col, studioSky(rd, uLightMode), fogT);
-        }
-    }
-
-    // Composite volumetric layered diffusion flame (occluded by solid geometry at tHit)
-    float tVolMax = hit ? tHit : 12.0;
-    vec3 flameEmit;
-    float flameTrans;
-    renderFlameVolume(ro, rd, tVolMax, t, turb, uLightMode, flameEmit, flameTrans);
-    col = col * flameTrans + flameEmit;
-
-    // Gentle exposure & ACES filmic tone mapping
-    float exposure = (uLightMode == 1) ? 1.08 : 1.05;
-    col *= exposure;
-    col = acesToneMap(col);
-
-    // Subtle studio vignette (never crushes to pure black)
-    vec2 vUv = gl_FragCoord.xy / uResolution - 0.5;
-    float vig = 1.0 - 0.16 * dot(vUv, vUv);
-    col *= vig;
-
-    // Linear to sRGB gamma + subtle lift floor to guarantee 0% pure-black pixels
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
-    col = max(col, vec3(0.042));
-
-    // Enforce pure neutral grayscale in uLightMode == 1
-    if (uLightMode == 1) {
-        float g = dot(col, vec3(0.299, 0.587, 0.114));
-        col = vec3(g);
-    }
-
-    fragColor = vec4(col, 1.0);
+    }else col=vec3(dot(col,vec3(.299,.587,.114)));
+    fragColor=vec4(pow(acesToneMap(max(col,vec3(.002))),vec3(1./2.2)),1);
 }

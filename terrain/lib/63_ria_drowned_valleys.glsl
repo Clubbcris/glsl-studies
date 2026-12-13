@@ -11,7 +11,7 @@ precision highp int;
 // A connected hierarchical dendritic fluvial network (sinuous trunk valley, six
 // branching Order-2 tributaries, and Order-3 upland gullies) carved with V-shaped
 // valley profiles and alternating interlocking spurs, submerged by a shared horizontal
-// tidal datum. Features C1-rooted temperate Atlantic woodland (multi-lobed broadleaf
+// tidal datum. Features surface-rooted temperate Atlantic woodland (multi-lobed broadleaf
 // oak/beech & wind-sculpted coastal conifers), cleaved slate spur points, rocky vs
 // mudflat intertidal shorelines, and an explicit dry-network + flooding diagnostic.
 // World coordinates in metres; +Y up. See terrain/README.md.
@@ -33,19 +33,19 @@ const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
 const float FAR     = 1600.0;
-const float HAZE    = 1400.0;
+const float HAZE    = 2800.0;
 const float W_DATUM = 0.0;
 
 // Camera presets (world metres, +Y up) — elevated slightly to reveal three branching drowned tributary arms cleanly
-const vec3 EYE     = vec3(-58.0, 68.0, -162.0);
-const vec3 LOOK    = vec3(6.0, 3.5, 134.0);
-const vec3 CLOSE   = vec3(-28.0, 14.5, -52.0);
-const vec3 CLOOK   = vec3(12.0, 2.2, 46.0);
+const vec3 EYE     = vec3(-98., 133., -163.);
+const vec3 LOOK    = vec3(-9., 0., 138.);
+const vec3 CLOSE   = vec3(-16., 20., -75.);
+const vec3 CLOOK   = vec3(-30., 1., 43.);
 const vec3 REVERSE = vec3(58.0, 64.0, 315.0);
 const vec3 RLOOK   = vec3(-8.0, 4.0, -35.0);
 
 // Sun directions
-const vec3 SUN_HERO    = vec3(0.76, 0.34, -0.55);
+const vec3 SUN_HERO    = vec3(0.68, 0.48, 0.67);
 const vec3 SUN_HIGH    = vec3(0.35, 0.86, -0.36);
 const vec3 SUN_GRAZING = vec3(0.92, 0.14, -0.36);
 const vec3 SUN_BACKLIT = vec3(-0.24, 0.22, 0.94);
@@ -116,19 +116,19 @@ float animPhase() {
 }
 
 float activeWaterDatum() {
-  if (uDebug == 1 || uOpen > 0.5) return -14.0;
+  if (uDebug == 1 || uOpen > 0.5) return -64.0;
   return W_DATUM;
 }
 
 // --- Connected Hierarchical Dendritic Fluvial Network ---
 float trunkX(float z) {
-  return 31.0 * sin(z * 0.019 + 0.42) +
+  return (26.+13.*sin(z*.013)) * sin(z * 0.019 + 0.42) +
          13.0 * sin(z * 0.037 - 0.85) +
          5.5  * cos(z * 0.0085 + 0.2);
 }
 
 float trunkBed(float z) {
-  return -7.8 + 0.0135 * (z + 180.0) + 0.0000045 * max(z + 120.0, 0.0) * max(z + 120.0, 0.0);
+  return -14.7 + 0.0185 * (z + 180.0) + 0.0000045 * max(z + 120.0, 0.0) * max(z + 120.0, 0.0);
 }
 
 float vValley(float latDist, float bedY, float floorW, float wallSlope) {
@@ -155,7 +155,7 @@ void evalTributary(vec2 p, float zJ, vec2 dir, float lengthScale, float meanderS
   float backDist = max(-s, 0.0);
   float r2 = sqrt(lat * lat + backDist * backDist);
 
-  float bed2 = bed0 + 0.048 * sPos + 0.00018 * sPos * sPos;
+  float bed2 = bed0 + (0.043+.018*cos(meanderSeed*2.)) * sPos + 0.00014 * sPos * sPos;
   float floorW = mix(8.2, 2.0, band(0.0, 145.0 * lengthScale, sPos));
   float h2 = vValley(r2, bed2, floorW, wallSlope);
   h2 += 0.25 * max(s - 220.0 * lengthScale, 0.0);
@@ -170,7 +170,7 @@ void evalTributary(vec2 p, float zJ, vec2 dir, float lengthScale, float meanderS
   float sFork = 72.0 * lengthScale;
   float bendFork = band(0.0, 32.0, sFork) * (12.0 * sin(sFork * 0.036 + meanderSeed) + 5.5 * sin(sFork * 0.075 - meanderSeed * 1.3));
   vec2 forkOrigin = origin + dir * sFork + perp * bendFork;
-  float forkBed0 = bed0 + 0.056 * sFork + 0.00018 * sFork * sFork;
+  float forkBed0 = bed0 + (0.043+.018*cos(meanderSeed*2.)) * sFork + 0.00014 * sFork * sFork;
   float forkSide = sin(meanderSeed * 3.7) >= 0.0 ? 1.0 : -1.0;
   vec2 dir3 = normalize(dir * 0.58 + perp * (0.81 * forkSide));
   vec2 perp3 = vec2(-dir3.y, dir3.x);
@@ -198,90 +198,44 @@ struct RiaData {
   float innerBend;
 };
 
-// C1-smooth multi-lobed surface-rooted woodland canopy (eliminates hard density clip & smooth green cones!)
-void evalCanopy(vec2 p, float bareH, float slopeApprox, float dNet,
-                out float canopyH, out float canopyMask, out float canopyAge, out float speciesMix) {
-  canopyH = 0.0;
-  canopyMask = 0.0;
-  canopyAge = 0.5;
-  speciesMix = 0.0;
-
-  float elevSuit = band(2.2, 6.8, bareH) * (1.0 - band(38.0, 58.0, bareH));
-  if (elevSuit < 0.001) return;
-
-  float woodPatch = fbm(p * 0.017 + vec2(4.2, -8.7));
-  float ravineBoost = 1.0 - band(14.0, 66.0, dNet);
-  float slopeOk = 1.0 - band(0.62, 0.94, slopeApprox);
-  float density = elevSuit * slopeOk * band(0.30, 0.62, woodPatch + 0.24 * ravineBoost);
-  if (density < 0.001) return;
-
-  // Guaranteed C1-continuous fade to zero at density == 0 (completely prevents cliff-step contour lines!)
-  float smoothEdge = band(0.0, 0.22, density);
-
-  // Leafy multi-octave domain warp so every crown silhouette is naturally ragged & billowy
-  vec2 leafWarp = vec2(fbm2(p * 0.32 + 3.1) - 0.5, fbm2(p * 0.32 - 7.4) - 0.5);
-  vec2 pw = p + leafWarp * 2.8;
-
-  // Layer 1: Mature broadleaf Atlantic oak / beech + occasional coastal pine spires (cell 7.6 m)
-  vec2 q1 = pw / 7.6;
-  vec2 b1 = floor(q1);
-  float bestH1 = 0.0;
-  float bestId1 = 0.5;
-  float bestSp1 = 0.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 g = b1 + vec2(float(i), float(j));
-      vec2 h = hash2(g + 19.0);
-      // Scale tree presence smoothly by smoothEdge so trees taper gracefully at woodland margins
-      float treeExist = smoothEdge * band(0.12, 0.48, density + (h.y - 0.5) * 0.42);
-      if (treeExist < 0.002) continue;
-      vec2 center = g + 0.14 + 0.72 * h;
-      vec2 dv = q1 - center;
-      float isConifer = band(0.66, 0.88, h.y + 0.16 * band(18.0, 38.0, bareH));
-      // Multi-lobe bough eccentricity for broadleaf oaks (breaks circular symmetry!)
-      float ang = atan(dv.y, dv.x);
-      float boughLobe = 1.0 + (0.20 * sin(ang * 3.0 + h.x * TAU) + 0.12 * cos(ang * 5.0 - h.y * TAU)) * (1.0 - isConifer * 0.5);
-      float r = length(dv) / boughLobe;
-      float rad = mix(0.58 + 0.26 * h.x, 0.38 + 0.16 * h.x, isConifer) * (0.70 + 0.30 * density);
-      float u = sat(1.0 - r / max(rad, 0.05));
-      // Broad ruffled dome for oaks vs tiered whorled spire for pines
-      float tier = 0.88 + 0.12 * sin(u * 16.0 + h.x * 6.0);
-      float profile = mix(u * u * (2.35 - 1.35 * u), pow(u, 1.55) * tier, isConifer);
-      float hTree = profile * mix(3.4 + 3.2 * h.x, 4.6 + 3.4 * h.x, isConifer) * treeExist;
-      if (hTree > bestH1) {
-        bestId1 = h.x;
-        bestSp1 = isConifer;
-      }
-      bestH1 = smax0(bestH1, hTree, 0.72);
-    }
-  }
-
-  // Layer 2: Understory hazel / hawthorn / coastal scrub (cell 4.0 m)
-  vec2 q2 = (p + leafWarp * 1.6) / 4.0 + vec2(7.3, -3.1);
-  vec2 b2 = floor(q2);
-  float bestH2 = 0.0;
-  float bestId2 = 0.4;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 g = b2 + vec2(float(i), float(j));
-      vec2 h = hash2(g + 71.0);
-      float r = length(q2 - (g + 0.16 + 0.68 * h));
-      float rad = (0.50 + 0.24 * h.x) * (0.65 + 0.35 * density);
-      float u = sat(1.0 - r / max(rad, 0.05));
-      float hSub = u * u * (2.0 - u) * (1.7 + 1.8 * h.x) * density * smoothEdge;
-      if (hSub > bestH2) { bestId2 = h.x; }
-      bestH2 = smax0(bestH2, hSub, 0.50);
-    }
-  }
-
-  // High-frequency botanical leaf-cluster roughness breaking up smooth surfaces up close in macro!
-  float foliageTuft = 0.64 + 0.34 * fbm(p * 0.62) + 0.20 * (ridge2(p * 1.45) - 0.5);
-  float hComb = smax0(bestH1, bestH2, 0.70) * foliageTuft;
-
-  canopyH = hComb;
-  canopyMask = band(0.24, 1.25, hComb);
-  canopyAge = bestH1 >= bestH2 ? bestId1 : bestId2 * 0.6;
-  speciesMix = bestH1 >= bestH2 ? bestSp1 : 0.0;
+// Wind-pruned woodland height envelopes in metres
+void evalCanopy(vec2 p,float h,float slope,float stream,
+ out float height,out float mask,out float age,out float pine){
+ height=0.;mask=0.;age=.5;pine=0.;
+ float habitat=band(2.2,7.5,h+3.*(fbm2(p*.082)-.5))*(1.-band(33.,66.,h))*(1.-band(.47,.89,slope));
+ if(habitat<.001)return;
+ float stand=fbm(p*.021+3.);
+ // Salt wind scours a saddle above the outer point, leaving a broken scrub edge.
+ float fetch=exp(-sq((p.x+59.)/29.)-sq((p.y-12.)/32.));
+ float scour=band(.45,.91,fetch+.78*(fbm2(R2*p*vec2(.061,.124))-.48));
+ float cover=(1.-.92*scour)*habitat*band(.29,.57,stand+.14*(1.-band(5.,46.,stream)));
+ vec2 w=p+1.63*(vec2(fbm2(p*.33),fbm2(p*.35+25.))-.5);
+ vec2 cell=R2*w/3.72+1.32*vec2(vnoise(p*.056),vnoise(p*.051-28.));
+ float grove=fbm2(p*.039+7.);
+ // Wind moves the outer spray only, holding each woody centre in place.
+ vec2 spray=p+.035*cover*sin(animPhase()+dot(p,vec2(.38,.25)))*vec2(1.,.52);
+ float tuft=fbm(spray*1.32);
+ float limb=ridge2(spray*.89+3.*grove);
+ float sprayHead=band(.33,.69,fbm2(spray*1.73+limb*.32));
+ for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+  vec2 g=floor(cell)+vec2(i,j);
+  vec2 id=hash2(g+14.);
+  vec2 d=cell-g-.08-.84*id;
+  float species=band(.78,.95,grove+.32*(id.y-.5));
+  float vigor=hash(g+41.);
+  float damage=band(.52,.86,stand+.5*(id.x-.5));
+  d.x+=.31*d.y*(2.*grove-1.);
+  d*=vec2(.91+.31*id.y,1.15-.36*id.x);
+  float radius=(.49+.28*vigor+.14*id.x)*(1.-.18*species);
+  float core=sat(1.-dot(d,d)/(radius*radius));
+  float profile=mix(pow(core,.22+.16*id.x),core*(.38+.62*core),species);
+  profile*=1.-.35*damage*band(.15,.75,core);
+  float H=profile*(2.8+3.45*vigor+species*(.5+2.4*id.x))*band(.05,.62,cover+.32*(id.x-.5));
+  if(H>height){age=vigor;pine=species;}
+  height=smax0(height,H,.36);
+ }
+ height=max(height,4.2*cover*fbm2(p*.43))*cover*(.55+.49*tuft+.19*limb+.145*sprayHead);
+ mask=band(.08,.47,height);
 }
 
 RiaData evalRia(vec2 p, bool withCanopy) {
@@ -296,10 +250,10 @@ RiaData evalRia(vec2 p, bool withCanopy) {
   float rw = 2.0 * fbm2(p * 0.0046 + vec2(-1.7, 3.3)) - 1.0;
   float hillWave = 1.0 - sqrt(rw * rw + 0.12);
   float med   = fbm2(p * 0.015 + vec2(-3.7, 5.2));
-  float upland = 37.0 + 26.0 * hillWave + 18.0 * macro + 8.5 * med + 0.018 * max(p.y + 80.0, 0.0);
+  float upland = 7.0 + 34.0 * hillWave + 42.0 * macro + 11.5 * med + band(330.,920.,p.y)*(120.*macro+60.*hillWave);
 
-  vec2 pw = p + vec2(8.0 * (fbm2(p * 0.011 + 3.0) - 0.5),
-                     7.0 * (fbm2(p * 0.011 - 9.0) - 0.5));
+  vec2 pw = p + vec2(21.0 * (fbm2(p * 0.011 + 3.0) - 0.5),
+                     16.0 * (fbm2(p * 0.011 - 9.0) - 0.5));
 
   float tx = trunkX(pw.y);
   float d1 = abs(pw.x - tx);
@@ -312,14 +266,22 @@ RiaData evalRia(vec2 p, bool withCanopy) {
   float d3 = 999.0;
   float basinId = 0.0;
 
-  evalTributary(pw, -32.0, normalize(vec2(-0.88, 0.47)), 0.95, 0.4,  0.53, hCarve, d2, d3, basinId, 1.0);
-  evalTributary(pw,  48.0, normalize(vec2( 0.87, 0.49)), 1.05, 1.9,  0.51, hCarve, d2, d3, basinId, 2.0);
-  evalTributary(pw, 132.0, normalize(vec2(-0.84, 0.54)), 1.12, 3.1,  0.52, hCarve, d2, d3, basinId, 3.0);
-  evalTributary(pw, 212.0, normalize(vec2( 0.85, 0.53)), 1.08, 4.4,  0.53, hCarve, d2, d3, basinId, 4.0);
-  evalTributary(pw, 302.0, normalize(vec2(-0.81, 0.59)), 1.15, 5.6,  0.55, hCarve, d2, d3, basinId, 5.0);
-  evalTributary(pw, 392.0, normalize(vec2( 0.82, 0.57)), 1.10, 0.9,  0.55, hCarve, d2, d3, basinId, 6.0);
+  evalTributary(pw, -32.0, normalize(vec2(-0.88, 0.47)), 0.95, 0.4,  0.68, hCarve, d2, d3, basinId, 1.0);
+  evalTributary(pw,  23.0, normalize(vec2( 0.68, 0.73)), 1.31, 1.9,  0.37, hCarve, d2, d3, basinId, 2.0);
+  evalTributary(pw, 164.0, normalize(vec2(-0.96, 0.27)), 0.78, 3.1,  0.32, hCarve, d2, d3, basinId, 3.0);
+  evalTributary(pw, 231.0, normalize(vec2( 0.90, 0.44)), 1.02, 4.4,  0.65, hCarve, d2, d3, basinId, 4.0);
+  evalTributary(pw, 350.0, normalize(vec2(-0.81, 0.59)), 1.15, 5.6,  0.55, hCarve, d2, d3, basinId, 5.0);
+  evalTributary(pw, 454.0, normalize(vec2( 0.82, 0.57)), 1.10, 0.9,  0.55, hCarve, d2, d3, basinId, 6.0);
 
+  // Differential retreat around a resistant rock core, subdued back slope
+  float cape=exp(-sq((p.x+67.)/37.)-sq((p.y-47.)/40.));
   float h = smin(upland, hCarve, 11.5);
+  h+=band(-4.,4.,h)*(cape*11.+(med-.5)*min(26.,max(0.,h*1.75)));
+  // Differential erosion at the head of the spit and sheltered accretion.
+  vec2 axis=R2*(p-vec2(-51.,18.));
+  float spine=exp(-sq((axis.x+3.*(med-.5))/10.)-sq(axis.y/36.));
+  h+=spine*(10.+6.*(ridge2(p*.135)-.5))*band(-6.,1.,h);
+  h-=band(0.,14.,h)*min(h*.41,18.)*band(.47,.68,macro);
 
   // Varied estuarine foreshore shelf geometry:
   // Broad gentle submerged mudflat/silt point-bars on inner bends & creek mouths vs stepped rocky bedrock aprons off spur points
@@ -341,6 +303,35 @@ RiaData evalRia(vec2 p, bool withCanopy) {
   float spurProximity = (1.0 - band(22.0, 95.0, d1)) * band(20.0, 62.0, d2);
   r.spurRidge = sat(band(10.0, 34.0, h) * spurProximity * band(0.35, 0.72, (h - hCarve + 8.0) / 16.0));
 
+  // Fractured rock ribs along the exposed shore and coarser talus at their feet.
+  float littoral=band(-2.8,-.32,h)*(1.-band(4.,13.,h));
+  if(littoral>.001){
+    vec2 strike=R2*p;
+    float fault=fbm2(strike*.17);
+    float exposure=band(.39,.74,med+.18*(1.-innerBend)+cape);
+    vec2 joint=strike*vec2(.46,.16)+fault*.67;
+    float ribs=band(.36,.67,vnoise(joint))*band(.28,.59,vnoise(R2*joint*1.72));
+    float chip=ridge2(strike*vec2(1.6,.83));
+    // Jointed slate, with tilted planar tops and narrow cross fractures.
+    vec2 bed=mat2(.93,.37,-.37,.93)*p;
+    vec2 j=bed*vec2(.39,.19)+.55*fault;
+    float seam=abs(vnoise(j+.29*fbm2(bed*1.3))-.48);
+    float cut=abs(vnoise(R2*j*2.35+6.)-.55);
+    float slab=min(band(.0,.18,seam),band(.0,.14,cut));
+    float relief=(.36+1.28*fault)*slab*(.47+.62*vnoise(j*1.4));
+    float shoal=band(.36,.63,fbm2(p*.081+23.));
+    h+=littoral*(exposure*((1.2+1.7*cape)*ribs+relief*1.38-.66)+(.13+.48*exposure)*(chip-.56)+shoal*(.24+1.04*relief*exposure));
+    h-=littoral*exposure*.08*(1.-slab);
+  }
+  // Detached remnant of the exposed spur, with a submerged tail.
+  vec2 sk=R2*(p-vec2(-40.,-14.));
+  float stack=1.-sq((sk.x+1.35*(fbm2(p*.3)-.5))/3.9)-sq((sk.y+.37*sk.x)/9.);
+  if(stack>-.9){
+    float cap=2.9*stack+2.45*(ridge2(p*.47)-.63)+.92*(ridge2(p*1.26)-.5);
+    cap-=3.65*exp(-sq((sk.y-2.8+.33*sk.x)/2.3));
+    cap-=1.86*band(-1.,4.,-sk.y)*band(.26,.66,fbm2(p*.43));
+    h=mix(h,smax(h,cap,.48),band(-.9,-.25,stack));
+  }
   r.bareH = h;
   r.dOrder1 = d1;
   r.dOrder2 = d2;
@@ -383,8 +374,10 @@ vec3 skyColor(vec3 rd, vec3 sunDir, vec3 sunCol) {
 
   vec2 q = rd.xz / (y + 0.068);
   q = R2 * q * vec2(0.72, 1.28) + vec2(12.0, 24.0);
-  vec2 drift = vec2(0.09 * sin(ph), 0.06 * cos(ph));
-  float cl = 0.64 * fbm(q * 0.62 + drift) + 0.25 * fbm(q * 2.2 - drift * 1.4) + 0.11 * vnoise(q * 7.2);
+
+  float adv=fract(ph/TAU), alt=fract(adv+.5);
+  vec2 wind=vec2(.11,.031);
+  float cl=.65*mix(fbm(q*.62-adv*wind*.31),fbm(q*.62-alt*wind*.31),sq(cos(ph*.5)))+.26*mix(fbm(q*2.2-adv*wind),fbm(q*2.2-alt*wind),sq(cos(ph*.5)))+.09*fbm(q*9.5);
   float clMask = band(0.47, 0.73, cl) * band(0.015, 0.17, y);
   float clLit = band(0.45, 0.70, cl + 0.09 * pow(s, 2.0));
   vec3 cShadow = mix(vec3(0.36, 0.45, 0.56), vec3(0.62, 0.58, 0.56), pow(s, 2.2));
@@ -441,8 +434,8 @@ vec3 shadeLandMaterial(vec3 p, vec3 N, RiaData r, float px, out float wetOut, ou
   meadow *= 0.86 + 0.26 * micro * nearFade;
 
   // Varied shoreline height transition (irregular organic contact between intertidal shelf & upland grass/rock)
-  float tideWarp = 0.75 * (fbm(q * 0.18) - 0.5);
-  float aboveTide = band(W_DATUM + 0.75, W_DATUM + 2.95, r.bareH + tideWarp);
+  float tideWarp = 3.25 * (fbm(q * 0.18) - 0.5);
+  float aboveTide = band(W_DATUM + 0.6, W_DATUM + 2.55, r.bareH + tideWarp);
   float rockSlope = 1.0 - band(0.58, 0.84, N.y);
   float tideCliff = rockSlope * (1.0 + 0.72 * (1.0 - band(2.2, 11.5, r.bareH)));
   float spurRock = r.spurRidge * band(0.60, 0.82, ridge2(q * 0.095)) * 0.68;
@@ -468,10 +461,10 @@ vec3 shadeLandMaterial(vec3 p, vec3 N, RiaData r, float px, out float wetOut, ou
 
   // Multi-scale leaf-cluster light/shadow dappling (crisp foliage texture in macro & hero!)
   float leafFade = 1.0 - band(0.04, 0.78, px);
-  float leafCluster = fbm(q * 1.25);
+  float leafCluster = fbm(q * 1.25+p.y*.65);
   float leafCavity  = band(0.26, 0.78, leafCluster + 0.22 * (micro - 0.5));
   canopyCol *= mix(0.88, 0.50 + 0.78 * leafCavity, 0.48 + 0.52 * leafFade);
-  float crownAO = 0.58 + 0.42 * band(0.35, 3.2, r.canopyH);
+  float crownAO = 0.68 + 0.32 * band(0.35, 3.2, r.canopyH);
   canopyCol *= crownAO;
 
   // Ground every foreground tree organically with a low gorse/bracken/moss shrub collar around woodland edges
@@ -480,6 +473,9 @@ vec3 shadeLandMaterial(vec3 p, vec3 N, RiaData r, float px, out float wetOut, ou
   vec3 scrubCol = mix(vec3(0.085, 0.130, 0.038), vec3(0.20, 0.155, 0.048), fine);
   ground = mix(ground, scrubCol, shrubCollar * 0.58);
 
+  float turn=.74*fbm2(q*.023-11.)+.26*fbm2(q*.104-13.)-.11*r.speciesMix-.06*N.y;
+  vec3 coppice=mix(vec3(.078,.126,.046),vec3(.31,.143,.046),band(.41,.73,turn+.19*(r.canopyAge-.5)));
+  canopyCol=mix(canopyCol,coppice*crownAO*(.52+.89*leafCavity),.68*(1.-r.speciesMix));
   vec3 col = mix(ground, canopyCol, r.canopyMask);
 
   // Continuous wet substrate transition across tidal datum (eliminates dark razor-line cut at waterline!)
@@ -490,16 +486,41 @@ vec3 shadeLandMaterial(vec3 p, vec3 N, RiaData r, float px, out float wetOut, ou
   // Crisp leafy bough micro-normals on canopy + cleaved rock / tussock bump on ground
   vec3 bump = vec3(0.0);
   if (r.canopyMask > 0.02) {
-    vec2 lp = q * 1.65;
+    float sway=.032*sin(animPhase()+dot(q,vec2(.38,.25)))*band(1.,5.,r.canopyH);
+    vec2 lp = (q+vec2(.61,-.72)*p.y+sway)*2.1;
+    float clumps=fbm2(p.xy*3.3+p.z*.57)+fbm2(p.zy*1.9-p.x*.65)-1.;
+    col*=1.+clumps*.84*leafFade*r.canopyMask;
     float l0 = fbm2(lp);
+    vec2 twig=vec2(dot(p.xz,vec2(.82,-.57)),p.y)*5.7+p.xz*2.3;
+    float bud=fbm2(twig);
+    col*=1.+leafFade*r.canopyMask*(bud-.5)*1.18;
+    bump+=r.canopyMask*leafFade*vec3(fbm2(twig+.25)-bud,fbm2(twig-.25)-bud,0.)*2.1;
     vec2 lGrad = vec2(fbm2(lp + vec2(0.16, 0.0)) - l0, fbm2(lp + vec2(0.0, 0.16)) - l0);
-    bump += vec3(lGrad.x, 0.0, lGrad.y) * (3.2 * r.canopyMask * (0.35 + 0.65 * leafFade));
+    bump += vec3(lGrad.x, 0.0, lGrad.y) * (5.1 * r.canopyMask * (0.35 + 0.65 * leafFade));
   }
   if (r.canopyMask < 0.98 && nearFade > 0.01) {
-    vec2 bp = q * 1.05;
+    vec2 bp = (R2*q+vec2(.52,.93)*p.y)*vec2(2.15,.85);
+    vec2 face=vec2(.81*p.x-.59*p.z,p.y+.26*p.x-.09*p.z);
+    vec2 vein=face*vec2(2.8,9.7)+fbm2(face*1.8);
+    float flakes=ridge2(vein+p.xz*1.12);
+    float rock=nearFade*sat(tideCliff+1.-aboveTide);
+    vec2 fracture=vec2(ridge2(vein+p.xz*1.12+vec2(.18,0.)),ridge2(vein+p.xz*1.12+vec2(0.,.18)))-flakes;
+    bump+=rock*vec3(fracture.x,fracture.y,-fracture.x)*1.1;
+    col*=1.+rock*(.86*(flakes-.58)+.48*(fbm2(face*8.+p.xz*4.)-.5));
+    col*=1.+.63*(flakes-.58)*nearFade;
     float b0 = fbm2(bp);
     bump += vec3(fbm2(bp + vec2(0.14, 0.0)) - b0, 0.0, fbm2(bp + vec2(0.0, 0.14)) - b0) *
-            (0.68 * nearFade * (1.0 - r.canopyMask));
+            (2.18 * nearFade * (1.0 - r.canopyMask));
+  }
+  // Use both vertical planes on scarps. Shadowed flakes retain sky fill.
+  float exposure=(1.-band(.44,.88,N.y))*(1.-r.canopyMask)*(1.-band(.046,.29,px));
+  if(exposure>.001){
+    vec2 a=p.xy*vec2(4.,6.)+p.z*vec2(.8,1.8);
+    vec2 b=p.zy*vec2(4.,7.)-p.x*vec2(1.6,2.9);
+    float fissure=fbm2(a)+fbm2(b)-1.;
+    float oxide=fbm2(a*.14+fissure*.35);
+    col*=1.+exposure*(.62*fissure+.54*(oxide-.5));
+    bump=mix(bump,vec3(fbm2(a+.23)-.5,fissure,fbm2(b-.25)-.5)*1.18,exposure*.68);
   }
   microN = normalize(N + bump);
   return col;
@@ -570,7 +591,7 @@ vec3 shadeDebug2(vec3 p, vec3 N, RiaData r, float waterDepth, float t) {
   return col;
 }
 
-void main() {
+vec3 sampleRia(vec2 pixel) {
   vec3 eye = EYE, look = LOOK;
   int viewSel = uView;
   if (viewSel == 0 && uCamMode == 1) viewSel = 1;
@@ -595,12 +616,12 @@ void main() {
     eye.y = max(eye.y, floorY);
   }
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
-  vec3 rd = normalize(fwd + 0.54 * (uv.x * right + uv.y * up));
+  vec2 uv = (2.0 * pixel - uResolution) / uResolution.y;
+  vec3 rd = normalize(fwd + 0.49 * (uv.x * right + uv.y * up));
 
   vec3 sunDir = normalize(SUN_HERO);
-  vec3 sunCol = vec3(2.25, 1.92, 1.50);
-  vec3 skyAmb = vec3(0.28, 0.40, 0.56);
+  vec3 sunCol = vec3(3.85, 2.76, 1.67);
+  vec3 skyAmb = vec3(0.46, 0.615, 0.76);
   if (uLightMode == 0) {
     if (uLight == 1) {
       sunDir = normalize(SUN_HIGH);
@@ -625,7 +646,7 @@ void main() {
     skyAmb = vec3(0.26, 0.36, 0.52);
   }
 
-  float ceiling = 104.0;
+  float ceiling = 252.0;
   float t = 0.0, tPrev = 0.0;
   bool hit = false;
   if (eye.y > ceiling) {
@@ -644,12 +665,12 @@ void main() {
     }
     float sy = totalSurfaceY(p.xz);
     float gap = p.y - sy;
-    if (gap <= 0.004 * (1.0 + 0.025 * t)) {
+    if (gap <= 0.002 * (1.0 + 0.025 * t)) {
       hit = true;
       break;
     }
     tPrev = t;
-    float dtMin = (uReference ? 0.06 : 0.14) + t * (uReference ? 0.0020 : 0.0045);
+    float dtMin = (uReference ? 0.06 : 0.07) + t * (uReference ? 0.0010 : 0.00165);
     float dt = max(dtMin, min(gap * stepScale, 14.0));
     t += dt;
   }
@@ -676,7 +697,7 @@ void main() {
     float waterDepth = max(0.0, wDatum - r.bareH);
     bool isWater = (wDatum > surfLand - 0.005) && (waterDepth > 0.002);
 
-    float eps = max(0.16, footprint * 0.92);
+    float eps = max(0.074, footprint * 0.91);
     float hx, hz;
     if (useCanopy) {
       RiaData rxp = evalRia(q + vec2(eps, 0.0), true);
@@ -697,11 +718,11 @@ void main() {
       col = shadeDebug2(p, N, r, isWater ? waterDepth : 0.0, t);
     } else {
       float vis = 1.0;
-      float reach = max(0.8, footprint * 2.5);
+      float reach = max(0.36, footprint * 1.4);
       for (int i = 0; i < 34; i++) {
         vec3 sp = p + sunDir * reach;
         if (sp.y > ceiling) break;
-        float sh = bareHeight(sp.xz) + (r.canopyMask > 0.1 ? 1.8 : 0.0);
+        float sh = totalSurfaceY(sp.xz);
         float g = sp.y - sh;
         vis = min(vis, sat(0.5 + g / (0.28 + reach * 0.055)));
         if (vis < 0.005) { vis = 0.0; break; }
@@ -709,7 +730,7 @@ void main() {
       }
 
       float ph = animPhase();
-      float cloudSh = 0.85 + 0.15 * band(0.32, 0.72, fbm2(q * 0.0045 + vec2(0.18 * sin(ph), 0.12 * cos(ph))));
+      float cloudSh = 0.21 + 0.79 * band(0.28, 0.59, fbm2(q * 0.007 + 6.)+.26*exp(-sq((q.x+62.)/76.)-sq((q.y-18.)/74.)));
       vis *= cloudSh;
 
       float wet = 0.0;
@@ -718,7 +739,7 @@ void main() {
 
       float ndl = max(dot(microN, sunDir), 0.0);
       float wrapNdl = mix(ndl, sat((dot(microN, sunDir) + 0.30) / 1.30), r.canopyMask * 0.72);
-      float hemi = 0.44 + 0.56 * microN.y;
+      float hemi = 0.57 + 0.43 * microN.y;
       float valleyAO = 0.76 + 0.24 * band(-4.0, 26.0, r.bareH);
       vec3 illum = skyAmb * hemi * valleyAO + sunCol * wrapNdl * vis;
       vec3 sssLeaf = vec3(0.08, 0.12, 0.02) * r.canopyMask * pow(sat(dot(rd, sunDir)), 2.5) * vis;
@@ -726,75 +747,72 @@ void main() {
 
       if (wet > 0.02) {
         vec3 H = normalize(sunDir - rd);
-        col += sunCol * pow(max(dot(microN, H), 0.0), 64.0) * wet * vis * 0.45;
+        col += sunCol * pow(max(dot(microN, H), 0.0), 64.0) * wet * vis * 0.12;
       }
 
       if (isWater) {
-        // Sheltered estuarine ria water: organic wind cat's-paws + seamless shallow transmission over wet mud/rock
-        // (ZERO painted foam dashes along calm estuary banks; smooth footprint-aware shallow edge!)
-        float ampNear = 1.0 - band(0.14, 1.35, footprint);
-        float ampGust = 1.0 - band(0.40, 3.8, footprint);
-        vec2 gustUV = R2 * q * 0.075 + vec2(0.28 * sin(ph), -0.22 * cos(ph));
-        float gustMask = 0.35 + 0.65 * band(0.28, 0.76, fbm2(gustUV * 0.45));
-        vec2 catPaw = vec2(
-          vnoise(q * 0.42 + vec2(sin(ph), cos(ph)) * 0.45) - vnoise(q * 0.42 + vec2(0.18, 0.0) + vec2(sin(ph), cos(ph)) * 0.45),
-          vnoise(q * 0.46 + vec2(cos(ph), -sin(ph)) * 0.45) - vnoise(q * 0.46 + vec2(0.0, 0.18) + vec2(cos(ph), -sin(ph)) * 0.45)
-        );
-        vec2 swellG = vec2(
-          fbm2(gustUV + vec2(0.16, 0.0)) - fbm2(gustUV),
-          fbm2(gustUV + vec2(0.0, 0.16)) - fbm2(gustUV)
-        );
-        float depthCalm = band(0.0, 0.38, waterDepth);
-        float shelter = (0.35 + 0.65 * band(4.0, 30.0, min(r.dOrder1, r.dOrder2))) * depthCalm;
-        vec3 wn = normalize(vec3((0.085 * catPaw.x * ampNear + 0.13 * swellG.x * ampGust) * shelter * gustMask,
-                                 1.0,
-                                 (0.085 * catPaw.y * ampNear + 0.13 * swellG.y * ampGust) * shelter * gustMask));
-
+        // Travelling packets. Integer frequencies lock to the three second repeat.
+        float f=footprint/max(.14,-rd.y);
+        float gustMask=band(.24,.74,fbm(R2*q*vec2(.025,.067)+3.));
+        vec2 slope=vec2(0.);
+        // Deep water dispersion k = omega^2/g, directional spread and a
+        // second short fetch train. Filter in the projected footprint.
+        for(int k=0;k<26;k++){
+          float i=float(k);
+          float n=1.+mod(i,5.);
+          float a=1.37+1.07*(2.*hash(vec2(i+1.,32.))-1.)+(k>19?1.82:0.);
+          vec2 axis=vec2(cos(a),sin(a));
+          float rate=.447*n*n*(1.+.21*sin(i*11.));
+          float bend=5.6*fbm2(q*.14+i*19.)+2.45*vnoise(q*.64+i);
+          float width=mix(footprint,f,abs(dot(rd.xz,axis)));
+          float packet=.36+1.1*vnoise(q*.116+i*3.);
+          slope+=axis*cos(dot(q,axis)*rate+bend-n*ph+i*12.)*(.012+.003*n)*packet/(1.+sq(width*rate*.71));
+        }
+        slope*=(.43+.9*gustMask)*mix(.51,1.,band(.0,2.,waterDepth));
+        vec3 wn=normalize(vec3(slope.x,1.,slope.y));
         // Continuous shallow transmission: wet mud/slate substrate seamlessly submerges into warm olive-teal -> deep indigo trunk
         vec3 refr = refract(rd, wn, 1.0 / 1.333);
         float pathLen = waterDepth / max(0.35, -refr.y);
         vec3 tr = exp(-pathLen * vec3(0.62, 0.29, 0.25));
-        vec3 waterVol = mix(vec3(0.032, 0.135, 0.118), vec3(0.008, 0.044, 0.078), band(0.8, 6.2, pathLen));
+        vec3 waterVol = mix(vec3(0.032, 0.135, 0.118), vec3(0.006, 0.058, 0.077), band(0.8, 6.2, pathLen));
         vec3 wetSubstrate = mix(col, albedo * illum * 0.82, band(0.0, 0.55, waterDepth));
-        vec3 underCol = wetSubstrate * tr + waterVol * (1.0 - tr);
+        vec3 underCol = wetSubstrate * tr + waterVol * (1.0 - tr)*(.40+1.06*vis);
 
         vec3 reflDir = reflect(rd, wn);
-        vec3 reflCol = skyColor(reflDir, sunDir, sunCol);
-        float rt = 2.8;
-        for (int j = 0; j < 12; j++) {
-          vec3 rp = p + reflDir * rt;
-          float rh = bareHeight(rp.xz) + 1.8;
-          if (rp.y < rh) {
-            vec3 hillRefl = mix(vec3(0.024, 0.056, 0.026), vec3(0.068, 0.105, 0.048), band(4.0, 28.0, rh));
-            hillRefl *= (0.52 + 0.48 * vis);
-            reflCol = mix(hillRefl, reflCol, band(18.0, 150.0, rt) * 0.42);
-            break;
-          }
-          rt += 5.8 + 0.30 * rt;
+        vec3 reflCol = mix(skyColor(reflDir,sunDir,sunCol),vec3(.46,.63,.80),.34);
+        float rt=.65, occ=0., dist=0.;
+        for(int j=0;j<21;j++){
+          vec3 rp=p+reflDir*rt;
+          float rh=bareHeight(rp.xz);
+          float block=band(-.05-.052*rt,.05+.045*rt,rh+3.*band(2.,9.,rh)-rp.y);
+          dist+=(1.-occ)*block*rt;
+          occ+=(1.-occ)*block;
+          if(occ>.996)break;
+          rt+=.67+.29*rt;
         }
-
+        reflCol=mix(reflCol,vec3(.038,.061,.045)*(.7+.58*vis),occ*exp(-dist*.003));
         // Smooth Fresnel film ramp over shallow depth & glancing footprint (no hard dark seam!)
         float filmRamp = band(0.0, max(0.32, footprint * 1.15), waterDepth);
-        float fres = (0.030 + 0.88 * pow(1.0 - sat(dot(-rd, wn)), 4.6)) * mix(1.08, 0.84, gustMask * 0.65) * filmRamp;
+        float fres = (0.071 + 0.88 * pow(1.0 - sat(dot(-rd, wn)), 4.6)) * mix(1.14, 0.91, gustMask * 0.65) * filmRamp;
         vec3 wCol = mix(underCol, reflCol, sat(fres));
-        wCol += sunCol * pow(max(dot(reflDir, sunDir), 0.0), 280.0) * vis * 1.05 * filmRamp;
+        wCol += sunCol * pow(max(dot(reflDir, sunDir), 0.0), 63.0) * vis * .37 * filmRamp;
 
         // Wavelength- & footprint-aware edge coverage so mudflat & rocky spurs merge seamlessly into sheltered ria water
         float edgeCov = band(0.0, max(0.18, footprint * 0.85), waterDepth);
         col = mix(col, wCol, edgeCov);
       }
 
-      float haze = 1.0 - exp(-t / HAZE);
-      float valleyMist = (1.0 - band(0.0, 34.0, p.y)) * (1.0 - exp(-t / 520.0)) * 0.30;
-      vec3 fogCol = mix(vec3(0.48, 0.60, 0.70), skyColor(vec3(rd.x, 0.04, rd.z), sunDir, sunCol) * 0.88, 0.58);
+      float haze = 1.0 - exp(-sq(t / 997.)-t / 5100.);
+      float valleyMist = (1.0 - band(0.0, 34.0, p.y)) * (1.0 - exp(-t / 680.0)) * 0.084;
+      vec3 fogCol = mix(vec3(.22,.32,.42),mix(vec3(.64,.74,.82),vec3(.96,.81,.66),pow(sat(dot(rd,sunDir)),3.)),band(620.,1520.,t));
       col = mix(col, fogCol, sat(haze + valleyMist));
     }
   } else if (rd.y < 0.0 && uDebug == 0) {
     float openT = (activeWaterDatum() - eye.y) / rd.y;
     float fres = 0.028 + 0.90 * pow(1.0 - sat(-rd.y), 5.0);
     vec3 deep = mix(vec3(0.012, 0.056, 0.084), skyColor(reflect(rd, vec3(0.0, 1.0, 0.0)), sunDir, sunCol), fres);
-    vec3 fogCol = skyColor(vec3(rd.x, 0.035, rd.z), sunDir, sunCol) * 0.88;
-    col = mix(deep, fogCol, 1.0 - exp(-openT / HAZE));
+    vec3 fogCol = skyColor(rd,sunDir,sunCol);
+    col = mix(deep, fogCol, 1.0 - exp(-sq(openT/866.)-openT / HAZE));
   }
 
   if (uDebug == 0) {
@@ -807,5 +825,11 @@ void main() {
     col = vec3(lum);
   }
 
-  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+  return clamp(col,0.,1.);
+}
+void main(){
+  vec2 pixel=gl_FragCoord.xy;
+  vec2 offset=vec2(.22,.27);
+  if(uResolution.y<400.){fragColor=vec4(sampleRia(pixel),1.);return;}
+  fragColor=vec4(.5*(sampleRia(pixel-offset)+sampleRia(pixel+offset)),1.);
 }

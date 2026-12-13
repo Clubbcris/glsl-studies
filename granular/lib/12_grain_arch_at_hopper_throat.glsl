@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-granular-lib-12-grain-arch-at-hopper-throat
 precision highp float;
 precision highp int;
 
@@ -9,7 +10,7 @@ precision highp int;
 // a self-supporting upward-convex masonry-like arch of interlocking mineral
 // grains spans the converging throat orifice (~5 grain diameters wide),
 // suspending the dense packed granular column above an open shadow void while
-// detached loose grains fall continuously onto a small discharged repose cone.
+// detached loose grains fall continuously behind a small discharged repose heap.
 // =============================================================================
 
 uniform vec2 uResolution;
@@ -17,897 +18,502 @@ uniform float uTime;
 uniform float uOpen;
 uniform int uLightMode;
 uniform int uCamMode;
-
 out vec4 fragColor;
-
-const float PI = 3.14159265359;
-const float TAU = 6.28318530718;
-
-const float BENCH_Y = 0.0;
-const float THROAT_Y = 0.78;
-const float THROAT_HALF_W = 0.275;
-const float HOPPER_SLOPE = 0.54;
-const float HOPPER_TOP_Y = 1.96;
-const float HOPPER_HALF_Z = 0.29;
-
-// -----------------------------------------------------------------------------
-// Deterministic Hashes (David Hoskins, "Hash without Sine") & Noise
-// -----------------------------------------------------------------------------
-float hash11(float p) {
-    p = fract(p * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
+// Hoskins, Hash without Sine. Narkowicz, ACES approximation. Box SDF after I. Quilez.
+// Deterministic tangent packing: x,y,z,r in grain-scale units. Five arch
+// contacts followed by sequential deposition into stable pairs and wall pockets.
+const int BED=133,COUNT=281;
+const vec4 rocks[COUNT]=vec4[](
+vec4(-2.103372,7.380000,0.000,0.577000),
+vec4(-1.144301,8.021793,0.000,0.577000),
+vec4(0.000000,8.171096,0.000,0.577000),
+vec4(1.144301,8.021793,0.000,0.577000),
+vec4(2.103372,7.380000,0.000,0.577000),
+vec4(-2.694321,8.331840,0.000,0.543366),
+vec4(2.696740,8.322092,0.000,0.536383),
+vec4(-0.669085,8.839377,0.000,0.368661),
+vec4(0.668656,8.836090,0.000,0.366036),
+vec4(-1.790851,8.938935,0.000,0.545130),
+vec4(1.843598,8.698477,0.000,0.396096),
+vec4(0.002622,9.329381,0.000,0.462780),
+vec4(-3.246304,9.246048,0.000,0.524558),
+vec4(3.249945,9.191312,0.000,0.493947),
+vec4(2.419093,9.145627,0.000,0.332696),
+vec4(1.307197,9.391460,0.000,0.480233),
+vec4(-0.999247,9.699442,0.000,0.552598),
+vec4(-2.372559,9.856581,0.000,0.541360),
+vec4(0.613987,9.969167,0.000,0.422145),
+vec4(2.115879,9.886790,0.000,0.468091),
+vec4(3.764087,9.972145,0.000,0.440956),
+vec4(-0.190183,10.136340,0.000,0.366893),
+vec4(2.915149,9.948025,0.000,0.333521),
+vec4(-3.761003,10.196176,0.000,0.556024),
+vec4(1.366712,10.480903,0.000,0.488058),
+vec4(-1.622845,10.395543,0.000,0.381977),
+vec4(-0.808149,10.758168,0.000,0.509778),
+vec4(-2.915048,10.606460,0.000,0.384174),
+vec4(0.323692,10.905318,0.000,0.557983),
+vec4(3.212798,10.677031,0.000,0.453909),
+vec4(4.236755,10.607225,0.000,0.350714),
+vec4(-2.217065,10.811295,0.000,0.343245),
+vec4(2.290953,10.817061,0.000,0.478511),
+vec4(-4.384035,10.840923,0.000,0.340563),
+vec4(1.592670,11.322916,0.000,0.383746),
+vec4(-3.536480,11.209073,0.000,0.481459),
+vec4(-1.601499,11.434774,0.000,0.532911),
+vec4(3.851435,11.278947,0.000,0.423678),
+vec4(-0.386043,11.616643,0.000,0.446858),
+vec4(2.886197,11.477295,0.000,0.410435),
+vec4(-2.642215,11.486844,0.000,0.454952),
+vec4(4.624926,11.274710,0.000,0.349824),
+vec4(0.913959,11.589016,0.000,0.345266),
+vec4(-4.656081,11.645822,0.000,0.509067),
+vec4(0.330869,11.980976,0.000,0.357319),
+vec4(2.172056,11.829323,0.000,0.385758),
+vec4(1.395782,12.327904,0.000,0.536838),
+vec4(-1.017102,12.069515,0.000,0.329885),
+vec4(3.472218,11.931252,0.000,0.330847),
+vec4(-2.152735,12.212511,0.000,0.420367),
+vec4(4.326835,12.066727,0.000,0.496432),
+vec4(-3.821966,12.072303,0.000,0.427754),
+vec4(-0.414108,12.441797,0.000,0.378773),
+vec4(2.818341,12.366732,0.000,0.454773),
+vec4(0.488325,12.818238,0.000,0.494619),
+vec4(-3.058367,12.166013,0.000,0.341574),
+vec4(-4.545093,12.640805,0.000,0.492087),
+vec4(-1.434570,12.783222,0.000,0.496951),
+vec4(5.194629,12.550432,0.000,0.497066),
+vec4(-2.721903,12.947255,0.000,0.509042),
+vec4(3.656762,12.772193,0.000,0.476543),
+vec4(-0.585059,13.302402,0.000,0.498647),
+vec4(2.143457,12.826127,0.000,0.361629),
+vec4(1.451867,13.400910,0.000,0.537632),
+vec4(-5.424706,12.739871,0.000,0.393087),
+vec4(4.465580,13.017059,0.000,0.368529),
+vec4(2.848501,13.367542,0.000,0.527313),
+vec4(-1.994146,13.460010,0.000,0.381210),
+vec4(-3.704439,13.160924,0.000,0.496459),
+vec4(0.230312,13.670720,0.000,0.396053),
+vec4(-5.000210,13.331717,0.000,0.335253),
+vec4(5.722476,13.289888,0.000,0.411459),
+vec4(-3.050940,13.856673,0.000,0.458071),
+vec4(3.934621,13.727798,0.000,0.518639),
+vec4(-1.314415,13.755349,0.000,0.359911),
+vec4(-5.821518,13.410925,0.000,0.386512),
+vec4(-4.382353,13.864821,0.000,0.480802),
+vec4(4.965073,13.620873,0.000,0.415107),
+vec4(0.880560,14.187503,0.000,0.434541),
+vec4(2.170576,13.958076,0.000,0.371750),
+vec4(-0.412815,14.266202,0.000,0.480423),
+vec4(-2.280555,14.150713,0.000,0.366521),
+vec4(6.161239,13.893463,0.000,0.334741),
+vec4(-1.524235,14.606058,0.000,0.516292),
+vec4(3.131075,14.357682,0.000,0.502360),
+vec4(-5.317248,14.128564,0.000,0.490582),
+vec4(4.626226,14.453547,0.000,0.483872),
+vec4(1.666508,14.627358,0.000,0.466119),
+vec4(-3.696655,14.517770,0.000,0.466047),
+vec4(-6.225010,14.169574,0.000,0.418106),
+vec4(5.512953,14.200835,0.000,0.382720),
+vec4(0.303149,14.842802,0.000,0.438855),
+vec4(-2.770787,14.914907,0.000,0.541399),
+vec4(-4.609624,14.811922,0.000,0.493139),
+vec4(6.412662,14.726041,0.000,0.534971),
+vec4(-0.680546,15.266697,0.000,0.555275),
+vec4(2.472345,15.014559,0.000,0.427915),
+vec4(-5.808965,14.970231,0.000,0.484194),
+vec4(3.855166,14.950608,0.000,0.433518),
+vec4(1.059308,15.321366,0.000,0.456019),
+vec4(5.342728,14.955641,0.000,0.391043),
+vec4(-6.672911,14.773076,0.000,0.333446),
+vec4(-1.924132,15.575774,0.000,0.532644),
+vec4(3.176242,15.320058,0.000,0.339419),
+vec4(0.230808,15.883937,0.000,0.545429),
+vec4(4.631485,15.368995,0.000,0.431592),
+vec4(-3.639948,15.474419,0.000,0.492281),
+vec4(1.879369,15.612473,0.000,0.414178),
+vec4(5.902536,15.484443,0.000,0.379032),
+vec4(-5.105432,15.736980,0.000,0.556412),
+vec4(-6.495968,15.419285,0.000,0.336550),
+vec4(3.814792,15.920123,0.000,0.536837),
+vec4(2.706646,16.031854,0.000,0.513327),
+vec4(-1.123933,16.214875,0.000,0.491450),
+vec4(6.993637,15.458410,0.000,0.399853),
+vec4(-2.826937,15.909821,0.000,0.429979),
+vec4(1.228473,16.308629,0.000,0.538868),
+vec4(5.248139,16.036132,0.000,0.476886),
+vec4(-7.158657,15.764198,0.000,0.410525),
+vec4(-4.227272,16.184445,0.000,0.429178),
+vec4(-6.036110,16.012818,0.000,0.414283),
+vec4(-2.172167,16.600759,0.000,0.521924),
+vec4(6.445857,15.968063,0.000,0.348351),
+vec4(-0.321863,16.718783,0.000,0.455777),
+vec4(2.057249,16.570225,0.000,0.330213),
+vec4(-3.474588,16.317149,0.000,0.335115),
+vec4(4.525757,16.510849,0.000,0.387516),
+vec4(0.553740,17.094802,0.000,0.497150),
+vec4(3.319550,16.762642,0.000,0.440457),
+vec4(-4.868811,16.592290,0.000,0.331025),
+vec4(-3.075676,17.022373,0.000,0.475115),
+vec4(1.616367,17.258605,0.000,0.487249),
+vec4(-1.385213,17.051387,0.000,0.384917),
+vec4(-4.022354,0.837646,0.000,0.227646),
+vec4(-3.562982,0.840062,0.000,0.230062),
+vec4(-3.082624,0.858474,0.000,0.248474),
+vec4(-2.583683,0.846611,0.000,0.236611),
+vec4(-2.047106,0.859849,0.000,0.249849),
+vec4(-1.350167,0.943596,0.000,0.333596),
+vec4(-0.608604,0.906471,0.000,0.296471),
+vec4(0.029236,0.850880,0.000,0.240880),
+vec4(0.630786,0.941371,0.000,0.331371),
+vec4(1.320396,0.837446,0.000,0.227446),
+vec4(1.833778,0.886338,0.000,0.276338),
+vec4(2.552194,0.938426,0.000,0.328426),
+vec4(3.149843,0.847441,0.000,0.237441),
+vec4(3.775099,0.877659,0.000,0.267659),
+vec4(4.409058,0.936157,0.000,0.326157),
+vec4(-0.194659,1.373042,0.000,0.327259),
+vec4(0.361208,1.436278,0.000,0.232194),
+vec4(0.123880,1.893149,0.000,0.282642),
+vec4(1.106903,1.246957,0.000,0.234376),
+vec4(-0.928061,1.369288,0.000,0.265892),
+vec4(0.780563,1.529765,0.000,0.197456),
+vec4(-0.610953,1.801076,0.000,0.269829),
+vec4(1.613208,1.419292,0.000,0.300456),
+vec4(-0.305780,2.265639,0.000,0.286003),
+vec4(0.644426,1.946122,0.000,0.240593),
+vec4(1.176286,1.830954,0.000,0.299849),
+vec4(-1.837838,1.420154,0.000,0.348261),
+vec4(-1.312094,1.735750,0.000,0.264933),
+vec4(0.381791,2.326333,0.000,0.221508),
+vec4(0.050905,2.785687,0.000,0.344612),
+vec4(0.947282,2.323119,0.000,0.242986),
+vec4(-1.001305,2.156019,0.000,0.257768),
+vec4(2.131767,1.255932,0.000,0.198422),
+vec4(-0.729330,2.562159,0.000,0.231026),
+vec4(2.087261,1.705398,0.000,0.253243),
+vec4(-1.789212,2.105183,0.000,0.338492),
+vec4(1.685198,1.968739,0.000,0.227385),
+vec4(-2.807489,1.363118,0.000,0.326301),
+vec4(0.648273,2.721837,0.000,0.255394),
+vec4(1.430659,2.363172,0.000,0.242048),
+vec4(-0.531577,3.049344,0.000,0.294764),
+vec4(-0.071424,3.405397,0.000,0.287057),
+vec4(3.017408,1.385897,0.000,0.317062),
+vec4(-2.360915,1.797770,0.000,0.296877),
+vec4(0.484863,3.221912,0.000,0.270703),
+vec4(-1.362561,2.613216,0.000,0.324929),
+vec4(1.154907,2.765686,0.000,0.245863),
+vec4(-4.010044,0.849956,0.730,0.239956),
+vec4(-3.428760,0.880766,0.730,0.270766),
+vec4(-2.851993,0.855800,0.730,0.245800),
+vec4(-2.283705,0.849460,0.730,0.239460),
+vec4(-1.625632,0.930058,0.730,0.320058),
+vec4(-1.007242,0.907499,0.730,0.297499),
+vec4(-0.359680,0.848004,0.730,0.238004),
+vec4(0.236603,0.915067,0.730,0.305067),
+vec4(0.892449,0.846274,0.730,0.236274),
+vec4(1.435075,0.911851,0.730,0.301851),
+vec4(2.139551,0.910560,0.730,0.300560),
+vec4(2.812007,0.904645,0.730,0.294645),
+vec4(3.401469,0.838027,0.730,0.228027),
+vec4(4.052948,0.933864,0.730,0.323864),
+vec4(-0.169993,1.311505,0.730,0.262809),
+vec4(0.647934,1.206275,0.730,0.198913),
+vec4(-0.729226,1.451891,0.730,0.313775),
+vec4(0.311226,1.521182,0.730,0.262106),
+vec4(-0.083077,1.770643,0.730,0.204483),
+vec4(1.065274,1.289385,0.730,0.226622),
+vec4(0.834147,1.792429,0.730,0.326978),
+vec4(-1.279865,1.371713,0.730,0.240848),
+vec4(0.290901,2.120592,0.730,0.307692),
+vec4(-0.533630,2.074813,0.730,0.339133),
+vec4(-0.119932,2.440152,0.730,0.212790),
+vec4(1.789365,1.415562,0.730,0.313977),
+vec4(-1.125436,1.797184,0.730,0.211782),
+vec4(-2.056608,1.234644,0.730,0.207686),
+vec4(-1.750091,1.640057,0.730,0.300559),
+vec4(1.441838,1.912559,0.730,0.292473),
+vec4(0.833720,2.443128,0.730,0.323721),
+vec4(0.268735,2.663123,0.730,0.235292),
+vec4(-2.556749,1.309497,0.730,0.295505),
+vec4(-1.067850,2.219352,0.730,0.214296),
+vec4(-0.796573,2.672674,0.730,0.313996),
+vec4(2.484296,1.333287,0.730,0.244918),
+vec4(-0.116497,2.842642,0.730,0.189715),
+vec4(-3.917898,0.942102,1.460,0.332102),
+vec4(-3.199936,0.868589,1.460,0.258589),
+vec4(-2.557740,0.942442,1.460,0.332442),
+vec4(-1.787515,0.919468,1.460,0.309468),
+vec4(-1.182429,0.819150,1.460,0.209150),
+vec4(-0.644061,0.886495,1.460,0.276495),
+vec4(-0.005958,0.866105,1.460,0.256105),
+vec4(0.692412,0.937478,1.460,0.327478),
+vec4(1.335783,0.846161,1.460,0.236161),
+vec4(2.048888,0.949684,1.460,0.339684),
+vec4(2.646786,0.846243,1.460,0.236243),
+vec4(3.218324,0.842045,1.460,0.232045),
+vec4(3.822141,0.950017,1.460,0.340017),
+vec4(4.432286,0.852025,1.460,0.242025),
+vec4(0.250500,1.283521,1.460,0.233799),
+vec4(-0.299160,1.217461,1.460,0.201517),
+vec4(-0.116263,1.737950,1.460,0.350170),
+vec4(-1.049520,1.355749,1.460,0.343663),
+vec4(1.159534,1.343334,1.460,0.291328),
+vec4(0.645512,1.663162,1.460,0.314071),
+vec4(-0.683165,1.782071,1.460,0.218446),
+vec4(0.327905,2.082496,1.460,0.211966),
+vec4(-0.083690,2.387809,1.460,0.300505),
+vec4(1.665013,1.348945,1.460,0.214183),
+vec4(-1.601578,1.405163,1.460,0.210602),
+vec4(-1.425789,1.929893,1.460,0.342791),
+vec4(1.130191,1.833431,1.460,0.199646),
+vec4(-4.016189,0.843811,-0.730,0.233811),
+vec4(-3.408408,0.936028,-0.730,0.326028),
+vec4(-2.784728,0.888748,-0.730,0.278748),
+vec4(-2.177009,0.916453,-0.730,0.306453),
+vec4(-1.576376,0.812900,-0.730,0.202900),
+vec4(-0.969430,0.901584,-0.730,0.291584),
+vec4(-0.327800,0.895797,-0.730,0.285797),
+vec4(0.316860,0.880278,-0.730,0.270278),
+vec4(0.957288,0.954742,-0.730,0.344742),
+vec4(1.539683,0.815387,-0.730,0.205387),
+vec4(2.109952,0.930952,-0.730,0.320952),
+vec4(2.797529,0.896600,-0.730,0.286600),
+vec4(3.452446,0.916138,-0.730,0.306138),
+vec4(4.108341,0.868146,-0.730,0.258146),
+vec4(0.014181,1.232330,-0.730,0.194001),
+vec4(0.520815,1.359421,-0.730,0.250467),
+vec4(0.122109,1.664853,-0.730,0.251784),
+vec4(-0.640405,1.297305,-0.730,0.223055),
+vec4(-0.412664,1.758253,-0.730,0.291084),
+vec4(-0.041133,2.102882,-0.730,0.215675),
+vec4(1.480124,1.297590,-0.730,0.280480),
+vec4(-1.396740,1.217631,-0.730,0.239905),
+vec4(1.022499,1.527382,-0.730,0.231599),
+vec4(0.636501,1.909145,-0.730,0.311298),
+vec4(0.354715,2.509010,-0.730,0.351455),
+vec4(-1.040785,1.572915,-0.730,0.263017),
+vec4(-1.862528,1.379336,-0.730,0.253153),
+vec4(-0.872863,2.078109,-0.730,0.269354),
+vec4(-0.443848,2.236172,-0.730,0.187852),
+vec4(-1.505428,1.680335,-0.730,0.213881),
+vec4(-0.204707,2.553830,-0.730,0.209760),
+vec4(1.986000,1.504898,-0.730,0.266225),
+vec4(1.420875,1.866681,-0.730,0.291686),
+vec4(1.065094,2.297735,-0.730,0.267230),
+vec4(-0.014738,2.909194,-0.730,0.193195),
+vec4(-2.522716,1.310333,-0.730,0.217622),
+vec4(2.495572,1.260798,-0.730,0.186494));
+float hash(vec2 p){
+ vec3 q=fract(p.xyx*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);
 }
-
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+float noise2(vec2 p){
+ vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
 }
-
-vec3 hash33(vec3 p3) {
-    p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973));
-    p3 += dot(p3, p3.yxz + 33.33);
-    return fract((p3.xxy + p3.yxx) * p3.zyx);
+float stone(vec2 p){return .54*noise2(p)+.27*noise2(p*2.16)+.13*noise2(p*4.6)+.06*noise2(p*9.3);}
+float box(vec3 p, vec3 b,float r){
+ vec3 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.)-r;
 }
-
-float vnoise2(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = p - i;
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = hash12(i);
-    float b = hash12(i + vec2(1.0, 0.0));
-    float c = hash12(i + vec2(0.0, 1.0));
-    float d = hash12(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+vec2 join(vec2 a,float d,float id){return a.x<d?a:vec2(d,id);}
+vec2 frame(vec3 p){
+ vec3 q=vec3(abs(p.x),p.y,p.z);
+ float side=q.x-2.55-.58*max(0.,q.y-7.);
+ float edge=max(6.23-p.y,p.y-18.5);
+ vec2 d=vec2(max(max((abs(side-.376243)-.33)*.865,edge+.04),abs(p.z+.5)-1.33)-.04,1);
+ d=join(d,max(max((abs(side-.34)-.27)*.865,edge+.05),abs(p.z-.92)-.07)-.045,2.);
+ d=join(d,max(max(side*.865,edge),abs(p.z+1.82)-.14),3.);
+ d=join(d,max(max(side*.865,max(8.19-.2*q.x*q.x-p.y,7.-p.y)),max(p.y-18.4,abs(p.z+.62)-.04)),3.);
+ d=join(d,box(q-vec3(9.87,18.5,-.4),vec3(.65,.17,1.56),.065),1.);
+ d=join(d,box(q-vec3(8.55,6.48,-.45),vec3(.44,5.87,.65),.08),1.);
+ d=join(d,max(-side*.865+.53,box(q-vec3(7.,11.59,-.46),vec3(1.94,.42,.57),.06)),1.);
+ d=join(d,box(q-vec3(8.55,.83,-.45),vec3(.82,.22,1.02),.08),1.);
+ d=join(d,box(p-vec3(0,.305,0),vec3(10.1,.305,3.12),.1),1.);
+ d=join(d,max(box(p-vec3(0,.65,0),vec3(10.06,.19,3.08),.06),-box(p-vec3(0,.83,0),vec3(9.86,.28,2.88),.055)),1.);
+ vec3 b=q-vec3(8.55,11.59,.23);
+ d=join(d,max(length(b.xy)-.285,abs(b.z)-.08)-.025,2.);
+ // Shoulder washers and recessed drives on the upright and scale rails.
+ vec3 screw=q-vec3(8.55,11.59,.36);
+ for(int j=0;j<2;j++){
+ if(j==1){
+  float y=6.64+clamp(floor((q.y-6.64)/2.86+.5),0.,4.)*2.86;
+  screw=q-vec3(2.89+.58*max(0.,y-7.),y,1.06);
+  screw*=1.56;
+ }
+ float r=length(screw.xy);
+ vec2 w=abs(screw.xy);
+ float hex=max(w.x,dot(w,vec2(.5,.866025)));
+ float drive=max(hex-.088,.053-screw.z);
+ float sc=j==1?.64:1.;
+ d=join(d,sc*max(max(r-.2,abs(screw.z)-.077)-.028,-drive),4.);
+ d=join(d,sc*(max(r-.268,abs(screw.z+.053)-.027)-.011),4.);
+ }
+ d=join(d,box(p-vec3(0,18.46,-1.8),vec3(9.45,.112,.22),.045),1.);
+ d=join(d,box(q-vec3(8.55,11.57,.178),vec3(.45,.67,.049),.044),1.);
+ d=join(d,box(q-vec3(8.55,1.17,-.45),vec3(.53,.16,.74),.052),1.);
+ d=join(d,box(q-vec3(8.55,6.02,.207),vec3(.22,4.73,.016),.012),1.);
+ return d;
 }
-
-float fbm2(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-        v += a * vnoise2(p);
-        p = rot * p * 2.03 + vec2(11.3, 27.1);
-        a *= 0.5;
+// Outflow of fines down the back channel. Phase resets inside the liner and behind the heap.
+vec4 grain(int i){
+ if(i<COUNT)return rocks[i];
+ float j=float(i-COUNT),lane=mod(j,3.)-1.;
+ float t=fract(uTime/3.+j/21.+.014*sin(j*7.));
+ return vec4(lane*(.43+.29*uOpen)+.24*sin(3.7*j)*t,8.77-4.*t-4.015*t*t,-1.35,.091+.053*hash(vec2(j,5)));
+}
+// Three oblique fracture planes leave the equatorial bearing circle intact.
+vec3 plane(float v){
+ float a=v*6.2831853;
+ return vec3(.69*cos(a),.69*sin(a),.723809);
+}
+float cut(vec3 q,float h,vec3 axis,float b,inout vec3 n){
+ float d=dot(axis,q)-b;
+ float blend=mix(.035,.13,smoothstep(.0,.39,q.z));
+ float k=clamp(.5+.5*(d-h)/blend,0.,1.);
+ n=mix(n,axis,k);
+ return mix(h,d,k)+blend*k*(1.-k);
+}
+float fracture(vec3 q,float k,out vec3 n){
+ n=normalize(q);
+ float h=length(q)-1.;
+ h=cut(q,h,plane(k),.746+.109*fract(k*8.8),n);
+ h=cut(q,h,plane(k+.22+.2*fract(k*12.)),.73+.26*fract(k*15.6),n);
+ h=cut(q,h,plane(k-.20-.23*fract(k*7.)),.761+.34*fract(k*23.3),n);
+ return h;
+}
+float mineral(vec3 q){
+ return noise2(q.xy+q.z*.36)*.48+noise2(q.yz-q.x*.23)*.31+noise2(q.zx+q.y*.57)*.21;
+}
+vec3 render(vec2 uv){
+ float a=6.2831853*uTime/3.;
+ vec3 V=normalize(vec3(.14+.19*sin(a),.11+.045*cos(a),1));
+ vec3 U=normalize(cross(vec3(0,1,0),V)),W=cross(V,U);
+ vec3 origin=vec3(0,uCamMode==1?8.:9.25,0)+(uv.x*U+uv.y*W)*(uCamMode==1?7.65:21.7);
+ vec3 L=normalize(uLightMode==2?vec3(.94,.25,.14):uLightMode==3?vec3(.44,.65,-.7):vec3(-.63,.79,.59));
+ float t=-8.,mat=0.;
+ for(int i=0;i<124;i++){
+  vec2 h=frame(origin-t*V);
+  if(h.x<.0015){mat=h.y;break;}
+  t+=h.x;if(t>7.)break;
+ }
+ if(mat==0.)t=50.;
+ vec3 face=V;int id=-1;vec4 g=vec4(0.);
+ int start=origin.y>5.?0:BED;
+ for(int i=start;i<COUNT+21;i++){
+  vec4 b=grain(i);
+  vec3 f=origin-b.xyz;
+  float u=dot(f,V); f-=V*u;
+  float det=b.w*b.w-dot(f,f);
+  if(det>0.){
+   float s=u-sqrt(det);
+   if(s<t){
+    vec3 fn=V;
+    float k=fract(float(i)*.618034+.19);
+    vec3 local=(origin-b.xyz-V*s)/b.w;
+    for(int j=0;j<7;j++){
+     float h=fracture(local,k,fn);
+     if(h<.0005)break;
+     float ds=h/max(.021,dot(fn,V));
+     local-=V*ds;s+=b.w*ds;
     }
-    return v;
+    if(s<t && dot(local,local)<1.002){id=i;t=s;g=b;face=fn;}
+   }
+  }
+ }
+ if(id<0 && mat==0.){
+  vec3 p=origin-V*(origin.y/V.y);
+  float z=max(0.,abs(p.z)-3.12),x=max(0.,abs(p.x)-10.1);
+  float d=length(vec2(x,z));
+  float surface=stone(p.xz*1.2)+.21*noise2(p.xz*18.);
+  float shadow=1.-.74*exp(-.20*d)-.22*exp(-3.*d);
+  float pool=exp(-.004*dot(p.xz,p.xz));
+  vec3 stage=vec3(.038,.056,.068)*(.19+1.8*pool)*(.61+.65*surface)*shadow;
+  return mix(stage,vec3(.026,.042,.057)*(.16+.83*exp(-dot(uv,uv)*4.)),smoothstep(11.,49.,abs(p.z)));
+ }
+ vec3 p=origin-t*V,n;
+ if(id>=0)n=normalize(face);
+ else{
+  vec2 e=vec2(.002,0);
+  n=normalize(vec3(frame(p+e.xyy).x-frame(p-e.xyy).x,frame(p+e.yxy).x-frame(p-e.yxy).x,frame(p+e.yyx).x-frame(p-e.yyx).x));
+ }
+ float ao=0.,sh=1.;
+ for(int i=start;i<COUNT+21;i++){
+  if(i==id)continue;
+  vec4 b=grain(i);vec3 v=b.xyz-p;
+  float r=length(v);
+  if(r<2.4)ao+=max(.0,dot(n,v)/r)*b.w*b.w/(r*r)*(1.-smoothstep(1.,2.4,r));
+  float h=dot(v,L);
+  if(h>0.)sh=min(sh,smoothstep(-.18,.24,(length(v-h*L)-b.w)/h));
+ }
+ float s=.025;
+ for(int i=0;i<28;i++){
+  float h=frame(p+n*.012+L*s).x;
+  sh=min(sh,clamp(4.*h/s,0.,1.));s+=max(.02,h);if(s>10.||sh==0.)break;
+ }
+ for(int i=1;i<=3;i++){
+  float h=float(i*i)*.11;
+  ao+=.3*max(0.,1.-frame(p+h*n).x/h);
+ }
+ ao=exp(-1.55*ao);
+ vec3 base;vec3 spec=vec3(0.);
+ if(id>=0){
+  float k=float(id),f=hash(vec2(k,7.));
+  vec3 q=(p-g.xyz)/g.w+mod(k,31.);
+  float cloud=mineral(q*2.45);
+  float m=.56*cloud+.28*mineral(q*6.8)+.16*mineral(q*17.);
+  float grit=mineral(q*41.);
+  base=f<.24?vec3(.092,.111,.121):f<.54?vec3(.31,.205,.126):f<.74?vec3(.58,.471,.358):vec3(.18,.083,.054);
+  if(id>=COUNT)base=mix(vec3(.38,.16,.06),vec3(.72,.58,.35),f);
+  if(id<5)base=mix(vec3(.39,.083,.022),vec3(.76,.372,.116),fract(k*.415+.47));
+  float seam=abs(dot(q,normalize(vec3(f-.5,.55*cos(k*11.),.31-f)))+.34*m);
+  float vein=(1.-smoothstep(.009,.044,abs(fract(seam*.61)-.48)))*step(.74,fract(k*.382));
+  base=mix(base,vec3(.74,.613,.464),vein*.62);
+  base*=clamp(1.+1.8*(m-.52)+.74*(grit-.55),.24,1.6);
+  base*=1.-.65*smoothstep(.65,.81,mineral(q*21.));
+  n=normalize(n+.29*(vec3(grit,mineral(q*27.),mineral(q*11.))-.5));
+  spec=vec3(.09*pow(max(dot(n,normalize(V+L)),0.),22.)*sh);
+ }else{
+  float brush=noise2(vec2(p.x*9.+p.z*11.,p.y*47.));
+  base=mat==2.?vec3(.46,.224,.064):mat==3.?vec3(.047,.057,.066):mat==4.?vec3(.38,.4,.39):vec3(.06,.12,.138);
+  vec3 r=reflect(-V,n);
+  float strip=exp(-20.*abs(r.x+.05*p.y-.54))+.72*exp(-10.*abs(r.y+.047*p.x-.28));
+  spec=base*(.09+strip*1.8+.62*max(0.,r.y))*(.66+.42*brush)*(mat==3.?.1:1.);
+  float wear=stone(p.xy*3.+p.z);
+  float groove=0.;
+  if(mat==1.){
+   float band=exp(-abs(r.y+.47*sin(.41*p.y)+.26*p.x)*5.);
+   spec+=vec3(.14,.17,.2)*band;
+   spec*=.74+.36*sh;
+  }
+  if(mat==2.){
+   float rail=abs(p.x)-2.55-.58*max(0.,p.y-7.);
+   float edge=1.-smoothstep(.018,.046,abs(rail-.34)-.26);
+   spec*=.59+.52*edge+.38*cos(.74*p.y+p.x*.32);
+   spec+=vec3(.42,.25,.093)*exp(-abs(rail-.599)*83.);
+  }
+  if(mat==4.)spec*=.4+.74*sh;
+
+  if(mat==2. && p.z>.95){
+   float x=abs(p.x)-2.55-.58*max(0.,p.y-7.);
+   float y=(p.y-7.)*4.;
+   float len=mod(floor(y+.5),4.)==0.?.29:.16;
+   groove=(1.-smoothstep(.027,.066,abs(fract(y+.5)-.5)))*step(x,len)*step(7.,p.y);
+  }
+  spec*=(.38+.84*wear)*(1.-.91*groove);
+  base*=.45*(1.-.85*groove);
+  if(mat==4.)spec+=vec3(.49)*pow(max(dot(n,normalize(V+L)),0.),18.)*sh;
+
+ }
+ return ao*(base*(vec3(.21,.24,.29)+vec3(1.32,1.16,.93)*max(dot(n,L),0.)*sh+.22*max(dot(n,vec3(.79,.31,.42)),0.))+spec);
 }
-
-mat2 rot2(float a) {
-    float c = cos(a);
-    float s = sin(a);
-    return mat2(c, -s, s, c);
-}
-
-float smin(float a, float b, float k) {
-    float h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * k * 0.25;
-}
-
-float sdBox(vec3 p, vec3 b) {
-    vec3 q = abs(p) - b;
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-}
-
-float sdEllipsoid(vec3 p, vec3 r) {
-    float k0 = length(p / r);
-    float k1 = length(p / (r * r));
-    return k0 * (k0 - 1.0) / max(k1, 1e-5);
-}
-
-// -----------------------------------------------------------------------------
-// Hopper Inner Profile & Jamming Arch Curve
-// -----------------------------------------------------------------------------
-float hopperInnerHalfX(float y) {
-    float dy = max(y - THROAT_Y, 0.0);
-    return THROAT_HALF_W + HOPPER_SLOPE * dy;
-}
-
-// Parabolic/catenary jamming arch centerline spanning the throat
-float archCenterY(float x) {
-    float nx = x / 0.335;
-    float archLift = 0.255 * (1.0 - nx * nx * 0.88);
-    return THROAT_Y + 0.055 + archLift;
-}
-
-float dischargedPileY(vec2 xz) {
-    float r = length(xz);
-    float openVal = clamp(uOpen, 0.0, 1.0);
-    float baseR = 0.34 + 0.04 * openVal + 0.012 * sin(atan(xz.x, xz.y) * 5.0);
-    float h = max(0.0, (baseR - r) * 0.68);
-    h -= 0.010 * exp(-r * r * 110.0);
-    return 0.055 + h;
-}
-
-// -----------------------------------------------------------------------------
-// Explicit 3D Keystone Arch Grains (Primary Self-Supporting Force Chain)
-// -----------------------------------------------------------------------------
-struct ArchHit {
-    float d;
-    int grainIdx;
-    vec3 centerW;
-};
-
-ArchHit evalArchKeystones(vec3 p) {
-    ArchHit res;
-    res.d = 1e5;
-    res.grainIdx = -1;
-    res.centerW = p;
-
-    if (p.y < THROAT_Y - 0.15 || p.y > THROAT_Y + 0.60 || abs(p.x) > 0.65 || abs(p.z) > HOPPER_HALF_Z + 0.06) {
-        return res;
-    }
-
-    float phase = fract(uTime / 3.0);
-    float openVal = clamp(uOpen, 0.0, 1.0);
-    float tremor = 0.003 * sin(TAU * phase * 3.0);
-
-    // 7 primary front-row arch stones spanning x in [-0.305, +0.305], tightly wedged into walls
-    for (int i = 0; i < 7; i++) {
-        float fi = float(i);
-        float u = (fi - 3.0) / 3.0; // -1..+1
-        float gx = u * 0.305 + 0.006 * sin(fi * 3.7);
-        float gy = archCenterY(gx) + 0.005 * cos(fi * 5.1);
-        float centerDrop = exp(-u * u * 5.5) * openVal * 0.052;
-        gy -= centerDrop + tremor * (1.0 - abs(u));
-        float gz = HOPPER_HALF_Z - 0.064 - 0.018 * sin(fi * 2.4 + 0.6);
-
-        float slope = -0.255 * 0.88 * (2.0 * gx / (0.335 * 0.335));
-        float ang = atan(slope);
-
-        vec3 cW = vec3(gx, gy, gz);
-        vec3 q = p - cW;
-        q.xy = rot2(-ang) * q.xy;
-        q.xz = rot2(0.14 * sin(fi * 4.3)) * q.xz;
-
-        vec3 rad = vec3(
-            0.061 + 0.006 * sin(fi * 2.9),
-            0.049 + 0.005 * cos(fi * 4.1),
-            0.065 + 0.006 * sin(fi * 1.7)
-        );
-
-        float dEll = sdEllipsoid(q, rad);
-        // Natural river-stone faceted cleavage & sedimentary flattening (eliminates smooth egg look!)
-        float facet = 0.0046 * sin(q.x * 56.0 + fi * 1.3) * cos(q.y * 48.0 - fi * 2.1)
-                    + 0.0034 * sin((q.x + q.z) * 44.0 + fi * 3.1)
-                    + 0.0020 * (vnoise2(q.xy * 78.0 + vec2(fi * 5.7, 2.3)) - 0.5);
-        float dGrain = dEll + facet;
-
-        if (dGrain < res.d) {
-            res.d = dGrain;
-            res.grainIdx = i;
-            res.centerW = cW;
-        }
-    }
-
-    // Second row of arch stones recessed deeper in Z (creates genuine 3D tunnel arch depth!)
-    for (int i = 0; i < 6; i++) {
-        float fi = float(i);
-        float u = (fi - 2.5) / 2.5;
-        float gx = u * 0.275;
-        float gy = archCenterY(gx) + 0.014 - exp(-u * u * 5.0) * openVal * 0.036;
-        float gz = HOPPER_HALF_Z - 0.185 + 0.016 * cos(fi * 3.1);
-        float slope = -0.255 * 0.88 * (2.0 * gx / (0.335 * 0.335));
-        float ang = atan(slope);
-
-        vec3 cW = vec3(gx, gy, gz);
-        vec3 q = p - cW;
-        q.xy = rot2(-ang) * q.xy;
-        vec3 rad = vec3(0.066, 0.052, 0.072);
-        float dGrain = sdEllipsoid(q, rad) + 0.0025 * sin(q.x * 46.0 + fi * 2.3);
-
-        if (dGrain < res.d) {
-            res.d = dGrain;
-            res.grainIdx = 10 + i;
-            res.centerW = cW;
-        }
-    }
-
-    return res;
-}
-
-// -----------------------------------------------------------------------------
-// Intact Whole-Pebble Packed Grain Lattice (Cell-Center Containment)
-// -----------------------------------------------------------------------------
-struct PackHit {
-    float d;
-    vec3 cellId;
-    vec3 centerW;
-    float crevice;
-};
-
-// Evaluates intact whole 3D rounded pebbles in either upper hopper (zone=0) or discharged cone (zone=1)
-PackHit evalWholePebbles(vec3 p, float freq, int zone) {
-    PackHit res;
-    res.d = 1e5;
-    res.cellId = vec3(0.0);
-    res.centerW = p;
-    res.crevice = 1.0;
-
-    vec3 sp = p * freq;
-    vec3 ip = floor(sp);
-
-    float d1 = 1e5;
-    float d2 = 1e5;
-    vec3 bestId = vec3(0.0);
-    vec3 bestCW = p;
-    float rBase = 0.46 / freq;
-
-    // Two-sublattice BCC dense random close packing so pebbles interlock tightly in 3D
-    for (int sub = 0; sub < 2; sub++) {
-        vec3 subOff = (sub == 0) ? vec3(0.0) : vec3(0.5, 0.5, 0.5);
-        vec3 spSub = p * freq + subOff;
-        vec3 ipSub = floor(spSub);
-        vec3 seedOff = (zone == 1 ? vec3(41.2, 13.7, 7.9) : vec3(0.0)) + vec3(float(sub) * 61.3, float(sub) * 29.1, 0.0);
-
-        for (int z = -1; z <= 1; z++) {
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    vec3 cid = ipSub + vec3(float(x), float(y), float(z));
-                    vec3 rnd = hash33(cid + seedOff);
-                    vec3 cW = (cid - subOff + 0.28 + 0.44 * rnd) / freq;
-                    float rPeb = rBase * (0.86 + 0.24 * rnd.x);
-
-                    // Whole-pebble containment inside zone boundaries (no half-sliced grains!)
-                    if (zone == 0) {
-                        float inX = hopperInnerHalfX(cW.y);
-                        float archFloor = archCenterY(cW.x) + 0.056;
-                        float topY = HOPPER_TOP_Y - 0.14 + 0.095 * cos(cW.x * 1.9) - 0.02 * cW.x * cW.x;
-                        if (abs(cW.x) > inX - rPeb * 0.78) continue;
-                        if (cW.y < archFloor + rPeb * 0.40 || cW.y > topY - rPeb * 0.35) continue;
-                        if (cW.z > HOPPER_HALF_Z - rPeb * 0.80 || cW.z < -HOPPER_HALF_Z + rPeb * 0.80) continue;
-                    } else {
-                        float pileH = dischargedPileY(cW.xz);
-                        if (cW.y > pileH - rPeb * 0.25 || cW.y < 0.056 + rPeb * 0.60) continue;
-                        if (length(cW.xz) > 0.38 - rPeb * 0.8) continue;
-                    }
-
-                    vec3 q = p - cW;
-                    float archAng = (zone == 0) ? atan(-0.42 * cW.x) : (rnd.y - 0.5) * 1.2;
-                    q.xy = rot2(-archAng + (rnd.z - 0.5) * 0.5) * q.xy;
-                    vec3 eRad = vec3(rPeb * 1.12, rPeb * 0.88, rPeb * 0.98);
-                    // Subtle faceted stone angularity on every packed river pebble
-                    float rockFacet = 0.0026 * sin(q.x * 62.0 + rnd.x * 9.0) * cos(q.y * 58.0 + rnd.y * 7.0);
-                    float d = sdEllipsoid(q, eRad) + rockFacet;
-
-                    if (d < d1) {
-                        d2 = d1;
-                        d1 = d;
-                        bestId = cid + vec3(float(sub) * 193.0);
-                        bestCW = cW;
-                    } else if (d < d2) {
-                        d2 = d;
-                    }
-                }
-            }
-        }
-    }
-
-    res.d = d1;
-    res.cellId = bestId;
-    res.centerW = bestCW;
-    res.crevice = smoothstep(0.0, rBase * 0.55, d2 - d1);
-    return res;
-}
-
-// -----------------------------------------------------------------------------
-// Scene SDF
-// -----------------------------------------------------------------------------
-// Materials:
-// 0 = studio bench
-// 1 = gunmetal steel hopper walls & frame
-// 2 = brass cutaway bezel / rivets
-// 3 = jammed arch keystone grains
-// 4 = packed upper hopper bed + discharged repose cone + falling grains
-// 5 = deep shadowed inner bed core behind front pebbles
-
-struct MapRes {
-    float d;
-    int mat;
-    float aux;
-    vec3 cellId;
-    vec3 centerW;
-    float crevice;
-};
-
-MapRes mapHero(vec3 p) {
-    MapRes best;
-    best.d = 1e5;
-    best.mat = 1;
-    best.aux = 0.0;
-    best.cellId = vec3(0.0);
-    best.centerW = p;
-    best.crevice = 1.0;
-
-    // -------------------------------------------------------------------------
-    // 1. Front-Sectioned Wedge Hopper Assembly & Support Frame
-    // -------------------------------------------------------------------------
-    {
-        float absX = abs(p.x);
-        float wallThick = 0.066;
-        float innerX = hopperInnerHalfX(p.y);
-        float invNorm = 1.0 / sqrt(1.0 + HOPPER_SLOPE * HOPPER_SLOPE);
-
-        float dWallInner = (innerX - absX) * invNorm;
-        float dWallOuter = (absX - (innerX + wallThick)) * invNorm;
-        float dWallY = max(THROAT_Y - 0.05 - p.y, p.y - HOPPER_TOP_Y);
-        float dWallZ = abs(p.z) - (HOPPER_HALF_Z + 0.022);
-        float dSideWalls = max(max(dWallInner, dWallOuter), max(dWallY, dWallZ)) - 0.006;
-
-        // Vertical throat nozzle lips
-        float dLip = sdBox(vec3(absX - (THROAT_HALF_W + 0.035), p.y - (THROAT_Y - 0.055), p.z),
-                           vec3(0.035, 0.072, HOPPER_HALF_Z + 0.025)) - 0.005;
-        dSideWalls = smin(dSideWalls, dLip, 0.012);
-
-        // Top horizontal rim flange
-        float topInnerX = hopperInnerHalfX(HOPPER_TOP_Y);
-        float dTopLip = sdBox(vec3(absX - (topInnerX + 0.065), p.y - HOPPER_TOP_Y, p.z),
-                              vec3(0.065, 0.022, HOPPER_HALF_Z + 0.03)) - 0.005;
-        dSideWalls = smin(dSideWalls, dTopLip, 0.010);
-
-        // Back wall enclosing the rear of the hopper
-        float dBackWall = max(
-            sdBox(vec3(p.x, p.y - 1.35, p.z + HOPPER_HALF_Z + 0.026), vec3(innerX + wallThick, 0.64, 0.024)),
-            absX - (innerX + wallThick)
-        ) - 0.006;
-
-        float dHopper = min(dSideWalls, dBackWall);
-
-        // Side support stanchions & cross braces
-        float dLeg = sdBox(vec3(absX - 0.88, p.y - 0.68, p.z + 0.04), vec3(0.046, 0.68, 0.080)) - 0.008;
-        float dBrace = sdBox(vec3(absX - 0.68, p.y - 1.24, p.z + 0.04), vec3(0.24, 0.044, 0.062)) - 0.006;
-        // Catch tray resting on bench (wide enough to contain discharged cone completely)
-        float dTrayBase = sdBox(p - vec3(0.0, 0.028, 0.0), vec3(0.98, 0.028, 0.48)) - 0.007;
-        float dTrayRim = max(
-            sdBox(p - vec3(0.0, 0.056, 0.0), vec3(0.98, 0.032, 0.48)),
-            -sdBox(p - vec3(0.0, 0.072, 0.0), vec3(0.92, 0.038, 0.42))
-        ) - 0.004;
-
-        float dFrame = min(min(dLeg, dBrace), min(dTrayBase, dTrayRim));
-        best.d = min(dHopper, dFrame);
-        best.mat = 1;
-
-        // Brass cutaway bezel along front sectioned hopper walls
-        float dBezel = max(
-            max(dWallInner - 0.002, dWallOuter - 0.002),
-            max(dWallY + 0.002, abs(p.z - (HOPPER_HALF_Z + 0.026)) - 0.011)
-        ) - 0.003;
-        if (dBezel < best.d) {
-            best.d = dBezel;
-            best.mat = 2;
-        }
-
-        // Brass mounting bolts on side stanchions
-        vec3 boltP = vec3(absX - 0.88, p.y - 1.24, p.z - 0.050);
-        float dBolt = length(boltP) - 0.024;
-        if (dBolt < best.d) {
-            best.d = dBolt;
-            best.mat = 2;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 2. Primary Jammed Keystone Arch Spanning the Throat
-    // -------------------------------------------------------------------------
-    ArchHit ah = evalArchKeystones(p);
-    if (ah.d < best.d) {
-        best.d = ah.d;
-        best.mat = 3;
-        best.aux = float(ah.grainIdx);
-        best.centerW = ah.centerW;
-        best.crevice = 1.0;
-    }
-
-    // -------------------------------------------------------------------------
-    // 3. Packed Granular Bed Above the Arch (Whole Uncut 3D Pebbles)
-    // -------------------------------------------------------------------------
-    {
-        float innerX = hopperInnerHalfX(p.y);
-        float archRoof = archCenterY(p.x) + 0.055;
-        float topY = HOPPER_TOP_Y - 0.14 + 0.095 * cos(p.x * 1.9) - 0.02 * p.x * p.x;
-        float dColBound = max(max(abs(p.x) - innerX, abs(p.z) - HOPPER_HALF_Z), max(archRoof - p.y, p.y - topY));
-
-        if (dColBound < 0.09) {
-            PackHit pk = evalWholePebbles(p, 10.2, 0);
-            if (pk.d < best.d) {
-                best.d = pk.d;
-                best.mat = 4;
-                best.aux = 0.0;
-                best.cellId = pk.cellId;
-                best.centerW = pk.centerW;
-                best.crevice = pk.crevice;
-            }
-            // Recessed dark inner backing well behind the front 2-3 pebble layers
-            float dInnerCore = max(
-                max(abs(p.x) - (innerX - 0.055), p.z - (HOPPER_HALF_Z - 0.165)),
-                max((archRoof + 0.085) - p.y, p.y - (topY - 0.075))
-            );
-            if (dInnerCore < best.d) {
-                best.d = dInnerCore;
-                best.mat = 5;
-            }
-        } else if (dColBound - 0.02 < best.d) {
-            best.d = dColBound - 0.02;
-            best.mat = 4;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 4. Falling Trickle Grains Below the Open Arch Cavity (Continuous 3s Loop)
-    // -------------------------------------------------------------------------
-    {
-        float phase = fract(uTime / 3.0);
-        float openVal = clamp(uOpen, 0.0, 1.0);
-        for (int i = 0; i < 11; i++) {
-            float fi = float(i);
-            float u = fract(phase * 2.0 + fi * 0.091);
-            float yStart = THROAT_Y + 0.02 - 0.05 * hash11(fi * 5.3);
-            float yEnd = 0.24;
-            float gy = mix(yStart, yEnd, u * u);
-            float spread = (0.11 + 0.07 * openVal) * (0.35 + 0.65 * u);
-            float gx = (hash11(fi * 19.7 + 1.3) - 0.5) * 2.0 * spread;
-            float gz = (hash11(fi * 11.3 + 7.1) - 0.5) * 0.16;
-
-            vec3 cW = vec3(gx, gy, gz);
-            vec3 q = p - cW;
-            q.xy = rot2(u * TAU * 1.5 + fi) * q.xy;
-            q.yz = rot2(u * PI + fi * 1.7) * q.yz;
-            float rad = 0.028 + 0.008 * hash11(fi * 23.1);
-            float dF = sdEllipsoid(q, vec3(rad * 1.15, rad * 0.84, rad));
-            if (dF < best.d) {
-                best.d = dF;
-                best.mat = 4;
-                best.aux = 1.0 + fi;
-                best.cellId = vec3(fi * 4.3, fi * 9.1, 2.7);
-                best.centerW = cW;
-                best.crevice = 1.0;
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 5. Discharged Repose Cone Resting Cleanly Inside Catch Tray
-    // -------------------------------------------------------------------------
-    {
-        float rXZ = length(p.xz);
-        float pileH = dischargedPileY(p.xz);
-        float dPileBound = max(max(p.y - pileH, 0.054 - p.y), rXZ - 0.39);
-
-        if (dPileBound < 0.08) {
-            PackHit pk = evalWholePebbles(p, 13.0, 1);
-            if (pk.d < best.d) {
-                best.d = pk.d;
-                best.mat = 4;
-                best.aux = 0.5;
-                best.cellId = pk.cellId;
-                best.centerW = pk.centerW;
-                best.crevice = pk.crevice;
-            }
-            // Keep inner backing strictly deep inside pile apex so ZERO flat core shows at pile rim!
-            float dConeCore = max(max(p.y - (pileH - 0.072), 0.068 - p.y), rXZ - 0.18);
-            if (dConeCore < best.d) {
-                best.d = dConeCore;
-                best.mat = 5;
-            }
-        } else if (dPileBound - 0.02 < best.d) {
-            best.d = dPileBound - 0.02;
-            best.mat = 4;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 6. Scattered Stray Bounced Pebbles Across the Catch Tray Floor
-    // -------------------------------------------------------------------------
-    if (p.y > 0.045 && p.y < 0.12 && abs(p.x) < 0.86 && abs(p.z) < 0.39) {
-        for (int i = 0; i < 12; i++) {
-            float fi = float(i);
-            float ang = fi * 2.39996 + 0.4;
-            float dist = 0.36 + 0.36 * hash11(fi * 11.7 + 2.3);
-            vec2 sXZ = vec2(cos(ang) * dist * 1.25, sin(ang) * dist * 0.72);
-            if (abs(sXZ.x) > 0.84 || abs(sXZ.y) > 0.35) continue;
-            float rS = 0.016 + 0.008 * hash11(fi * 7.3);
-            vec3 cW = vec3(sXZ.x, 0.056 + rS * 0.75, sXZ.y);
-            vec3 q = p - cW;
-            q.xz = rot2(fi * 1.7) * q.xz;
-            float dS = sdEllipsoid(q, vec3(rS * 1.2, rS * 0.78, rS));
-            if (dS < best.d) {
-                best.d = dS;
-                best.mat = 4;
-                best.aux = 0.5;
-                best.cellId = vec3(fi * 19.1, 4.7, 8.3);
-                best.centerW = cW;
-                best.crevice = 1.0;
-            }
-        }
-    }
-
-    return best;
-}
-
-float mapHeroDist(vec3 p) {
-    return mapHero(p).d;
-}
-
-float mapScene(vec3 p) {
-    return min(mapHeroDist(p), p.y - BENCH_Y);
-}
-
-vec3 calcNormal(vec3 p, float eps) {
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapScene(p + k.xyy * eps) +
-        k.yyx * mapScene(p + k.yyx * eps) +
-        k.yxy * mapScene(p + k.yxy * eps) +
-        k.xxx * mapScene(p + k.xxx * eps)
-    );
-}
-
-float calcSoftShadow(vec3 ro, vec3 rd, float tMax, float k) {
-    float res = 1.0;
-    float t = 0.022;
-    for (int i = 0; i < 42; i++) {
-        float h = mapHeroDist(ro + rd * t);
-        if (h < 0.0008) return 0.0;
-        res = min(res, k * h / t);
-        t += clamp(h * 0.72, 0.014, 0.18);
-        if (t > tMax) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.016 + 0.056 * float(i);
-        float d = mapScene(p + n * h);
-        occ += (h - d) * sca;
-        sca *= 0.68;
-    }
-    return clamp(1.0 - 2.25 * occ, 0.08, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// PBR & Lighting
-// -----------------------------------------------------------------------------
-float fresnelSchlick(float cosTheta, float f0) {
-    return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
-float ggxD(float NdotH, float rough) {
-    float a = max(rough * rough, 0.002);
-    float a2 = a * a;
-    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * d * d, 1e-6);
-}
-
-float orenNayar(vec3 N, vec3 V, vec3 L, float rough) {
-    float NdotL = max(dot(N, L), 0.0);
-    float NdotV = max(dot(N, V), 0.0);
-    if (NdotL <= 0.0) return 0.0;
-    float s2 = rough * rough;
-    float A = 1.0 - 0.5 * (s2 / (s2 + 0.33));
-    float B = 0.45 * (s2 / (s2 + 0.09));
-    vec3 lp = normalize(L - N * dot(L, N) + vec3(1e-5));
-    vec3 vp = normalize(V - N * dot(V, N) + vec3(1e-5));
-    float cosPhi = max(0.0, dot(lp, vp));
-    float sinAlpha = sqrt(max(0.0, 1.0 - min(NdotL, NdotV) * min(NdotL, NdotV)));
-    float tanBeta = sqrt(max(0.0, 1.0 - max(NdotL, NdotV) * max(NdotL, NdotV))) / max(max(NdotL, NdotV), 0.05);
-    return NdotL * (A + B * cosPhi * sinAlpha * tanBeta);
-}
-
-vec3 acesToneMap(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-vec3 evalStudioEnv(vec3 dir, int mode) {
-    float y = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 bot, mid, top;
-    if (mode == 1) {
-        bot = vec3(0.18);
-        mid = vec3(0.36);
-        top = vec3(0.62);
-    } else if (mode == 2) {
-        bot = vec3(0.12, 0.125, 0.14);
-        mid = vec3(0.24, 0.255, 0.285);
-        top = vec3(0.45, 0.47, 0.52);
-    } else if (mode == 3) {
-        bot = vec3(0.14, 0.15, 0.17);
-        mid = vec3(0.42, 0.44, 0.48);
-        top = vec3(0.80, 0.76, 0.70);
-    } else {
-        bot = vec3(0.16, 0.165, 0.18);
-        mid = vec3(0.34, 0.36, 0.39);
-        top = vec3(0.64, 0.67, 0.72);
-    }
-    vec3 env = mix(bot, mid, smoothstep(0.24, 0.54, y));
-    env = mix(env, top, smoothstep(0.52, 0.90, y));
-    float sb = smoothstep(0.68, 0.96, dot(dir, normalize(vec3(0.25, 0.85, 0.42))));
-    env += (mode == 1 ? vec3(0.42) : vec3(0.48, 0.46, 0.44)) * sb;
-    return env;
-}
-
-void getLights(int mode, out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 rimDir, out vec3 rimCol) {
-    if (mode == 1) {
-        keyDir = normalize(vec3(0.52, 0.64, 0.62));
-        keyCol = vec3(2.60);
-        fillDir = normalize(vec3(-0.66, 0.36, 0.58));
-        fillCol = vec3(0.95);
-        rimDir = normalize(vec3(-0.20, 0.52, -0.82));
-        rimCol = vec3(0.88);
-    } else if (mode == 2) {
-        keyDir = normalize(vec3(0.94, 0.16, 0.26));
-        keyCol = vec3(3.25, 2.80, 2.30);
-        fillDir = normalize(vec3(-0.75, 0.32, 0.56));
-        fillCol = vec3(0.58, 0.68, 0.82);
-        rimDir = normalize(vec3(-0.35, 0.62, -0.70));
-        rimCol = vec3(1.10, 1.18, 1.32);
-    } else if (mode == 3) {
-        keyDir = normalize(vec3(-0.22, 0.42, -0.88));
-        keyCol = vec3(3.30, 3.00, 2.60);
-        fillDir = normalize(vec3(0.42, 0.38, 0.82));
-        fillCol = vec3(0.95, 0.98, 1.05);
-        rimDir = normalize(vec3(0.62, 0.52, -0.58));
-        rimCol = vec3(1.35, 1.28, 1.18);
-    } else {
-        keyDir = normalize(vec3(0.52, 0.62, 0.64));
-        keyCol = vec3(2.80, 2.62, 2.40);
-        fillDir = normalize(vec3(-0.70, 0.36, 0.58));
-        fillCol = vec3(0.82, 0.90, 1.02);
-        rimDir = normalize(vec3(-0.24, 0.58, -0.78));
-        rimCol = vec3(1.12, 1.18, 1.28);
-    }
-}
-
-vec3 mineralGrainColor(vec3 rnd, bool isArchKeystone) {
-    vec3 c;
-    if (rnd.x < 0.24) {
-        c = mix(vec3(0.66, 0.42, 0.24), vec3(0.78, 0.54, 0.32), rnd.y);
-    } else if (rnd.x < 0.48) {
-        c = mix(vec3(0.74, 0.64, 0.50), vec3(0.84, 0.76, 0.62), rnd.y);
-    } else if (rnd.x < 0.72) {
-        c = mix(vec3(0.56, 0.30, 0.20), vec3(0.68, 0.40, 0.26), rnd.y);
-    } else if (rnd.x < 0.88) {
-        c = mix(vec3(0.36, 0.38, 0.42), vec3(0.48, 0.50, 0.54), rnd.y);
-    } else {
-        c = mix(vec3(0.52, 0.45, 0.36), vec3(0.64, 0.56, 0.45), rnd.y);
-    }
-    if (isArchKeystone) {
-        // Subtle warm terracotta/ochre emphasis so the jammed force-chain arch reads immediately
-        c = mix(c, vec3(0.78, 0.48, 0.24), 0.36);
-    }
-    return c;
-}
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    vec3 ro, ta;
-    float fov;
-    if (uCamMode == 1) {
-        // 2.5x Macro directly on the wedged jamming arch at the hopper throat + open shadow cavity below
-        ro = vec3(0.18, THROAT_Y + 0.14, 1.48);
-        ta = vec3(0.0, THROAT_Y + 0.15, 0.14);
-        fov = 1.65;
-    } else {
-        // Hero 3/4 view framing the complete hopper from upper rim to catch tray with clean margin
-        ro = vec3(0.66, 1.32, 3.86);
-        ta = vec3(0.0, 0.98, 0.0);
-        fov = 1.44;
-    }
-
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
-    vec3 vv = cross(uu, ww);
-    vec3 rd = normalize(uu * uv.x + vv * uv.y + ww * fov);
-
-    vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
-    getLights(uLightMode, keyDir, keyCol, fillDir, fillCol, rimDir, rimCol);
-
-    vec3 col = evalStudioEnv(rd, uLightMode) * 0.84;
-
-    float t = 0.0;
-    float tMax = 15.0;
-    float hitEps = (uCamMode == 1) ? 0.0005 : 0.0008;
-    bool hit = false;
-    float tPrev = 0.0;
-
-    for (int i = 0; i < 150; i++) {
-        vec3 p = ro + rd * t;
-        float d = mapScene(p);
-        if (d < hitEps) {
-            if (d < 0.0 && i > 0) {
-                float a = tPrev;
-                float b = t;
-                for (int j = 0; j < 5; j++) {
-                    float m = 0.5 * (a + b);
-                    if (mapScene(ro + rd * m) < 0.0) b = m;
-                    else a = m;
-                }
-                t = 0.5 * (a + b);
-            }
-            hit = true;
-            break;
-        }
-        tPrev = t;
-        float stepScale = (p.y < 2.15 && abs(p.x) < 1.25 && abs(p.z) < 0.72) ? 0.56 : 0.85;
-        t += clamp(d * stepScale, hitEps * 0.42, 0.35);
-        if (t > tMax) break;
-    }
-
-    if (hit) {
-        vec3 p = ro + rd * t;
-        vec3 V = -rd;
-        float dHero = mapHeroDist(p);
-        bool isBench = (p.y - BENCH_Y) <= (dHero + 0.0012);
-
-        float nEps = (uCamMode == 1) ? 0.00055 : 0.0011;
-        vec3 N = isBench ? vec3(0.0, 1.0, 0.0) : calcNormal(p, nEps);
-        float ao = calcAO(p, N);
-        float shKey = calcSoftShadow(p + N * 0.012, keyDir, 5.5, 13.0);
-
-        if (isBench) {
-            float r = length(p.xz);
-            float tex = fbm2(p.xz * 4.2) * 0.6 + fbm2(p.xz * 16.0) * 0.4;
-            vec3 albedo = mix(vec3(0.16, 0.165, 0.175), vec3(0.23, 0.235, 0.245), tex);
-            if (uLightMode == 1) albedo = vec3(mix(0.18, 0.24, tex));
-
-            float diffK = max(dot(N, keyDir), 0.0) * shKey;
-            float diffF = max(dot(N, fillDir), 0.0);
-            float diffR = max(dot(N, rimDir), 0.0);
-            vec3 Hk = normalize(keyDir + V);
-            float specK = ggxD(max(dot(N, Hk), 0.0), 0.58) * fresnelSchlick(max(dot(Hk, V), 0.0), 0.04) * 0.22 * shKey;
-            vec3 envD = evalStudioEnv(N, uLightMode) * 0.44 * ao;
-
-            col = albedo * (keyCol * diffK / PI + fillCol * diffF / PI * 0.55 + rimCol * diffR / PI * 0.35 + envD) + keyCol * specK;
-            float fade = smoothstep(3.8, 10.5, r);
-            vec3 bg = evalStudioEnv(vec3(rd.x, max(rd.y, 0.03), rd.z), uLightMode) * 0.84;
-            col = mix(col, bg, fade);
-        } else {
-            MapRes m = mapHero(p);
-
-            if (m.mat == 3 || m.mat == 4) {
-                bool isArch = (m.mat == 3);
-                vec3 rnd = isArch
-                    ? hash33(vec3(m.aux * 3.1 + 1.7, m.aux * 7.3 + 2.1, m.aux * 5.9))
-                    : hash33(m.cellId);
-
-                // Tactile rocky stone normal: multi-scale mineral grain + sedimentary micro-pitting
-                vec3 loc = p - m.centerW;
-                float mX = fbm2(loc.xy * 75.0 + rnd.xy * 14.0) - 0.5;
-                float mY = fbm2(loc.yz * 75.0 + rnd.yz * 14.0) - 0.5;
-                float grit = (vnoise2(loc.xz * 190.0 + rnd.zx * 23.0) - 0.5) * 0.65;
-                vec3 gN = normalize(N + vec3(mX + grit, mY - grit * 0.6, mX * 0.5 + grit * 0.5) * 0.28);
-
-                vec3 albedo = mineralGrainColor(rnd, isArch);
-                // Sedimentary stratification + fine mineral crystal speckling inside every stone
-                float strata = 0.5 + 0.5 * sin(dot(loc, normalize(rnd - 0.5 + vec3(0.01))) * 95.0 + fbm2(loc.xy * 36.0) * 3.0);
-                float speck = vnoise2(loc.xy * 185.0 + rnd.xy * 31.0);
-                float mineralTex = fbm2(p.xy * 32.0 + rnd.xy * 15.0);
-                albedo *= mix(0.82, 1.15, mineralTex) * mix(0.90, 1.10, strata);
-                albedo = mix(albedo, albedo * vec3(0.58, 0.55, 0.52), smoothstep(0.76, 0.92, speck) * 0.45);
-                // Hairline quartz mineral veins on ~30% of stones
-                if (rnd.z > 0.70) {
-                    float vein = smoothstep(0.0045, 0.0008, abs(loc.x * 0.7 - loc.y * 0.6 + 0.008 * sin(loc.z * 70.0)));
-                    albedo = mix(albedo, vec3(0.88, 0.85, 0.78), vein * 0.55);
-                }
-
-                if (isArch) {
-                    // Subtle chalky mineral-abrasion contact powder right at jammed stone-to-stone & wall friction cusps!
-                    float contactWear = smoothstep(0.72, 0.24, ao);
-                    albedo = mix(albedo, vec3(0.84, 0.76, 0.64), contactWear * 0.26);
-                }
-
-                if (uLightMode == 1) {
-                    albedo = vec3(mix(isArch ? 0.54 : 0.40, isArch ? 0.76 : 0.62, rnd.y) * mix(0.90, 1.10, strata));
-                }
-
-                float rough = mix(0.52, 0.76, rnd.z);
-                float totalAO = ao * mix(0.50, 1.04, m.crevice);
-
-                float diffK = orenNayar(gN, V, keyDir, rough) * shKey;
-                float diffF = orenNayar(gN, V, fillDir, rough);
-                float diffR = orenNayar(gN, V, rimDir, rough);
-
-                vec3 Hk = normalize(keyDir + V);
-                float specK = ggxD(max(dot(gN, Hk), 0.0), rough * 0.78) * fresnelSchlick(max(dot(Hk, V), 0.0), 0.045) * 0.24 * shKey;
-                // Subtle quartz micro-facet glints on crushed rock grains
-                float glint = pow(max(dot(gN, Hk), 0.0), 64.0) * smoothstep(0.68, 0.95, speck) * 0.55 * shKey;
-
-                float wrapK = max(0.0, (dot(N, keyDir) + 0.42) / 1.42);
-                vec3 bounceTint = (uLightMode == 1) ? vec3(0.42) : vec3(0.68, 0.46, 0.26);
-                vec3 multiBounce = bounceTint * albedo * (0.20 * wrapK * (0.4 + 0.6 * shKey) + 0.14 * ao);
-
-                vec3 envD = evalStudioEnv(gN, uLightMode) * 0.36 * totalAO;
-                vec3 envS = evalStudioEnv(reflect(-V, gN), uLightMode) * fresnelSchlick(max(dot(gN, V), 0.0), 0.04) * 0.20 * totalAO;
-
-                col = albedo * totalAO * (
-                    keyCol * diffK / PI +
-                    fillCol * diffF / PI * 0.56 +
-                    rimCol * diffR / PI * 0.40 +
-                    envD
-                );
-                col += multiBounce + keyCol * (specK + glint) + envS;
-
-                if (uLightMode == 3) {
-                    float rimF = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-                    col += vec3(0.95, 0.78, 0.55) * albedo * rimF * 0.55 * totalAO;
-                }
-            } else if (m.mat == 5) {
-                vec3 deepCol = (uLightMode == 1) ? vec3(0.11) : vec3(0.14, 0.10, 0.07);
-                col = deepCol * (0.45 + 0.55 * ao) * evalStudioEnv(N, uLightMode);
-            } else {
-                vec3 baseCol;
-                float metallic;
-                float rough;
-                if (m.mat == 1) {
-                    // Vertical grain-abrasion brush tracks along inner hopper walls + brushed gunmetal frame
-                    float brush = fbm2(vec2(p.x * 10.0 + p.z * 10.0, p.y * 55.0));
-                    float vScratch = vnoise2(vec2(p.x * 95.0, p.y * 8.0));
-                    baseCol = mix(vec3(0.13, 0.15, 0.175), vec3(0.22, 0.245, 0.275), brush * 0.7 + vScratch * 0.3);
-                    float innerDust = smoothstep(0.08, -0.02, abs(p.x) - hopperInnerHalfX(p.y)) * smoothstep(THROAT_Y - 0.14, THROAT_Y + 0.35, p.y);
-                    // Subtle warm sandstone dust trail on the rear back-wall directly behind the open throat
-                    float throatGlow = smoothstep(0.36, 0.0, abs(p.x)) * smoothstep(0.32, 0.0, abs(p.y - THROAT_Y));
-                    baseCol = mix(baseCol, vec3(0.40, 0.34, 0.27), (innerDust * 0.30 + throatGlow * 0.14));
-                    metallic = mix(0.78, 0.36, innerDust * 0.5);
-                    rough = mix(0.32, 0.52, brush);
-                    if (uLightMode == 1) baseCol = vec3(mix(0.19, 0.29, brush));
-                } else {
-                    // Machined satin brass cutaway trim with engraved millimeter scale ticks near throat!
-                    float brush = vnoise2(p.xy * 65.0);
-                    baseCol = mix(vec3(0.68, 0.51, 0.23), vec3(0.82, 0.64, 0.33), brush);
-                    float tick = smoothstep(0.006, 0.001, abs(fract(p.y * 12.0) - 0.5) / 12.0) * step(p.y, THROAT_Y + 0.72) * step(THROAT_Y - 0.04, p.y);
-                    baseCol = mix(baseCol, vec3(0.24, 0.18, 0.09), tick * 0.55);
-                    metallic = 0.88;
-                    rough = 0.25;
-                    if (uLightMode == 1) baseCol = vec3(mix(0.58, 0.28, tick * 0.55));
-                }
-
-                vec3 F0 = mix(vec3(0.04), baseCol, metallic);
-                vec3 Hk = normalize(keyDir + V);
-                vec3 Hr = normalize(rimDir + V);
-                float NdotK = max(dot(N, keyDir), 0.0);
-                float NdotF = max(dot(N, fillDir), 0.0);
-                float NdotR = max(dot(N, rimDir), 0.0);
-
-                vec3 Fk = F0 + (1.0 - F0) * pow(clamp(1.0 - max(dot(Hk, V), 0.0), 0.0, 1.0), 5.0);
-                vec3 specK = ggxD(max(dot(N, Hk), 0.0), rough) * Fk * 0.36 * NdotK * shKey;
-                vec3 specR = ggxD(max(dot(N, Hr), 0.0), rough + 0.06) * F0 * 0.26 * NdotR;
-
-                vec3 diffCol = baseCol * (1.0 - metallic);
-                vec3 envD = evalStudioEnv(N, uLightMode) * 0.42 * ao;
-                vec3 Fenv = F0 + (1.0 - F0) * pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 5.0);
-                vec3 envS = evalStudioEnv(reflect(-V, N), uLightMode) * Fenv * (1.0 - rough * 0.62) * 0.72 * ao;
-
-                col = diffCol * (
-                    keyCol * NdotK * shKey / PI +
-                    fillCol * NdotF / PI * 0.55 +
-                    rimCol * NdotR / PI * 0.38 +
-                    envD
-                );
-                col += keyCol * specK + rimCol * specR + envS;
-            }
-        }
-    }
-
-    col *= 1.02;
-    col = acesToneMap(col);
-
-    vec2 q = gl_FragCoord.xy / uResolution.xy;
-    float vig = 0.89 + 0.11 * pow(max(16.0 * q.x * q.y * (1.0 - q.x) * (1.0 - q.y), 1e-6), 0.16);
-    col *= vig;
-
-    col = pow(max(col, 0.0), vec3(1.0 / 2.2));
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
-    }
-
-    fragColor = vec4(col, 1.0);
+void main(){
+ vec2 p=gl_FragCoord.xy-.5*uResolution;
+ float scale=min(uResolution.x*.81,uResolution.y);
+ vec3 c=.5*(render((p+vec2(.24,.13))/scale)+render((p-vec2(.24,.13))/scale));
+ c+=.0025;
+ c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+ c=pow(c,vec3(.454545));
+ if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+ fragColor=vec4(c,1);
 }

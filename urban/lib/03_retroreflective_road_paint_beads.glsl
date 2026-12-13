@@ -1,4 +1,7 @@
 #version 300 es
+// Urban 03 | Road marking, optical test coupon
+// Hoskins hash, Narkowicz ACES fit, Quilez distance blends and normal stencil.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-urban-lib-03-retroreflective-road-paint-beads
 precision highp float;
 precision highp int;
 
@@ -14,11 +17,11 @@ out vec4 fragColor;
 // Constants & Hashing
 // -----------------------------------------------------------------------------
 const float PI = 3.14159265359;
-const float COUPON_H = 0.24;
-const vec2 COUPON_HALF = vec2(0.92, 0.62);
-const float STRIPE_ANGLE = 0.24; // ~13.8 deg diagonal across coupon
-const float STRIPE_HALF_W = 0.175;
-const float STRIPE_THICK = 0.024;
+const float COUPON_H = 0.156;
+const vec2 COUPON_HALF = vec2(0.61, 0.445);
+const float STRIPE_ANGLE = 0.16;
+const float STRIPE_HALF_W = 0.154;
+const float STRIPE_THICK = 0.016;
 
 float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -102,302 +105,6 @@ float smax(float a, float b, float k) {
 }
 
 // -----------------------------------------------------------------------------
-// Coordinate Helpers: Stripe Frame & Asphalt Surface Height
-// -----------------------------------------------------------------------------
-vec2 toStripeUV(vec2 xz) {
-    return rot2(STRIPE_ANGLE) * xz;
-}
-
-// Organic molten edge distance to thermoplastic stripe (< 0 inside stripe)
-float stripeEdgeDist(vec2 uv) {
-    float wobble = (valueNoise(vec2(uv.y * 9.5, 2.3)) - 0.5) * 0.014
-                 + (valueNoise(vec2(uv.y * 28.0, 9.1)) - 0.5) * 0.004;
-    return abs(uv.x) - (STRIPE_HALF_W + wobble);
-}
-
-// Asphalt aggregate micro-height (evaluated cheaply for SDF & shading)
-vec3 evalAsphaltTop(vec2 xz) {
-    vec3 vCoarse = voronoi(xz * 15.0);
-    vec3 vFine = voronoi(xz * 36.0 + vec2(4.2, 8.7));
-    float grit = valueNoise(xz * 85.0);
-
-    // Crushed stone tops are plateaued, crevices between stones dip down
-    float stoneMask = smoothstep(0.03, 0.16, vCoarse.y);
-    float fineMask = smoothstep(0.03, 0.18, vFine.y);
-    float h = stoneMask * (0.55 + 0.35 * vCoarse.z)
-            + fineMask * 0.22 * (0.4 + 0.6 * vFine.z)
-            + grit * 0.10;
-    // Returns (height in [0..1], stoneMask, stoneID)
-    return vec3(clamp(h, 0.0, 1.0), stoneMask, vCoarse.z);
-}
-
-// Raised thermoplastic surface height at stripe UV
-float evalStripeHeight(vec2 uv, float edgeDist, float asphaltH) {
-    // Smooth molten meniscus profile: thick rounded lip + slight pillow crown
-    float inside = smoothstep(0.012, -0.018, edgeDist);
-    float edgeBead = exp(-pow((edgeDist + 0.016) / 0.016, 2.0)) * 0.0035;
-    float screedWave = (valueNoise(vec2(uv.x * 48.0, uv.y * 5.0)) - 0.5) * 0.0018;
-    float macroUndul = (valueNoise(uv * 8.0) - 0.5) * 0.0022;
-    // Paint bridges over asphalt pockets, conforming slightly (~30%) to coarse bumps
-    float baseH = COUPON_H + (asphaltH - 0.5) * 0.004;
-    return baseH + inside * (STRIPE_THICK + edgeBead + screedWave + macroUndul);
-}
-
-// -----------------------------------------------------------------------------
-// Spherical Glass Retroreflective Bead Field (2 SDF Layers)
-// -----------------------------------------------------------------------------
-struct BeadHit {
-    float dist;
-    vec3 center;
-    float radius;
-    float id;
-    float embed; // fraction embedded (0.52..0.68)
-};
-
-// Evaluates nearest spherical glass bead in a jittered grid layer
-BeadHit evalBeadLayer(vec3 p, vec2 uv, float cellSize, float rMin, float rMax, float density, float seedOffset, float baseTopY) {
-    BeadHit bh;
-    bh.dist = 1e5;
-    bh.center = vec3(0.0);
-    bh.radius = rMin;
-    bh.id = 0.0;
-    bh.embed = 0.58;
-
-    vec2 g = uv / cellSize;
-    vec2 cell = floor(g);
-    vec2 f = fract(g);
-
-    // Check 3x3 neighborhood so adjacent spheres never clip at cell boundaries
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            vec2 off = vec2(float(i), float(j));
-            vec2 cid = cell + off;
-            vec3 rnd = hash32(cid + vec2(seedOffset, seedOffset * 1.73));
-
-            // Jitter kept well inside cell so spheres don't overlap excessively
-            vec2 beadUV = (cid + 0.18 + 0.64 * rnd.xy) * cellSize;
-            float eDist = stripeEdgeDist(beadUV);
-
-            // Most beads sit on the yellow stripe; a small fraction spill onto adjacent asphalt
-            bool onStripe = (eDist < -0.006);
-            bool stray = (eDist >= -0.006 && eDist < 0.055 && rnd.z < 0.10);
-            if (!onStripe && !stray) continue;
-            if (onStripe && rnd.z > density) continue;
-
-            // Keep beads inside coupon top bevel perimeter
-            vec2 beadXZ = rot2(-STRIPE_ANGLE) * beadUV;
-            if (abs(beadXZ.x) > COUPON_HALF.x - 0.048 || abs(beadXZ.y) > COUPON_HALF.y - 0.048) {
-                continue;
-            }
-
-            float rad = mix(rMin, rMax, hash12(cid + vec2(seedOffset * 3.1, 19.4)));
-            float embed = mix(0.50, 0.66, hash12(cid + vec2(7.7, seedOffset * 2.3)));
-
-            float surfaceY;
-            if (onStripe) {
-                surfaceY = baseTopY;
-            } else {
-                // Stray bead resting on asphalt
-                surfaceY = COUPON_H - 0.001;
-                embed = 0.38;
-            }
-
-            // Center Y placed so (1 - embed) of diameter protrudes above paint
-            // If embed = 0.58, center is at surfaceY - (0.58 - 0.5)*2*rad = surfaceY - 0.16*rad
-            float cy = surfaceY - (embed - 0.5) * 2.0 * rad;
-            vec3 bc = vec3(beadXZ.x, cy, beadXZ.y);
-            float d = length(p - bc) - rad;
-            if (d < bh.dist) {
-                bh.dist = d;
-                bh.center = bc;
-                bh.radius = rad;
-                bh.id = hash12(cid + vec2(seedOffset + 41.2, 11.9));
-                bh.embed = embed;
-            }
-        }
-    }
-    return bh;
-}
-
-// -----------------------------------------------------------------------------
-// Hero SDF: Bevel-Cut Asphalt Coupon + Raised Thermoplastic Stripe + Glass Beads
-// -----------------------------------------------------------------------------
-float sdCouponBase(vec3 p) {
-    // Centered at y = COUPON_H * 0.5, resting cleanly on y = 0.0
-    vec3 q = p - vec3(0.0, COUPON_H * 0.5, 0.0);
-    vec3 b = vec3(COUPON_HALF.x, COUPON_H * 0.5, COUPON_HALF.y);
-    float r = 0.006;
-    vec3 d = abs(q) - (b - r);
-    float dBox = length(max(d, 0.0)) + min(max(d.x, max(d.y, d.z)), 0.0) - r;
-
-    // 45-degree museum saw-cut bevel around top perimeter (bevel width ~0.036)
-    float bevelW = 0.036;
-    float edgeX = abs(p.x) - (COUPON_HALF.x - bevelW);
-    float edgeZ = abs(p.z) - (COUPON_HALF.y - bevelW);
-    float dBevel = (p.y - COUPON_H + max(edgeX, edgeZ)) * 0.70710678;
-
-    // Slight crisp chamfer on bottom contact edge so it grounds naturally without sharp aliasing
-    float dBotBevel = (-p.y + max(abs(p.x) - (COUPON_HALF.x - 0.008), abs(p.z) - (COUPON_HALF.y - 0.008))) * 0.70710678;
-
-    float dCut = smax(dBox, dBevel, 0.005);
-    dCut = smax(dCut, dBotBevel, 0.003);
-    return dCut;
-}
-
-float mapHero(vec3 p) {
-    // Bounding box early-out for speed
-    vec3 qB = abs(p - vec3(0.0, COUPON_H * 0.55, 0.0)) - vec3(COUPON_HALF.x + 0.08, COUPON_H * 0.65 + 0.08, COUPON_HALF.y + 0.08);
-    float dBound = length(max(qB, 0.0)) + min(max(qB.x, max(qB.y, qB.z)), 0.0);
-    if (dBound > 0.08) return dBound + 0.02;
-
-    float dCoupon = sdCouponBase(p);
-
-    // Asphalt relief: strongest on top face, lighter sliced-aggregate micro-relief on sawn sides
-    float topMask = smoothstep(COUPON_H - 0.045, COUPON_H - 0.005, p.y);
-    vec3 asp = evalAsphaltTop(p.xz);
-    float sidePits = voronoi(vec2(p.x + p.z, p.y) * 22.0).y;
-    float sideDisp = (smoothstep(0.04, 0.18, sidePits) - 0.75) * 0.0035;
-    float topDisp = (asp.x - 0.55) * 0.011;
-    dCoupon -= mix(sideDisp, topDisp, topMask);
-
-    // Raised molten thermoplastic road stripe on top of coupon
-    vec2 uv = toStripeUV(p.xz);
-    float eDist = stripeEdgeDist(uv);
-    float dHero = dCoupon;
-
-    if (p.y > COUPON_H - 0.05 && eDist < 0.09) {
-        float stripeY = evalStripeHeight(uv, eDist, asp.x);
-
-        // Extruded molten stripe slab clipped neatly to coupon top perimeter
-        float clipX = abs(p.x) - (COUPON_HALF.x - 0.032);
-        float clipZ = abs(p.z) - (COUPON_HALF.y - 0.032);
-        float dClip = max(clipX, clipZ);
-
-        float dStripeXZ = smax(eDist, dClip, 0.008);
-        float dStripeY = p.y - stripeY;
-        float dStripeBot = (COUPON_H - 0.012) - p.y;
-
-        vec2 w = vec2(dStripeXZ, max(dStripeY, dStripeBot));
-        float dStripe = length(max(w, 0.0)) + min(max(w.x, w.y), 0.0) - 0.004;
-
-        dHero = smin(dCoupon, dStripe, 0.005);
-
-        // Physically embedded spherical glass beads near the top surface
-        if (p.y > COUPON_H - 0.02 && p.y < COUPON_H + STRIPE_THICK + 0.035) {
-            float approxTop = COUPON_H + STRIPE_THICK + 0.001;
-            BeadHit b1 = evalBeadLayer(p, uv, 0.034, 0.0072, 0.0108, 0.86, 1.0, approxTop);
-            BeadHit b2 = evalBeadLayer(p, uv, 0.022, 0.0044, 0.0068, 0.78, 17.5, approxTop);
-            float dBeads = min(b1.dist, b2.dist);
-            // Crisp join so each glass sphere retains its true spherical meniscus
-            dHero = smin(dHero, dBeads, 0.0012);
-        }
-    }
-
-    return dHero * 0.75;
-}
-
-float mapScene(vec3 p) {
-    return min(p.y, mapHero(p));
-}
-
-// -----------------------------------------------------------------------------
-// Normals, Soft Shadow & AO (Zero-Bug Rules Enforced)
-// -----------------------------------------------------------------------------
-// Unit-weight tetrahedral normals
-vec3 calcHeroNormal(vec3 p) {
-    const float e = 0.00045;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapHero(p + k.xyy * e) +
-        k.yyx * mapHero(p + k.yyx * e) +
-        k.yxy * mapHero(p + k.yxy * e) +
-        k.xxx * mapHero(p + k.xxx * e)
-    );
-}
-
-// Clean hero-only soft shadow: res = min(res, k*h/t), no ph, bias p+N*0.014, tMin=0.025, step max(h,0.015)
-float calcSoftShadow(vec3 ro, vec3 rd, float tMax, float k) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 48; i++) {
-        float h = mapHero(ro + rd * t);
-        if (h < 0.0006) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > tMax) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.012 + 0.032 * float(i);
-        float d = mapScene(p + n * h);
-        occ += (h - d) * sca;
-        sca *= 0.72;
-    }
-    return clamp(1.0 - 2.6 * occ, 0.15, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// Studio Sky with Softboxes + Negative-Fill Flags
-// -----------------------------------------------------------------------------
-vec3 sampleStudioSky(vec3 dir, int mode) {
-    vec3 d = normalize(dir);
-    float up = clamp(d.y, -1.0, 1.0);
-
-    // Base studio cyclorama gradient
-    vec3 baseCol;
-    if (mode == 1) {
-        // Pure neutral grayscale studio
-        baseCol = mix(vec3(0.085), vec3(0.24), smoothstep(-0.1, 0.85, up));
-    } else if (mode == 2) {
-        // Grazing: darker overhead so raking light dominates
-        baseCol = mix(vec3(0.045, 0.048, 0.056), vec3(0.14, 0.15, 0.17), smoothstep(-0.1, 0.85, up));
-    } else if (mode == 3) {
-        // Backlit: moody front, luminous rear horizon
-        baseCol = mix(vec3(0.040, 0.044, 0.052), vec3(0.13, 0.14, 0.165), smoothstep(-0.1, 0.85, up));
-    } else {
-        // Hero: cool-neutral photographic studio sweep
-        baseCol = mix(vec3(0.068, 0.072, 0.082), vec3(0.20, 0.215, 0.24), smoothstep(-0.1, 0.85, up));
-    }
-
-    // Overhead main studio softbox
-    vec3 sbDir1 = normalize(vec3(-0.35, 0.88, 0.32));
-    float sb1 = smoothstep(0.76, 0.93, dot(d, sbDir1));
-    // Side fill softbox (rectangular feel via axis-aligned window)
-    float sb2 = smoothstep(0.55, 0.78, d.x) * smoothstep(0.10, 0.35, d.y) * smoothstep(0.82, 0.55, d.y) * smoothstep(0.72, 0.45, abs(d.z));
-    // Rear rim strip softbox
-    float sb3 = smoothstep(0.52, 0.82, -d.z) * smoothstep(0.18, 0.42, d.y) * smoothstep(0.78, 0.52, d.y);
-
-    // Negative-fill black flags (carve crisp contrast bands into glass beads & paint sheen)
-    float negFlagL = smoothstep(0.42, 0.70, -d.x) * smoothstep(-0.05, 0.15, d.y) * smoothstep(0.62, 0.35, d.y) * smoothstep(0.65, 0.35, abs(d.z));
-    float negFlagF = smoothstep(0.55, 0.82, d.z) * smoothstep(0.0, 0.18, d.y) * smoothstep(0.48, 0.25, d.y);
-
-    vec3 cKey = (mode == 1) ? vec3(1.0) : vec3(1.04, 0.99, 0.93);
-    vec3 cFill = (mode == 1) ? vec3(0.85) : vec3(0.80, 0.88, 1.02);
-    vec3 cRim = (mode == 1) ? vec3(0.95) : vec3(1.02, 0.97, 0.90);
-
-    float kMult = (mode == 2) ? 0.55 : (mode == 3 ? 0.45 : 1.0);
-    float rMult = (mode == 3) ? 2.4 : 0.75;
-
-    vec3 col = baseCol;
-    col += cKey * sb1 * 1.45 * kMult;
-    col += cFill * sb2 * 0.85 * kMult;
-    col += cRim * sb3 * 0.95 * rMult;
-
-    // Apply negative-fill flags
-    col *= (1.0 - 0.72 * negFlagL);
-    col *= (1.0 - 0.55 * negFlagF);
-
-    return max(col, vec3(0.012));
-}
-
-// -----------------------------------------------------------------------------
-// PBR Helpers (GGX Specular + Schlick Fresnel)
-// -----------------------------------------------------------------------------
 float D_GGX(float NdotH, float rough) {
     float a = rough * rough;
     float a2 = a * a;
@@ -444,436 +151,200 @@ vec3 acesToneMap(vec3 x) {
     const float e = 0.14;
     vec3 m = (x * (a * x + b)) / (x * (c * x + d) + e);
     // Smooth highlight rolloff asymptoting below ~0.91 linear (~244/255 sRGB)
-    m = m / (1.0 + max(m - 0.72, 0.0) * 0.95);
+    m = m / (1.0 + max(m - 0.80, 0.0) * 0.55);
     return clamp(m, 0.0, 0.915);
 }
 
 // -----------------------------------------------------------------------------
-// Lighting Rig Setup
-// -----------------------------------------------------------------------------
-struct LightRig {
-    vec3 keyDir;
-    vec3 keyCol;
-    vec3 fillDir;
-    vec3 fillCol;
-    vec3 rimDir;
-    vec3 rimCol;
-    float keyShadowK;
-};
-
-LightRig getLightRig(int mode) {
-    LightRig lr;
-    if (mode == 1) {
-        // Pure neutral grayscale
-        lr.keyDir = normalize(vec3(-0.62, 0.72, 0.52));
-        lr.keyCol = vec3(2.45);
-        lr.fillDir = normalize(vec3(0.75, 0.42, 0.35));
-        lr.fillCol = vec3(0.72);
-        lr.rimDir = normalize(vec3(0.18, 0.48, -0.86));
-        lr.rimCol = vec3(1.15);
-        lr.keyShadowK = 8.0;
-    } else if (mode == 2) {
-        // Grazing raking side light
-        lr.keyDir = normalize(vec3(-0.94, 0.24, 0.24));
-        lr.keyCol = vec3(3.15, 2.88, 2.55);
-        lr.fillDir = normalize(vec3(0.72, 0.55, 0.42));
-        lr.fillCol = vec3(0.45, 0.52, 0.64);
-        lr.rimDir = normalize(vec3(0.45, 0.28, -0.84));
-        lr.rimCol = vec3(0.95, 0.92, 0.88);
-        lr.keyShadowK = 12.0;
-    } else if (mode == 3) {
-        // Backlit rim showcase
-        lr.keyDir = normalize(vec3(-0.22, 0.46, -0.86));
-        lr.keyCol = vec3(3.30, 3.05, 2.72);
-        lr.fillDir = normalize(vec3(0.65, 0.55, 0.52));
-        lr.fillCol = vec3(0.48, 0.54, 0.66);
-        lr.rimDir = normalize(vec3(0.58, 0.38, -0.72));
-        lr.rimCol = vec3(1.55, 1.48, 1.38);
-        lr.keyShadowK = 9.0;
-    } else {
-        // Hero studio lighting
-        lr.keyDir = normalize(vec3(-0.58, 0.74, 0.52));
-        lr.keyCol = vec3(2.60, 2.46, 2.28);
-        lr.fillDir = normalize(vec3(0.78, 0.44, 0.38));
-        lr.fillCol = vec3(0.62, 0.72, 0.88);
-        lr.rimDir = normalize(vec3(0.24, 0.48, -0.84));
-        lr.rimCol = vec3(1.22, 1.18, 1.12);
-        lr.keyShadowK = 8.5;
-    }
-    return lr;
+// Two grades of fractured aggregate. Fine chips fill voids between coarse chips.
+vec3 rock(vec2 p){
+    vec2 q=p+.005*vec2(valueNoise(p*138.),valueNoise(p*117.+8.));
+    vec3 a=voronoi(q*29.), b=voronoi(rot2(.7)*q*79.);
+    float coarse=smoothstep(.035,.20,a.y-.22*a.x+.08*a.z);
+    float fine=smoothstep(.025,.21,b.y-.12*b.x);
+    float h=mix(.44*fine,.51+.38*a.z,coarse);
+    return vec3(h,mix(b.z,a.z,coarse),coarse+.72*fine*(1.-coarse));
 }
-
-// -----------------------------------------------------------------------------
-// Main Raymarch & Physically-Based Retroreflective Shading
-// -----------------------------------------------------------------------------
-void main() {
-    vec2 uvFrag = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera framing: uCamMode 0 = Hero, 1 = ~2.5x Macro
-    vec3 ro, ta;
-    float camLens;
-    float sway = sin(uTime * 0.22) * 0.035;
-
-    if (uCamMode == 1) {
-        // ~2.5x Macro: focused right on the raised yellow stripe edge + glass bead cluster
-        ro = vec3(0.32 + sway * 0.4, 0.42, 0.48);
-        ta = vec3(0.08, 0.252, 0.03);
-        camLens = 2.65;
-    } else {
-        // Hero 3/4 studio framing
-        ro = vec3(1.38 + sway, 1.16, 1.66);
-        ta = vec3(0.0, 0.13, 0.0);
-        camLens = 2.10;
+float edge(vec2 p){
+    vec2 q=rot2(STRIPE_ANGLE)*p;
+    float w=STRIPE_HALF_W+.010*(valueNoise(q*22.)-.5)+.004*(valueNoise(q*120.)-.5);
+    return smax(abs(q.x)-w,abs(p.y)-.428,.009);
+}
+float film(vec2 p){
+    vec2 q=rot2(STRIPE_ANGLE)*p;
+    return COUPON_H+STRIPE_THICK+.0016*(valueNoise(q*vec2(76.,12.))-.5)
+         +.002*(valueNoise(q*16.)-.5)+.00045*(valueNoise(q*218.)-.5);
+}
+float sqEdge(float x){return x*x*51000.;}
+vec2 scene(vec3 p){
+    vec2 q=abs(p.xz)-COUPON_HALF;
+    float side=smax(q.x,q.y,.006);
+    float y=p.y-COUPON_H;
+    float base=smax(side,-p.y,.007);
+    if(y<-.028)return vec2(base,0.);
+    float h=.008*(rock(p.xz).x-.5)+.002*(valueNoise(p.xz*270.)-.5);
+    float d=smax(base,max(y-h,(side+y+.012-h*.52)*.7071),.003);
+    if(abs(p.x)<.25 && y>-.014){
+        float e=edge(p.xz);
+        float cap=film(p.xz)+.0012*exp(-sqEdge(e+.009));
+        float paint=smax(e-.006*smoothstep(0.,.018,cap-p.y),p.y-cap,.011);
+        if(paint<d)return vec2(paint,1.);
     }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uvFrag.x * cu + uvFrag.y * cv + camLens * cw);
-
-    // Raymarch scene
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    for (int i = 0; i < 128; i++) {
-        vec3 p = ro + rd * t;
-        float d = mapScene(p);
-        if (d < 0.0005) {
-            hit = true;
-            break;
+    return vec2(d,0.);
+}
+vec3 normalAt(vec3 p){
+    const vec2 k=vec2(1.,-1.);
+    float e=uCamMode==1?.00032:.0006;
+    return normalize(k.xyy*scene(p+k.xyy*e).x+k.yyx*scene(p+k.yyx*e).x+
+                     k.yxy*scene(p+k.yxy*e).x+k.xxx*scene(p+k.xxx*e).x);
+}
+float shadow(vec3 p,vec3 l){
+    float t=.002,vis=1.;
+    for(int i=0;i<42;i++){
+        vec3 a=p+l*t;
+        if(a.y>.18)break;
+        float d=scene(a).x;
+        vis=min(vis,6.*d/t);
+        if(vis<.01)break;
+        t+=max(.001,d*.78);
+    }
+    return clamp(vis,0.,1.);
+}
+float sq(float x){return x*x;}
+const float pitch=.0145;
+vec2 site(vec2 id){return id+.09+.82*hash22(id+12.86);}
+// Each disk fits inside its nearest-neighbour half distance.
+float radius(vec2 id,vec2 c){
+    float r=.19+.26*hash12(id+81.);
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        if(i==0 && j==0)continue;
+        r=min(r,.487*length(c-site(id+vec2(i,j))));
+    }
+    return r*pitch;
+}
+vec3 glass(vec3 n,vec3 v,vec3 l,float energy,float id){
+    float nv=max(0.,dot(n,v));
+    vec3 r=reflect(-v,n);
+    vec3 thru=refract(-v,n,1./1.68);
+    vec3 rear=n-2.*dot(n,thru)*thru;
+    float focus=exp(-13.*max(0.,1.+dot(rear,l)));
+    float pupil=smoothstep(.09,.64,nv);
+    vec3 amber=vec3(.92,.43,.038);
+    vec3 backing=amber*(.014+.14*pupil+.72*focus)*(.45+.55*n.y);
+    vec3 env=mix(amber*.18,vec3(.018,.034,.068),smoothstep(-.3,.04,r.y));
+    env+=vec3(.64,.83,1.)*smoothstep(.66,.82,r.y);
+    env+=vec3(1.,.96,.82)*12.*smoothstep(.94,.99,dot(r,l));
+    env+=vec3(.68,.84,1.)*8.*smoothstep(.86,.94,-r.z)*smoothstep(.05,.18,r.y);
+    // A bright band of yellow binder is visible around the internal pupil.
+    backing+=amber*.36*exp(-sq((nv-.59)*8.))*smoothstep(.1,.7,n.y);
+    env+=vec3(.52,.79,1.)*3.7*smoothstep(.9,.97,r.x)*smoothstep(.0,.25,r.y);
+    vec3 f=F_Schlick(nv,vec3(.064));
+    // Finite entrance aperture: suppress marginal rays lost to the paint collar.
+    float aperture=smoothstep(.05,.82,n.y)*pow(nv,8.);
+    // The scanning lamp pivots close to the lens. Compare its axis to
+    // both the observer direction and the refracted backing point.
+    float swing=sin(2.*PI*(fract(uTime/3.)-.4));
+    vec3 lamp=normalize(v+vec3(.073,.0,-.043)*swing);
+    float alignment=exp(-160.*max(0.,1.-dot(lamp,v)));
+    float returnGain=energy*alignment*exp(-max(0.,1.+dot(rear,lamp))*94.)*(.23+id)*aperture;
+    return mix(backing+vec3(1.,.8,.46)*returnGain*pupil,env,f);
+}
+vec3 shade(vec2 uv){
+    bool macro=uCamMode==1;
+    vec3 target=macro?vec3(.098,.171,.026):vec3(0.,.021,0.);
+    vec3 view=normalize(macro?vec3(.42,.69,.8):vec3(.58,.86,.91));
+    vec3 side=normalize(cross(vec3(0,1,0),view));
+    vec3 up=cross(view,side);
+    vec3 ro=target+view*(macro?.85:3.55);
+    vec3 rd=normalize(-view+(side*uv.x+up*uv.y)*(macro?.265:.356));
+    vec3 v=-rd;
+    float phase=2.*PI*(fract(uTime/3.)-.4);
+    float sweep=sin(phase);
+    vec3 l=normalize(vec3(-.68,.89,.26));
+    if(uLightMode==2)l=normalize(vec3(-1.,.22,.16));
+    if(uLightMode==3)l=normalize(vec3(.12,.42,-1.));
+    vec3 key=vec3(2.,1.81,1.56);
+    vec3 rim=normalize(vec3(.17,.48,-1.));
+    float t=(.184-ro.y)/rd.y;
+    float floorT=-ro.y/rd.y;
+    vec2 hit=vec2(1.);
+    for(int i=0;i<100;i++){
+        if(t>=floorT)break;
+        hit=scene(ro+t*rd);
+        if(hit.x<.000055)break;
+        t+=hit.x*.48;
+    }
+    bool floorHit=t>=floorT || hit.x>.00006;
+    vec3 p=ro+rd*(floorHit?floorT:t);
+    vec3 n=floorHit?vec3(0,1,0):normalAt(p);
+    float sh=shadow(p+.0012*n,l);
+    float dist=length(max(abs(p.xz)-COUPON_HALF,0.));
+    vec2 q=rot2(STRIPE_ANGLE)*p.xz;
+    float beam=exp(-sq((q.y-.50*sweep)/.152)-sq(q.x/.41));
+    float open=clamp(uOpen,0.,1.);
+    float intensity=mix(beam,.8+.65*beam,open);
+    if(uLightMode==1)intensity*=.18;
+    if(floorHit){
+        float pool=exp(-1.55*dot(p.xz+vec2(.42,-.32),p.xz+vec2(.42,-.32)));
+        float ao=.18+.82*smoothstep(0.,.19,dist);
+        return vec3(.038,.049,.062)*(.44+pool*1.6)*ao*(.26+.74*sh)*(.87+.2*fbm2(p.xz*18.)+.12*valueNoise(p.xz*590.));
+    }
+    vec3 albedo;
+    float rough,ao=1.;
+    if(hit.y<.5){
+        bool cut=p.y<.145;
+        vec2 st=cut?vec2(p.x+p.z,p.y):p.xz;
+        vec3 a=rock(st);
+        float grain=fbm2(st*170.)+.35*(valueNoise(st*649.)-.5);
+        vec3 stone=mix(vec3(.023,.026,.03),vec3(.12,.117,.11),a.y*a.y);
+        if(a.y>.92)stone*=vec3(1.22,1.06,.92);
+        albedo=mix(vec3(.013,.015,.019),stone,a.z)*(.36+1.35*grain);
+        if(cut)albedo*=1.65;
+        ao=(cut?.8:.5+.5*a.x)*smoothstep(-.045,.048,p.y);
+        rough=.69-.18*a.z;
+        n=normalize(n+.25*(hash32(floor(st*880.))-.5));
+    }else{
+        float grain=fbm2(q*177.);
+        albedo=vec3(.76,.328,.008)*(.64+.56*grain+.14*valueNoise(q*910.));
+        rough=.34+.22*grain;
+        n=normalize(n+.095*(hash32(floor(q*1190.))-.5));
+        // Intersect spherical caps exactly, using the paint hit as a local origin.
+        float nearT=0.,seed=0.;
+        vec3 gn=vec3(0.);
+        vec2 cell=floor(p.xz/pitch);
+        for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+            vec2 id=cell+vec2(i,j);
+            vec2 c=site(id);
+            vec2 pos=c*pitch;
+            float h=hash12(id+4.39);
+            if(h<.11 || edge(pos)>-.018)continue;
+            float r=radius(id,c);
+            vec3 oc=p-vec3(pos.x,film(pos)-(.045+.23*h)*r,pos.y);
+            float b=dot(oc,rd),disc=b*b-dot(oc,oc)+r*r;
+            if(disc>0.){
+                float s=-b-sqrt(disc);
+                if(s<nearT){nearT=s;gn=normalize(oc+s*rd);seed=h;}
+            }
+            float gap=length(oc.xz)/r;
+            ao=min(ao,.26+.74*smoothstep(.91,1.44,gap));
+            float shadeGap=length(oc.xz+.53*r*l.xz)/r;
+            ao=min(ao,.57+.43*smoothstep(.82,1.28,shadeGap));
         }
-        t += d;
-        if (t > tMax) break;
+        if(nearT<0.)return glass(gn,v,l,3.8*intensity,seed);
     }
-
-    // Compute screen-space stripe UV derivative unconditionally for clean fwidth AA
-    vec3 pHit = ro + rd * (hit ? t : 5.0);
-    vec2 stripeUV = toStripeUV(pHit.xz);
-    vec2 fwStripe = fwidth(stripeUV);
-    float pixelFootprint = max(length(fwStripe), 0.0002);
-
-    LightRig lr = getLightRig(uLightMode);
-    float beamOn = clamp(uOpen, 0.0, 1.0);
-    vec3 col;
-
-    if (!hit) {
-        col = sampleStudioSky(rd, uLightMode);
-    } else {
-        vec3 p = pHit;
-        vec3 V = -rd;
-        float dHero = mapHero(p);
-        bool isBench = (p.y <= dHero + 0.001);
-
-        // Coaxial / near-camera headlight vector (slight realistic driver-eye offset)
-        vec3 headOrigin = ro + cu * 0.045 - cv * 0.025;
-        vec3 L_head = normalize(headOrigin - p);
-        float headBeamSpot = smoothstep(0.84, 0.985, dot(-L_head, cw));
-        vec3 headLightCol = (uLightMode == 1)
-            ? vec3(1.25)
-            : vec3(1.35, 1.28, 1.14);
-
-        if (isBench) {
-            // Grounded studio bench surface
-            vec3 N = vec3(0.0, 1.0, 0.0);
-            float benchGrain = fbm2(p.xz * 12.0) * 0.018 + (valueNoise(p.xz * 64.0) - 0.5) * 0.006;
-            vec3 benchAlbedo = (uLightMode == 1)
-                ? vec3(0.145 + benchGrain)
-                : vec3(0.135, 0.140, 0.150) + benchGrain;
-            float benchRough = 0.56;
-            vec3 benchF0 = vec3(0.035);
-
-            // Fade bench smoothly into distant studio sweep
-            float radialDist = length(p.xz);
-            float sweepFade = smoothstep(2.6, 8.5, radialDist);
-
-            float shKey = calcSoftShadow(p + N * 0.014, lr.keyDir, 4.5, lr.keyShadowK);
-            float shRim = calcSoftShadow(p + N * 0.014, lr.rimDir, 4.5, 6.0);
-            float ao = calcAO(p, N);
-
-            vec3 direct = evalDirectPBR(N, V, lr.keyDir, lr.keyCol, benchAlbedo, benchRough, benchF0) * shKey;
-            direct += evalDirectPBR(N, V, lr.fillDir, lr.fillCol, benchAlbedo, benchRough, benchF0);
-            direct += evalDirectPBR(N, V, lr.rimDir, lr.rimCol, benchAlbedo, benchRough, benchF0) * (0.35 + 0.65 * shRim);
-
-            // Subtle headlight spill on bench when uOpen > 0
-            if (beamOn > 0.001) {
-                float shHead = calcSoftShadow(p + N * 0.014, L_head, 4.0, 7.0);
-                direct += evalDirectPBR(N, V, L_head, headLightCol * 0.42 * beamOn * headBeamSpot, benchAlbedo, benchRough, benchF0) * shHead;
-            }
-
-            vec3 R = reflect(-V, N);
-            vec3 envDiff = sampleStudioSky(N, uLightMode);
-            vec3 envSpec = sampleStudioSky(R, uLightMode);
-            vec3 Fenv = F_Schlick(max(dot(N, V), 0.0), benchF0);
-
-            vec3 ambient = (1.0 - Fenv) * benchAlbedo * envDiff * 0.62 * ao
-                         + Fenv * envSpec * 0.35 * ao;
-
-            // Subtle warm bounce from the coupon edge
-            col = direct + ambient;
-            vec3 farSky = sampleStudioSky(rd, uLightMode);
-            col = mix(col, farSky, sweepFade);
-        } else {
-            // Hero Asphalt Coupon + Raised Yellow Thermoplastic Stripe + Glass Beads
-            vec3 N = calcHeroNormal(p);
-            float topFace = smoothstep(0.45, 0.85, N.y) * smoothstep(COUPON_H - 0.05, COUPON_H - 0.01, p.y);
-            float isBevel = smoothstep(0.15, 0.55, N.y) * smoothstep(0.88, 0.48, N.y) * smoothstep(COUPON_H - 0.06, COUPON_H - 0.01, p.y);
-
-            // Evaluate stripe mask
-            float eDist = stripeEdgeDist(stripeUV);
-            float clipX = abs(p.x) - (COUPON_HALF.x - 0.032);
-            float clipZ = abs(p.z) - (COUPON_HALF.y - 0.032);
-            float dClip = max(clipX, clipZ);
-            float stripeMask = smoothstep(0.006, -0.008, max(eDist, dClip))
-                             * smoothstep(COUPON_H - 0.006, COUPON_H + 0.008, p.y);
-
-            // Evaluate embedded glass beads at hit point
-            float approxTop = COUPON_H + STRIPE_THICK + 0.001;
-            BeadHit b1 = evalBeadLayer(p, stripeUV, 0.034, 0.0072, 0.0108, 0.86, 1.0, approxTop);
-            BeadHit b2 = evalBeadLayer(p, stripeUV, 0.022, 0.0044, 0.0068, 0.78, 17.5, approxTop);
-            BeadHit bBest;
-            if (b1.dist < b2.dist) {
-                bBest = b1;
-            } else {
-                bBest = b2;
-            }
-
-            // Determine if surface point belongs to a physically-modeled glass bead
-            float beadMask = smoothstep(0.0022, 0.0002, bBest.dist);
-
-            // Shadows & AO (using clean hero-only soft shadow with exact required bias)
-            float shKey = calcSoftShadow(p + N * 0.014, lr.keyDir, 3.5, lr.keyShadowK);
-            float shRim = calcSoftShadow(p + N * 0.014, lr.rimDir, 3.5, 7.0);
-            float ao = calcAO(p, N);
-
-            // -----------------------------------------------------------------
-            // 1. Dark Asphalt & Crushed Stone Aggregate Material
-            // -----------------------------------------------------------------
-            vec2 aggCoord = mix(vec2(p.x + p.z, p.y) * 1.15, p.xz, topFace);
-            vec3 vStone = voronoi(aggCoord * 15.0);
-            vec3 vFine = voronoi(aggCoord * 38.0 + vec2(3.1, 7.9));
-            float stoneBody = smoothstep(0.035, 0.14, vStone.y);
-            float fineBody = smoothstep(0.04, 0.16, vFine.y);
-            float microGrain = fbm2(aggCoord * 42.0);
-
-            // Geological aggregate palette (dark basalt, weathered granite, rare quartz fleck)
-            vec3 bitumenCol = vec3(0.024, 0.025, 0.028);
-            vec3 stoneDark = vec3(0.044, 0.046, 0.052);
-            vec3 stoneMid  = vec3(0.082, 0.085, 0.092);
-            vec3 stoneWarm = vec3(0.118, 0.108, 0.098);
-            vec3 stoneCol = mix(stoneDark, stoneMid, smoothstep(0.15, 0.82, vStone.z));
-            stoneCol = mix(stoneCol, stoneWarm, smoothstep(0.84, 0.96, vStone.z));
-            // Saw-cut faces expose slightly brighter fresh-fractured stone interiors
-            float sawnBoost = (1.0 - topFace) * 0.38 + isBevel * 0.25;
-            stoneCol *= (1.0 + sawnBoost);
-
-            vec3 asphaltAlbedo = mix(bitumenCol, stoneCol, stoneBody * 0.78);
-            asphaltAlbedo = mix(asphaltAlbedo, stoneMid * 0.85, fineBody * (1.0 - stoneBody) * 0.45);
-            asphaltAlbedo *= (0.86 + 0.28 * microGrain);
-            // Subtle bitumen tack-coat darkening right around the molten stripe border
-            float tackHalo = exp(-pow(max(eDist, 0.0) / 0.035, 2.0)) * topFace;
-            asphaltAlbedo *= (1.0 - 0.22 * tackHalo);
-
-            float asphaltRough = mix(0.68, 0.56, stoneBody);
-            asphaltRough = mix(asphaltRough, 0.44, (1.0 - topFace) * stoneBody * 0.6); // sawn stone facet slightly smoother
-            vec3 asphaltF0 = vec3(0.038);
-
-            // -----------------------------------------------------------------
-            // 2. Molten Highway-Yellow Thermoplastic Paint Material
-            // -----------------------------------------------------------------
-            float paintNoise = fbm2(stripeUV * 26.0);
-            float scuff = smoothstep(0.65, 0.88, fbm2(vec2(stripeUV.x * 14.0, stripeUV.y * 55.0)));
-            vec3 yellowBase = vec3(0.82, 0.54, 0.032);
-            vec3 yellowRich = vec3(0.88, 0.60, 0.048);
-            vec3 yellowScuff = vec3(0.56, 0.39, 0.055);
-            vec3 paintAlbedo = mix(yellowBase, yellowRich, paintNoise);
-            paintAlbedo = mix(paintAlbedo, yellowScuff, scuff * 0.22);
-            // Slight molten edge darkening
-            float edgeDark = smoothstep(-0.022, 0.004, eDist);
-            paintAlbedo *= (1.0 - 0.16 * edgeDark);
-
-            float paintRough = mix(0.32, 0.44, scuff * 0.5 + paintNoise * 0.3);
-            vec3 paintF0 = vec3(0.048);
-
-            // Blend base substrate (asphalt vs thermoplastic paint)
-            vec3 baseAlbedo = mix(asphaltAlbedo, paintAlbedo, stripeMask);
-            float baseRough = mix(asphaltRough, paintRough, stripeMask);
-            vec3 baseF0 = mix(asphaltF0, paintF0, stripeMask);
-
-            // Base PBR shading for asphalt + thermoplastic substrate
-            vec3 baseCol = evalDirectPBR(N, V, lr.keyDir, lr.keyCol, baseAlbedo, baseRough, baseF0) * shKey;
-            baseCol += evalDirectPBR(N, V, lr.fillDir, lr.fillCol, baseAlbedo, baseRough, baseF0);
-            baseCol += evalDirectPBR(N, V, lr.rimDir, lr.rimCol, baseAlbedo, baseRough, baseF0) * (0.25 + 0.75 * shRim);
-
-            // Headlight beam illumination on asphalt & paint (asphalt stays matte dark)
-            if (beamOn > 0.001) {
-                float shHead = calcSoftShadow(p + N * 0.014, L_head, 3.0, 8.0);
-                float matteAtten = mix(0.26, 0.58, stripeMask);
-                baseCol += evalDirectPBR(N, V, L_head, headLightCol * matteAtten * beamOn * headBeamSpot, baseAlbedo, baseRough, baseF0) * shHead;
-            }
-
-            // Subtle warm translucency in yellow thermoplastic when backlit
-            if (uLightMode == 3 && stripeMask > 0.05) {
-                float backLit = pow(max(dot(-V, lr.keyDir), 0.0), 3.0) * (1.0 - max(dot(N, V), 0.0));
-                baseCol += vec3(0.75, 0.46, 0.04) * backLit * stripeMask * 0.35;
-            }
-
-            // Environment IBL for substrate
-            vec3 R = reflect(-V, N);
-            vec3 envDiff = sampleStudioSky(N, uLightMode);
-            vec3 envSpec = sampleStudioSky(R, uLightMode);
-            vec3 Fenv = F_Schlick(max(dot(N, V), 0.0), baseF0);
-            baseCol += (1.0 - Fenv) * baseAlbedo * envDiff * 0.55 * ao;
-            baseCol += Fenv * envSpec * mix(0.18, 0.45, stripeMask) * (1.0 - baseRough * 0.6) * ao;
-
-            // -----------------------------------------------------------------
-            // 3. Individual Half-Embedded Glass Retroreflective Spheres (Macro & Hero)
-            // -----------------------------------------------------------------
-            if (beadMask > 0.001) {
-                // Analytical sphere normal for crisp optical perfection at 2.5x macro
-                vec3 N_sph = normalize(p - bBest.center);
-                vec3 N_bead = normalize(mix(N, N_sph, 0.88));
-                float NdotV_b = max(dot(N_bead, V), 0.001);
-
-                // High-index highway retroreflective glass (n ≈ 1.65 -> F0 ≈ 0.06)
-                vec3 glassF0 = vec3(0.068);
-                vec3 F_glass = F_Schlick(NdotV_b, glassF0);
-                float glassRough = 0.045;
-
-                // Internal refracted yellow thermoplastic backing seen through the clear glass sphere
-                // Cat's-eye magnification focuses light at center; dark TIR ring near embedment rim
-                float centerFocus = pow(NdotV_b, 1.45);
-                float tirRing = smoothstep(0.12, 0.46, NdotV_b);
-                vec3 innerTint = mix(vec3(0.22, 0.14, 0.02), vec3(0.95, 0.66, 0.06), centerFocus);
-                // Stray beads on dark asphalt show dark mineral backing instead of yellow
-                innerTint = mix(vec3(0.07, 0.075, 0.085), innerTint, stripeMask);
-
-                // Studio light refraction + crisp glass specular on the bead dome
-                vec3 beadCol = vec3(0.0);
-                // Internal diffuse + caustic glow from studio lights
-                float keyThru = max(dot(N_bead, lr.keyDir), 0.0) * 0.7 + 0.3;
-                beadCol += innerTint * (lr.keyCol * keyThru * shKey * 0.42 + lr.fillCol * 0.22 + envDiff * 0.45) * tirRing;
-
-                // Sharp glass specular from key, fill, rim
-                beadCol += evalDirectPBR(N_bead, V, lr.keyDir, lr.keyCol * 1.15, vec3(0.0), glassRough, glassF0) * shKey;
-                beadCol += evalDirectPBR(N_bead, V, lr.fillDir, lr.fillCol, vec3(0.0), glassRough, glassF0);
-                beadCol += evalDirectPBR(N_bead, V, lr.rimDir, lr.rimCol * 1.25, vec3(0.0), glassRough, glassF0) * (0.3 + 0.7 * shRim);
-
-                // Translucent backlit glass dome glow (especially vivid in uLightMode == 3)
-                float backGlow = pow(max(dot(-V, lr.keyDir), 0.0), 4.0) * (0.4 + 0.6 * (1.0 - NdotV_b));
-                beadCol += mix(vec3(0.55, 0.58, 0.65), vec3(1.0, 0.74, 0.18), stripeMask) * backGlow * (uLightMode == 3 ? 1.45 : 0.25);
-
-                // Crisp studio softbox reflection on glass sphere
-                vec3 R_b = reflect(-V, N_bead);
-                beadCol += F_glass * sampleStudioSky(R_b, uLightMode) * 1.15;
-
-                // --- Retroreflective Cat's-Eye Lobe: dot(V, L) ---
-                // Per-bead efficiency variation (embedment depth & refractive index scatter)
-                float beadEff = 0.55 + 0.75 * fract(bBest.id * 17.31);
-                // Slight chromatic sparkle from glass dispersion
-                vec3 dispTint = vec3(
-                    0.96 + 0.08 * sin(bBest.id * 41.0),
-                    0.98 + 0.04 * sin(bBest.id * 41.0 + 2.1),
-                    0.92 + 0.10 * sin(bBest.id * 41.0 + 4.2)
-                );
-
-                // 1) Mild ambient/key retroreflection even when uOpen == 0
-                float retroKey = pow(max(dot(V, lr.keyDir), 0.0), 18.0) * shKey;
-                // 2) Vivid camera-aligned headlight retroreflection controlled by uOpen (0..1)
-                float cosObs = max(dot(V, L_head), 0.0);
-                float retroHead = pow(cosObs, 36.0) * beamOn * headBeamSpot;
-                // Retroreflection concentrates tightly inside the spherical glass aperture (cat's-eye core)
-                float aperture = pow(NdotV_b, 1.85);
-
-                vec3 retroColor = mix(
-                    vec3(0.88, 0.90, 0.96), // stray bead on asphalt: cool silver-white glint
-                    mix(vec3(1.05, 0.74, 0.12), vec3(1.22, 1.06, 0.72), pow(NdotV_b, 2.5)), // yellow paint backing: golden-white flare
-                    stripeMask
-                ) * dispTint;
-
-                if (uLightMode == 1) {
-                    // Pure neutral grayscale mode keeps retroreflection achromatic
-                    float luma = dot(retroColor, vec3(0.299, 0.587, 0.114));
-                    retroColor = vec3(luma);
-                }
-
-                float retroIntensity = (retroKey * 0.55 + retroHead * 5.8) * aperture * beadEff;
-                beadCol += retroColor * retroIntensity;
-
-                // Blend glass sphere seamlessly onto substrate
-                baseCol = mix(baseCol, beadCol, beadMask);
-            }
-
-            // -----------------------------------------------------------------
-            // 4. fwidth-Antialiased Micro-Bead Sparkle Layer (Hero & Sub-Pixel Beads)
-            // -----------------------------------------------------------------
-            // Covers hundreds of fine microscopic glass beads across the yellow stripe
-            // smoothly filtered by screen-space pixelFootprint (fwidth) so hero view sparkles cleanly
-            // without aliasing, and naturally yields to the 3D SDF beads in 2.5x macro.
-            if (stripeMask > 0.02) {
-                float microCell = 0.0115;
-                vec2 mGrid = stripeUV / microCell;
-                vec2 mId = floor(mGrid);
-                vec2 mLocal = fract(mGrid) - 0.5;
-                vec3 mRnd = hash32(mId + vec2(91.3, 47.7));
-
-                vec2 mOff = (mRnd.xy - 0.5) * 0.58;
-                float mDist = length(mLocal - mOff);
-                float mRad = mix(0.18, 0.34, mRnd.z);
-
-                // fwidth-based anti-aliasing filter width in cell units
-                float aa = clamp(pixelFootprint / microCell, 0.06, 0.55);
-                float microDot = 1.0 - smoothstep(mRad - aa, mRad + aa, mDist);
-
-                // Energy-conserving sparkle attenuation as beads shrink sub-pixel
-                float subPixelFade = clamp(microCell / (pixelFootprint * 1.15 + microCell), 0.18, 1.0);
-                // Fade micro-sparkle overlay slightly on top of already-resolved 3D beads
-                float overlayMask = stripeMask * (1.0 - beadMask * 0.75);
-
-                // Studio glint + camera-aligned headlight retroreflective flare
-                float cosObs = max(dot(V, L_head), 0.0);
-                float headRetro = pow(cosObs, 32.0) * beamOn * headBeamSpot;
-                float keyGlint = pow(max(dot(reflect(-lr.keyDir, N), V), 0.0), 42.0) * shKey;
-
-                // Per-microbead angular sparkle variance
-                float sparklePeak = smoothstep(0.28, 0.96, fract(mRnd.z * 23.7 + dot(V.xz, mRnd.xy) * 1.8));
-                float microFlare = (keyGlint * 0.95 + headRetro * (1.65 + 3.85 * sparklePeak)) * microDot * subPixelFade;
-
-                vec3 microCol = (uLightMode == 1)
-                    ? vec3(1.0)
-                    : mix(vec3(1.05, 0.78, 0.18), vec3(1.18, 1.06, 0.78), sparklePeak);
-
-                // Also add subtle diffuse-averaged retroreflective sheen across the entire bead-loaded stripe
-                // when headlight is ON (represents unresolved micro-beads at hero distance)
-                float unresolvedFactor = smoothstep(0.0018, 0.0075, pixelFootprint);
-                float bulkRetro = headRetro * (0.85 + 0.45 * paintNoise) * unresolvedFactor * (1.0 - beadMask * 0.5);
-                vec3 bulkCol = (uLightMode == 1) ? vec3(0.95) : vec3(1.02, 0.76, 0.16);
-
-                baseCol += (microCol * microFlare + bulkCol * bulkRetro) * overlayMask * max(dot(N, V), 0.15);
-            }
-
-            // Convert pure neutral grayscale mode cleanly on hero materials if needed
-            if (uLightMode == 1) {
-                float lum = dot(baseCol, vec3(0.299, 0.587, 0.114));
-                baseCol = vec3(lum);
-            }
-
-            col = baseCol;
-        }
+    vec3 col=albedo*vec3(.16,.19,.245);
+    col+=evalDirectPBR(n,v,l,key,albedo,rough,vec3(.04))*sh;
+    col+=evalDirectPBR(n,v,rim,vec3(.61,.76,1.1),albedo,rough,vec3(.04));
+    col+=albedo*intensity*.32*max(dot(n,v),0.);
+    return col*ao;
+}
+void main(){
+    vec3 c=vec3(0.);
+    for(int i=0;i<2;i++){
+        vec2 offset=(float(i)-.5)*vec2(.51,.41);
+        vec2 uv=(gl_FragCoord.xy+offset-.5*uResolution)/uResolution.y;
+        c+=.5*acesToneMap(shade(uv));
     }
-
-    // Subtle studio exposure & ACES tone mapping
-    col *= 1.05;
-    col = acesToneMap(col);
-
-    // Gentle studio floor lift so darkest asphalt crevices stay above lum ~14/255 (0% crushed black)
-    col = max(col, vec3(0.0032));
-
-    // Linear to sRGB gamma encoding
-    col = pow(col, vec3(1.0 / 2.2));
-
-    // Subtle photographic vignette (very gentle so corners never crush)
-    float vig = 1.0 - 0.12 * dot(uvFrag, uvFrag);
-    col *= clamp(vig, 0.85, 1.0);
-
-    fragColor = vec4(col, 1.0);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(max(c,vec3(.0016)),vec3(1./2.2)),1.);
 }

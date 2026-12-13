@@ -16,7 +16,7 @@ out vec4 fragColor;
 // firebrick plinth and studio bench. Heated at one end to reveal the physically
 // ordered iron-oxide interference spectrum (silver -> pale straw -> golden
 // bronze -> crimson-purple -> peacock violet-blue -> slate gray) with
-// anisotropic brushed GGX reflectance and heat-scale pitting at the hot tip.
+// anisotropic brushed reflectance and heat-scale pitting at the hot tip.
 // ============================================================================
 
 const float PI = 3.14159265359;
@@ -84,661 +84,191 @@ float voronoiPit(vec2 p) {
 }
 
 // ----------------------------------------------------------------------------
-// Bar & Firebrick Coordinate Frame
-// Bar is gently angled in XZ for a dynamic 3/4 sculptural studio composition.
-// Local coordinates:
-//   bx in [-1.18, +1.18] (hot tip at -x, cool machined end at +x)
-//   by in [0.0, 0.24]    (resting on firebrick top at y = 0.14)
-//   bz in [-0.30, +0.30]
-// ----------------------------------------------------------------------------
-const float BAR_ANGLE = -0.22;
-const float BRICK_H = 0.14;
-
-mat2 rot2(float a) {
-    float c = cos(a);
-    float s = sin(a);
-    return mat2(c, -s, s, c);
+// Hoskins hash, Quilez distance formulations, quadratic blends and tetrahedral
+// normal, Narkowicz ACES fit. See THIRD_PARTY_NOTICES.md and
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-thermal-lib-02-steel-heat-tempering-oxide-band
+float sq(float a){return a*a;}
+float gauss(float a){return exp(-a*a);}
+float join(float a,float b,float r){
+    return max(a,b)+.25/r*sq(max(0.,r-abs(a-b)));
 }
-
-vec3 toBarLocal(vec3 p) {
-    vec3 q = p - vec3(0.0, BRICK_H + 0.125, 0.0);
-    q.xz = rot2(-BAR_ANGLE) * q.xz;
-    return q;
+float stock(vec3 q,vec3 size,float cut,float r){
+    vec3 a=abs(q)-size;
+    vec3 b=(a+a.yzx+cut)*.707107;
+    return join(max(a.x,max(a.y,a.z)),max(b.x,max(b.y,b.z)),r);
 }
-
-vec3 toBrickLocal(vec3 p) {
-    vec3 q = p - vec3(0.0, BRICK_H * 0.5, 0.0);
-    q.xz = rot2(-BAR_ANGLE * 0.55) * q.xz;
-    return q;
+vec3 billet(vec3 p){return p-vec3(0,.265,0);}
+vec3 base(vec3 p){
+    vec3 b=p-vec3(0,.07,0);
+    b.xz=mat2(.9982,.059964,-.059964,.9982)*b.xz;
+    return b;
 }
-
-// ----------------------------------------------------------------------------
-// SDF Primitives
-// ----------------------------------------------------------------------------
-float sdBox(vec3 p, vec3 b) {
-    vec3 q = abs(p) - b;
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+float steel(vec3 q){
+    float d=stock(q,vec3(1.18,.125,.30),.028,.005);
+    float bore=length(q.xz-vec2(.946,0))-.068;
+    d=join(d,max(-bore,(q.y-.093-bore)*.707107),.003);
+    // Five short V-cut witness marks, rounded runout.
+    float i=clamp(floor((q.x-.43)/.075+.5),0.,4.);
+    float dz=max(.089+.073*mod(i,2.)-q.z,q.z-.24);
+    float r=length(vec2(q.x-.43-.075*i,max(0.,dz)));
+    return max(d,(q.y-.120-r)*.707107);
 }
-
-// Chamfered rectangular prism: 45-degree bevels on all 12 edges with tiny
-// machined edge radius so specular highlights catch cleanly along every bevel.
-float sdChamferBox(vec3 p, vec3 b, float ch, float r) {
-    vec3 q = abs(p) - b;
-    float dBox = length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-    float cXY = (q.x + q.y + ch) * 0.70710678;
-    float cYZ = (q.y + q.z + ch) * 0.70710678;
-    float cXZ = (q.x + q.z + ch) * 0.70710678;
-    float dOct = max(cXY, max(cYZ, cXZ));
-    float d = max(dBox, dOct);
-    return d - r;
+float brick(vec3 b){
+    return stock(b,vec3(1.36,.07,.47),.018,.009);
 }
-
-// Smooth boolean ops
-float smin(float a, float b, float k) {
-    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) - k * h * (1.0 - h);
+vec2 scene(vec3 p){
+    float a=steel(billet(p)),b=brick(base(p));
+    return a<b?vec2(a,1):vec2(b,2);
 }
-
-float smax(float a, float b, float k) {
-    return -smin(-a, -b, k);
+vec3 normalAt(vec3 p){
+    vec2 e=vec2(1,-1);float h=.00052;
+    return normalize(e.xyy*scene(p+e.xyy*h).x+e.yyx*scene(p+e.yyx*h).x+
+        e.yxy*scene(p+e.yxy*h).x+e.xxx*scene(p+e.xxx*h).x);
 }
-
-// ----------------------------------------------------------------------------
-// Specimen Geometry (Steel Bar + Refractory Ceramic Firebrick Plinth)
-// ----------------------------------------------------------------------------
-float mapSteelBar(vec3 p) {
-    vec3 q = toBarLocal(p);
-    // Main precision-machined chamfered bar: 2.36 x 0.25 x 0.60
-    float d = sdChamferBox(q, vec3(1.18, 0.120, 0.295), 0.036, 0.0045);
-
-    // Subtle machined thermocouple / specimen index bore near the cool end (+x)
-    vec2 boreP = q.xz - vec2(0.95, 0.0);
-    float dBore = length(boreP) - 0.068;
-    // Countersink chamfer at top of bore
-    float dCountersink = length(boreP) - (0.068 + max(0.0, q.y - 0.088) * 0.95);
-    float dHole = min(dBore, dCountersink);
-    d = smax(d, -dHole, 0.004);
-
-    // Subtle transverse witness graduation grooves near cool end (specimen scale marks)
-    float gx = q.x - 0.56;
-    if (abs(gx) < 0.18 && q.y > 0.08 && abs(q.z) < 0.255) {
-        float rep = mod(gx + 0.04, 0.08) - 0.04;
-        float groove = max(abs(rep) - 0.0032, -(q.y - 0.119));
-        d = max(d, -groove * 0.45);
+float shadow(vec3 p,vec3 l){
+    float s=1.,t=.008;
+    for(int i=0;i<36;i++){
+        float d=scene(p+l*t).x;
+        s=min(s,4.*d/t);
+        if(d<.0002 || t>1.7)break;
+        t+=max(.005,d);
     }
-
-    // Subtle heat-scale pitting relief at the hottest tip (q.x < -0.78)
-    float tipMask = smoothstep(-0.76, -1.06, q.x);
-    if (tipMask > 0.001) {
-        float pit = voronoiPit(q.xz * 26.0 + vec2(q.y * 18.0, 3.1));
-        float micro = fbm2(q.xz * 19.0 + q.y * 9.0);
-        float pitDepth = smoothstep(0.36, 0.08, pit) * 0.0032 + (micro - 0.5) * 0.0014;
-        d += pitDepth * tipMask;
+    return smoothstep(0.,1.,s);
+}
+// Empirical first-order oxide reflectance with refracted path correction.
+vec3 film(float heat,float v){
+    float t=heat*sqrt(1.-(1.-v*v)/5.76);
+    vec3 c=mix(vec3(.60,.635,.66),vec3(.74,.52,.205),smoothstep(.09,.31,t));
+    c=mix(c,vec3(.56,.204,.041),smoothstep(.28,.414,t));
+    c=mix(c,vec3(.34,.058,.066),smoothstep(.39,.497,t));
+    c=mix(c,vec3(.16,.041,.25),smoothstep(.475,.56,t));
+    c=mix(c,vec3(.032,.098,.42),smoothstep(.54,.635,t));
+    c=mix(c,vec3(.077,.189,.321),smoothstep(.61,.735,t));
+    return mix(c,vec3(.15,.185,.227),smoothstep(.72,.89,t));
+}
+float sweep,tilt;
+vec3 metal(vec3 q,vec3 n,vec3 v){
+    vec2 uv=q.xz+q.y*vec2(.47,-1.15);
+    float clouds=fbm2(uv*9.)-.47;
+    float fines=vnoise2(uv*283.)-.5;
+    float fleck=fbm2(uv*56.)-.47;
+    float coord=q.z-q.y;
+    vec2 belt=vec2(q.x,coord);
+    float cut=vnoise2(belt*vec2(4,205))-.5;
+    float brush=.55*cut+.45*(vnoise2(belt*vec2(13,490))-.5);
+    float end=smoothstep(.82,.98,abs(n.x));
+    brush=mix(brush,vnoise2(q.zy*vec2(13,325))-.5,end);
+    // Intermittent scoring follows the grinding pass, with occasional cross-scuffs.
+    float score=0.;
+    for(int j=0;j<3;j++){
+        float i=float(j);
+        vec2 st=vec2(q.x,coord+(.003+i*.013)*q.x)*vec2(3.,47.+23.*i);
+        float row=floor(st.y);
+        float a=hash12(vec2(row,i+4.));
+        float line=gauss((fract(st.y)-.22-.56*a)/.078);
+        score+=line*smoothstep(.49,.86,vnoise2(vec2(st.x,row+27.)))*(a-.47);
     }
-
-    return d;
+    brush+=score*.86*(1.-end);
+    float radius=length(q.xz-vec2(.946,0));
+    float turned=1.-smoothstep(.10,.104,radius);
+    float edge=1.-smoothstep(.76,.99,max(abs(n.x),max(abs(n.y),abs(n.z))));
+    brush*=1.-.81*edge;
+    brush=mix(brush,.33*(vnoise2(vec2(radius*530.,q.y*135.))-.5),turned);
+    float h=(.41+.66*clamp(uOpen,0.,1.)-q.x+1.25*q.z*q.z+.16*q.y)/1.47;
+    h+=.086*clouds+.041*fleck+.014*brush;
+    float scale=smoothstep(.845,1.055,h+.19*clouds+.20*fleck);
+    float pit=voronoiPit(uv*32.+.65*fleck);
+    float hollow=1.-smoothstep(.05,.30,pit+.23*fleck);
+    float erosion=scale*(.62*hollow+.38*smoothstep(.04,.26,fleck));
+    vec3 slope=vec3(.008*fines,brush*.066,brush*.066)+scale*.24*vec3(fines,fleck,clouds);
+    vec3 ns=normalize(n+slope-n*dot(slope,n));
+    vec3 r=reflect(-v,ns);
+    vec3 tint=film(h,clamp(dot(n,v),0.,1.));
+    tint=mix(tint,vec3(.094,.102,.116),scale);
+    float bevel=edge;
+    // Intersect reflected rays with a long inspection strip behind the sample.
+    float x=q.x+1.2*r.x+.26*q.z;
+    float beam=gauss((x+.49-sweep+.45*r.z)/(.205+.15*scale));
+    float window=gauss((x+.78+.28*r.z)/.92);
+    vec3 env=vec3(.098,.115,.145)+vec3(.44,.46,.51)*window;
+    env+=vec3(1.72,1.64,1.52)*beam;
+    env+=vec3(.6,.72,.89)*gauss((x-1.11)/.24);
+    env*=.61+.39*smoothstep(-.52,.54,r.y);
+    env+=vec3(1.32,1.31,1.29)*gauss((r.y-.56)/.11)*(.36+.64*bevel);
+    env+=vec3(.7,.81,.95)*gauss((r.x+.57)/.16)*gauss((r.z-.48)/.26);
+    env+=vec3(.10,.072,.048)*smoothstep(.0,.65,-r.y);
+    // Black flags between the overhead diffuser and low fill.
+    float flag=gauss((x+.12-.23*tilt)/.275);
+    env*=1.-.83*flag;
+    env+=vec3(.46,.49,.55)*gauss((x-.26-.19*tilt)/.089);
+    if(uLightMode==2)env=env*.52+vec3(2.1,1.63,1.1)*gauss((r.x+.6+.23*q.x)/.075);
+    if(uLightMode==3)env=env*.46+vec3(1.55,1.77,2.)*gauss((r.z+.69+.36*q.z)/.115);
+    // Below the horizon the side reflects the dark bench and near ceramic.
+    vec3 bounce=vec3(.061,.073,.091)+vec3(.21,.163,.115)*gauss((q.y+.064)/.066);
+    bounce+=vec3(.37,.405,.47)*gauss((q.x-.61*sweep+.13)/.3);
+    env=mix(env,bounce,smoothstep(.10,.54,-r.y)*.95);
+    env+=bevel*vec3(.27,.29,.32)*(.37+gauss((q.x-sweep)/.32));
+    float wall=1.-smoothstep(.10,.115,length(q.xz-vec2(.946,0)));
+    float cavity=mix(1.,.085+.915*smoothstep(.018,.13,q.y),wall);
+    float marks=smoothstep(.413,.43,q.x)*(1.-smoothstep(.74,.755,q.x))*smoothstep(.08,.09,q.y)*smoothstep(.08,.09,q.z)*(1.-smoothstep(.25,.26,q.z));
+    cavity*=1.-marks*.89*smoothstep(.00008,.003,.125-q.y);
+    float lip=gauss((pit+.23*fleck-.265)/.076)*scale;
+    float finish=max(.15,1.+.71*brush+.19*fines+.17*clouds+.13*fleck)*(1.-.83*erosion+.57*lip);
+    // The conical cut reflects an arc of the strip instead of axial grinding lines.
+    env=mix(env,vec3(.082,.091,.104)+vec3(1.68,1.76,1.89)*gauss((r.x-.26*tilt)/.32),turned*edge);
+    vec3 c=tint*mix(env,vec3(.46+.28*fines),scale*.74)*finish;
+    return c*cavity*(.07+.93*smoothstep(-.116,-.046,q.y));
 }
-
-float mapFirebrick(vec3 p) {
-    vec3 q = toBrickLocal(p);
-    // Low refractory ceramic firebrick support plinth resting cleanly on y = 0
-    float d = sdChamferBox(q, vec3(1.42, BRICK_H * 0.5 - 0.004, 0.52), 0.018, 0.004);
-    // Subtle refractory ceramic surface undulation / hand-pressed kiln texture
-    float kiln = (fbm2(q.xz * 6.5 + vec2(2.1, -1.4)) - 0.5) * 0.0022;
-    d += kiln;
-    return d;
-}
-
-// Hero-only SDF (for clean soft shadow & hero/bench classification)
-float mapHero(vec3 p) {
-    return min(mapSteelBar(p), mapFirebrick(p));
-}
-
-// Full scene SDF including studio bench at y = 0
-float mapScene(vec3 p) {
-    return min(p.y, mapHero(p));
-}
-
-// Unit-weight tetrahedral normal (zero-bug rule 1)
-vec3 calcNormal(vec3 p) {
-    const vec2 k = vec2(1.0, -1.0);
-    const float h = 0.0007;
-    return normalize(
-        k.xyy * mapScene(p + k.xyy * h) +
-        k.yyx * mapScene(p + k.yyx * h) +
-        k.yxy * mapScene(p + k.yxy * h) +
-        k.xxx * mapScene(p + k.xxx * h)
-    );
-}
-
-// Clean hero-only soft shadow (zero-bug rule 3: res = min(res, k*h/t), no ph)
-float calcSoftShadow(vec3 ro, vec3 rd, float tMax, float k) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 48; i++) {
-        float h = mapHero(ro + rd * t);
-        if (h < 0.0006) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > tMax) break;
+vec3 render(vec2 pixel){
+    vec2 uv=(pixel-.5*uResolution)/uResolution.y;
+    vec3 eye=normalize(vec3(.512,.64,.579));
+    vec3 right=normalize(cross(vec3(0,1,0),eye)),up=cross(eye,right);
+    bool macro=uCamMode==1;
+    vec3 target=macro?vec3(-.35+.66*clamp(uOpen,0.,1.),.35,0.):vec3(.067,.061,.0);
+    vec3 ro=target+7.8*eye;
+    vec3 rd=normalize(-7.8*eye+(right*uv.x+up*uv.y)*(macro?.87:max(2.25,3.04*uResolution.y/uResolution.x)));
+    float floorT=-ro.y/rd.y,t=(.391-ro.y)/rd.y;
+    vec2 hit=vec2(1);
+    for(int i=0;i<112;i++){
+        if(t>floorT)break;
+        hit=scene(ro+rd*t);
+        if(hit.x<.000075)break;
+        t+=hit.x;
     }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.014 + 0.036 * float(i);
-        float d = mapScene(p + n * h);
-        occ += (h - d) * sca;
-        sca *= 0.72;
+    bool obj=t<=floorT && hit.x<.000075;
+    vec3 p=ro+rd*(obj?t:floorT);
+    vec3 n=obj?normalAt(p):vec3(0,1,0);
+    if(obj && hit.y==1.)return metal(billet(p),n,-rd);
+    vec3 l=normalize(vec3(-.55+.22*sweep,1.,-.66));
+    if(uLightMode==2)l=normalize(vec3(-1,.27,.32));
+    if(uLightMode==3)l=normalize(vec3(-.18,.55,-1));
+    float vis=shadow(p+n*.004,l);
+    vec3 b=base(p);
+    if(!obj){
+        float grain=fbm2(p.xz*4.)+.23*vnoise2(p.xz*190.);
+        float pool=exp(-.37*dot(p.xz+vec2(.95,.72),p.xz+vec2(.95,.72)));
+        float contact=length(max(abs(b.xz)-vec2(1.34,.45),0.));
+        return vec3(.032,.041,.053)*(.71+.39*grain)*(.31+1.01*pool)*(.23+.77*vis)*(.25+.75*smoothstep(0.,.18,contact));
     }
-    return clamp(1.0 - 2.3 * occ, 0.18, 1.0);
+    vec2 u=b.xz+b.y*vec2(.64,-1.14);
+    float grain=fbm2(u*19.)-.47, grit=vnoise2(u*214.)-.5;
+    float pore=1.-smoothstep(.05,.30,voronoiPit(u*67.+grain*.53)+.43*grit+.39*grain);
+    pore*=smoothstep(.2,.68,vnoise2(u*37.));
+    pore+=.46*smoothstep(.59,.83,vnoise2(121.*u)+.25*grit);
+    float contact=length(max(abs(p.xz)-vec2(1.156,.278),0.));
+    float ao=.16+.84*smoothstep(.0,.132,contact);
+    float ash=gauss((p.x+.96)/.51)*gauss(p.z/.52);
+    vec3 clay=mix(vec3(.295,.216,.154),vec3(.072,.048,.035),ash);
+    vec3 nn=normalize(n+vec3(grit,grain,vnoise2(173.*u)-.5)*.48);
+    return clay*(1.+.88*grain+.63*grit-.48*pore)*ao*(.18+.14*n.y+max(dot(nn,l),0.)*vis*.83);
 }
-
-// ----------------------------------------------------------------------------
-// Thin-Film Iron-Oxide Tempering Spectrum
-// Physically ordered bands along the thermal gradient:
-//   0.00 - 0.18 : Bright machined silver carbon steel
-//   0.18 - 0.34 : Pale straw (~220 C)
-//   0.34 - 0.50 : Golden bronze / amber (~250 C)
-//   0.50 - 0.64 : Crimson-purple (~280 C)
-//   0.64 - 0.78 : Peacock violet-blue (~300 C)
-//   0.78 - 0.90 : Slate blue-gray (~340 C)
-//   0.90 - 1.00 : Dark heat-scale slate / oxidized tip (>400 C)
-// Includes subtle viewing-angle thin-film interference phase shift.
-// ----------------------------------------------------------------------------
-vec3 oxideSpectrum(float heatCoord, float NdotV) {
-    // Thin-film refraction angle factor (iron oxide n ~ 2.40)
-    float sin2i = max(0.0, 1.0 - NdotV * NdotV);
-    float cosT = sqrt(max(0.15, 1.0 - sin2i / (2.40 * 2.40)));
-
-    // Optical thickness shifts slightly with grazing angle (authentic iridescent shift)
-    float s = clamp(heatCoord * (0.86 + 0.16 * cosT), 0.0, 1.0);
-
-    // Physically ordered color stops (linear RGB metallic F0 reflectance)
-    vec3 cSilver  = vec3(0.76, 0.78, 0.81); // Bare machined carbon steel
-    vec3 cStraw   = vec3(0.84, 0.74, 0.44); // Pale straw (220 C)
-    vec3 cBronze  = vec3(0.68, 0.37, 0.12); // Golden bronze / warm copper-amber (250 C)
-    vec3 cCrimson = vec3(0.46, 0.11, 0.28); // Crimson-purple (280 C)
-    vec3 cPeacock = vec3(0.11, 0.24, 0.62); // Peacock violet-blue (300 C)
-    vec3 cSlate   = vec3(0.28, 0.33, 0.39); // Slate blue-gray (340 C)
-    vec3 cScale   = vec3(0.16, 0.17, 0.19); // Dark heat-scale oxide tip (>400 C)
-
-    vec3 col = cSilver;
-    col = mix(col, cStraw,   smoothstep(0.10, 0.25, s));
-    col = mix(col, cBronze,  smoothstep(0.26, 0.42, s));
-    col = mix(col, cCrimson, smoothstep(0.42, 0.56, s));
-    col = mix(col, cPeacock, smoothstep(0.56, 0.71, s));
-    col = mix(col, cSlate,   smoothstep(0.71, 0.85, s));
-    col = mix(col, cScale,   smoothstep(0.85, 0.97, s));
-
-    // Subtle analytic Airy interference modulation for extra iridescent shimmer
-    float opd = s * 520.0 * cosT;
-    vec3 airy = 0.5 + 0.5 * cos(2.0 * PI * opd / vec3(635.0, 540.0, 455.0) + vec3(0.0, 0.4, 0.9));
-    float bandStrength = smoothstep(0.08, 0.22, s) * (1.0 - smoothstep(0.76, 0.94, s));
-    col *= mix(vec3(1.0), 0.84 + 0.32 * airy, bandStrength * 0.42);
-
-    return col;
-}
-
-// Compute thermal progress parameter [0 = cool silver, 1 = hottest scaled tip]
-// uOpen (0..1) advances the thermal tempering front smoothly down the bar.
-float computeThermalCoord(vec3 qBar) {
-    // Base coordinate from cool end (+1.18) to hot tip (-1.18)
-    float u = clamp((1.18 - qBar.x) / 2.36, 0.0, 1.0);
-
-    // Physical isotherm curvature: bar edges/chamfers heat slightly faster than core
-    float edgeLead = 0.042 * (qBar.z * qBar.z / (0.295 * 0.295)) + 0.015 * max(0.0, qBar.y / 0.12);
-    // Subtle metallurgical grain / heat-flow waviness
-    float waviness = (fbm2(vec2(qBar.x * 3.8, qBar.z * 5.2) + vec2(1.7, -0.9)) - 0.5) * 0.048;
-
-    float uEff = u + edgeLead + waviness;
-
-    // uOpen = 0.0 -> tempering front reaches ~58% along bar (full rainbow already visible)
-    // uOpen = 1.0 -> tempering front advances down to ~92% along bar
-    float openShift = mix(-0.18, 0.22, clamp(uOpen, 0.0, 1.0));
-    float front = smoothstep(0.14 - openShift, 0.96 - openShift * 0.45, uEff);
-    return clamp(front, 0.0, 1.0);
-}
-
-// ----------------------------------------------------------------------------
-// Studio Environment Map (Softboxes + Negative-Fill Flags)
-// ----------------------------------------------------------------------------
-vec3 sampleStudioEnv(vec3 dir, int lightMode) {
-    vec3 d = normalize(dir);
-    float y = d.y;
-
-    // Smooth studio cyclorama base (no pure black)
-    vec3 skyLow  = vec3(0.055, 0.058, 0.064);
-    vec3 skyMid  = vec3(0.125, 0.132, 0.145);
-    vec3 skyHigh = vec3(0.185, 0.195, 0.215);
-    vec3 env = mix(skyLow, skyMid, smoothstep(-0.25, 0.18, y));
-    env = mix(env, skyHigh, smoothstep(0.18, 0.85, y));
-
-    if (lightMode == 1) {
-        // Pure neutral grayscale studio environment
-        float lum = dot(env, vec3(0.2126, 0.7152, 0.0722));
-        env = vec3(lum);
-    }
-
-    // 1) Main overhead elongated diffuser softbox (sweeps crisp specular across bar)
-    vec3 sb1Dir = normalize(vec3(0.15, 0.90, 0.38));
-    if (lightMode == 2) sb1Dir = normalize(vec3(-0.78, 0.22, 0.58)); // Grazing raking strip
-    if (lightMode == 3) sb1Dir = normalize(vec3(-0.12, 0.48, -0.87)); // Backlit overhead rim strip
-
-    vec3 up = vec3(0.0, 1.0, 0.0);
-    vec3 s1R = normalize(cross(up, sb1Dir));
-    vec3 s1U = cross(sb1Dir, s1R);
-    float u1 = dot(d, s1R);
-    float v1 = dot(d, s1U);
-    float f1 = dot(d, sb1Dir);
-    float box1 = smoothstep(0.52, 0.36, abs(u1)) * smoothstep(0.26, 0.14, abs(v1)) * smoothstep(0.2, 0.45, f1);
-    vec3 c1 = (lightMode == 1) ? vec3(2.4) :
-              (lightMode == 2) ? vec3(2.9, 2.75, 2.55) :
-              (lightMode == 3) ? vec3(3.1, 3.05, 2.95) :
-                                 vec3(2.65, 2.55, 2.40);
-    env += c1 * box1;
-
-    // 2) Secondary cool fill softbox (opposite side for metallic contrast)
-    vec3 sb2Dir = normalize(vec3(-0.72, 0.52, 0.46));
-    if (lightMode == 2) sb2Dir = normalize(vec3(0.82, 0.35, -0.45));
-    if (lightMode == 3) sb2Dir = normalize(vec3(0.65, 0.40, -0.64));
-    float fillMask = pow(max(0.0, dot(d, sb2Dir)), 7.0);
-    vec3 c2 = (lightMode == 1) ? vec3(1.15) : vec3(1.10, 1.24, 1.48);
-    env += c2 * fillMask;
-
-    // 3) Warm low accent bounce card (brings out bevels and straw/bronze tones)
-    vec3 sb3Dir = normalize(vec3(0.68, 0.24, 0.69));
-    float warmCard = pow(max(0.0, dot(d, sb3Dir)), 10.0);
-    vec3 c3 = (lightMode == 1) ? vec3(0.75) : vec3(1.15, 0.96, 0.74);
-    env += c3 * warmCard * ((lightMode == 3) ? 0.35 : 0.85);
-
-    // 4) Negative-fill black flags (sculptural dark reflection bands on metal)
-    vec3 nf1Dir = normalize(vec3(-0.35, 0.42, 0.84));
-    vec3 nf2Dir = normalize(vec3(0.84, 0.32, -0.44));
-    float flag1 = smoothstep(0.74, 0.92, dot(d, nf1Dir));
-    float flag2 = smoothstep(0.78, 0.94, dot(d, nf2Dir));
-    env *= (1.0 - 0.72 * flag1) * (1.0 - 0.68 * flag2);
-
-    // Subtle ground bounce below horizon
-    float groundBounce = smoothstep(0.05, -0.35, y);
-    vec3 gCol = (lightMode == 1) ? vec3(0.075) : vec3(0.082, 0.074, 0.068);
-    env = mix(env, gCol, groundBounce * 0.75);
-
-    return env;
-}
-
-// ----------------------------------------------------------------------------
-// Anisotropic GGX BRDF (Burley / Heitz formulation)
-// ----------------------------------------------------------------------------
-float D_GGX_Aniso(float NdotH, float TdotH, float BdotH, float ax, float ay) {
-    float a2 = ax * ay;
-    vec3 v = vec3(ay * TdotH, ax * BdotH, a2 * NdotH);
-    float v2 = dot(v, v);
-    float w2 = a2 / max(v2, 1e-6);
-    return a2 * w2 * w2 * INV_PI;
-}
-
-float V_SmithGGX_Aniso(float NdotV, float NdotL, float TdotV, float BdotV, float TdotL, float BdotL, float ax, float ay) {
-    float lambdaV = NdotL * length(vec3(ax * TdotV, ay * BdotV, NdotV));
-    float lambdaL = NdotV * length(vec3(ax * TdotL, ay * BdotL, NdotL));
-    return 0.5 / max(lambdaV + lambdaL, 1e-5);
-}
-
-vec3 F_Schlick(float VdotH, vec3 F0) {
-    float f = pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
-    return F0 + (1.0 - F0) * f;
-}
-
-vec3 evalAnisoPBR(
-    vec3 N, vec3 V, vec3 L, vec3 T, vec3 B,
-    vec3 albedo, vec3 F0, float metallic, float ax, float ay, vec3 lightCol
-) {
-    float NdotL = max(dot(N, L), 0.0);
-    float NdotV = max(dot(N, V), 1e-4);
-    if (NdotL <= 0.0) return vec3(0.0);
-
-    vec3 H = normalize(V + L);
-    float NdotH = max(dot(N, H), 0.0);
-    float VdotH = max(dot(V, H), 0.0);
-
-    float TdotH = dot(T, H);
-    float BdotH = dot(B, H);
-    float TdotV = dot(T, V);
-    float BdotV = dot(B, V);
-    float TdotL = dot(T, L);
-    float BdotL = dot(B, L);
-
-    float D = D_GGX_Aniso(NdotH, TdotH, BdotH, ax, ay);
-    float Vis = V_SmithGGX_Aniso(NdotV, NdotL, TdotV, BdotV, TdotL, BdotL, ax, ay);
-    vec3 F = F_Schlick(VdotH, F0);
-
-    vec3 spec = D * Vis * F;
-    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
-    vec3 diff = kD * albedo * INV_PI;
-
-    return (diff + spec) * lightCol * NdotL;
-}
-
-// ----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping
-// ----------------------------------------------------------------------------
-vec3 acesToneMap(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-// ----------------------------------------------------------------------------
-// Studio Lighting Rig
-// ----------------------------------------------------------------------------
-void getLights(
-    int lightMode,
-    out vec3 L1, out vec3 C1,
-    out vec3 L2, out vec3 C2,
-    out vec3 L3, out vec3 C3
-) {
-    if (lightMode == 1) {
-        // Pure neutral grayscale lighting
-        L1 = normalize(vec3(0.45, 0.82, 0.55));
-        C1 = vec3(2.85);
-        L2 = normalize(vec3(-0.72, 0.48, 0.50));
-        C2 = vec3(1.15);
-        L3 = normalize(vec3(-0.18, 0.52, -0.83));
-        C3 = vec3(0.95);
-    } else if (lightMode == 2) {
-        // Grazing raking key to accentuate brushed anisotropy & heat-scale pitting
-        L1 = normalize(vec3(-0.88, 0.21, 0.42));
-        C1 = vec3(3.60, 3.35, 3.05);
-        L2 = normalize(vec3(0.75, 0.34, 0.56));
-        C2 = vec3(0.85, 0.96, 1.15);
-        L3 = normalize(vec3(0.10, 0.45, -0.88));
-        C3 = vec3(0.75, 0.80, 0.90);
-    } else if (lightMode == 3) {
-        // Backlit rim light
-        L1 = normalize(vec3(-0.22, 0.50, -0.84));
-        C1 = vec3(4.10, 3.95, 3.75);
-        L2 = normalize(vec3(0.72, 0.36, -0.59));
-        C2 = vec3(1.55, 1.65, 1.85);
-        L3 = normalize(vec3(0.28, 0.42, 0.86));
-        C3 = vec3(0.55, 0.58, 0.65);
-    } else {
-        // Hero museum studio rig
-        L1 = normalize(vec3(0.42, 0.80, 0.43));
-        C1 = vec3(3.05, 2.92, 2.75);
-        L2 = normalize(vec3(-0.76, 0.48, 0.44));
-        C2 = vec3(1.05, 1.20, 1.42);
-        L3 = normalize(vec3(-0.15, 0.54, -0.83));
-        C3 = vec3(1.15, 1.12, 1.08);
-    }
-}
-
-// ----------------------------------------------------------------------------
-// Main Render
-// ----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera setup: 0 = Hero 3/4 view, 1 = ~2.5x Macro on tempering oxide band
-    vec3 ro, ta;
-    float fov;
-    if (uCamMode == 1) {
-        // ~2.5x macro focused on the iridescent tempering band transition zone
-        float macroShift = mix(-0.28, 0.14, clamp(uOpen, 0.0, 1.0));
-        vec2 targetXZ = rot2(BAR_ANGLE) * vec2(macroShift, 0.0);
-        ta = vec3(targetXZ.x, BRICK_H + 0.16, targetXZ.y);
-        ro = ta + vec3(0.28, 0.68, 1.18);
-        fov = 1.95;
-    } else {
-        // Hero museum specimen view
-        ta = vec3(0.02, BRICK_H + 0.11, 0.0);
-        ro = vec3(0.32, 1.38, 2.68);
-        fov = 1.62;
-    }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + fov * cw);
-
-    // Raymarch scene
-    float t = 0.0;
-    float tMax = 16.0;
-    bool hit = false;
-    for (int i = 0; i < 120; i++) {
-        vec3 p = ro + rd * t;
-        float d = mapScene(p);
-        if (d < 0.00055) {
-            hit = true;
-            break;
-        }
-        t += d;
-        if (t > tMax) break;
-    }
-
-    // Background studio cyclorama
-    vec3 bg = sampleStudioEnv(rd, uLightMode) * 0.58;
-    // Soft vignette on backdrop
-    float vig = 1.0 - 0.18 * dot(uv, uv);
-    vec3 col = bg * vig;
-
-    if (hit) {
-        vec3 p = ro + rd * t;
-        vec3 N = calcNormal(p);
-        vec3 V = -rd;
-
-        float dHero = mapHero(p);
-        // Zero-bug rule 2: exact bench classification
-        bool isBench = (p.y <= dHero + 0.001);
-
-        // Determine if steel bar vs ceramic firebrick plinth
-        float dBar = mapSteelBar(p);
-        float dBrick = mapFirebrick(p);
-        bool isSteel = (!isBench) && (dBar <= dBrick + 0.001);
-
-        // Construct anisotropic tangent frame
-        vec3 T, B;
-        if (isSteel) {
-            // Bar longitudinal axis in world space (direction of machined brushing)
-            vec2 axXZ = rot2(BAR_ANGLE) * vec2(1.0, 0.0);
-            vec3 barAxis = vec3(axXZ.x, 0.0, axXZ.y);
-            T = normalize(barAxis - N * dot(barAxis, N));
-            if (length(barAxis - N * dot(barAxis, N)) < 0.05) {
-                vec2 sideXZ = rot2(BAR_ANGLE) * vec2(0.0, 1.0);
-                T = normalize(vec3(sideXZ.x, 0.0, sideXZ.y));
-            }
-            B = normalize(cross(N, T));
-        } else {
-            vec3 upRef = (abs(N.y) < 0.99) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-            T = normalize(cross(upRef, N));
-            B = cross(N, T);
-        }
-
-        // Material parameters
-        vec3 albedo = vec3(0.18);
-        vec3 F0 = vec3(0.04);
-        float metallic = 0.0;
-        float ax = 0.45;
-        float ay = 0.45;
-        vec3 Nshade = N;
-
-        if (isSteel) {
-            vec3 qBar = toBarLocal(p);
-            float heatCoord = computeThermalCoord(qBar);
-
-            // Longitudinal brushed steel micro-grooves
-            float brush1 = vnoise2(vec2(qBar.x * 16.0, qBar.z * 260.0 + qBar.y * 220.0));
-            float brush2 = vnoise2(vec2(qBar.x * 42.0, qBar.z * 520.0 + qBar.y * 440.0));
-            float brush = (brush1 * 0.65 + brush2 * 0.35) - 0.5;
-
-            // Fine transverse chatter on chamfers/end-faces
-            float isEnd = smoothstep(0.75, 0.95, abs(dot(N, vec3(rot2(BAR_ANGLE) * vec2(1.0, 0.0), 0.0))));
-            float endMill = (vnoise2(vec2(qBar.z * 140.0, qBar.y * 140.0)) - 0.5) * isEnd;
-
-            // Heat-scale pitting at hottest tip
-            float scaleZone = smoothstep(0.78, 0.97, heatCoord);
-            float pitCell = voronoiPit(qBar.xz * 34.0 + vec2(qBar.y * 24.0, 1.9));
-            float pitMask = smoothstep(0.32, 0.10, pitCell) * scaleZone;
-            float flake = fbm2(qBar.xz * 28.0 + qBar.y * 14.0);
-
-            // Perturb normal slightly for brushed grooves and heat-scale pits
-            float grooveAmp = mix(0.055, 0.025, scaleZone);
-            Nshade = normalize(
-                N +
-                B * (brush * grooveAmp + endMill * 0.04) +
-                T * ((flake - 0.5) * 0.11 * scaleZone) +
-                B * ((pitCell - 0.45) * 0.14 * pitMask)
-            );
-            // Re-orthogonalize tangent frame to perturbed normal
-            T = normalize(T - Nshade * dot(T, Nshade));
-            B = normalize(cross(Nshade, T));
-
-            float NdotV = max(dot(Nshade, V), 0.001);
-
-            // Thin-film iron oxide reflectance
-            vec3 oxCol = oxideSpectrum(heatCoord, NdotV);
-            // Subtle micro-variation from brushed grain
-            oxCol *= (0.94 + 0.12 * brush1);
-            // Darken inside heat-scale pits
-            oxCol = mix(oxCol, vec3(0.09, 0.095, 0.105), pitMask * 0.72);
-
-            if (uLightMode == 1) {
-                // Pure neutral grayscale albedo/F0 in LightMode 1
-                oxCol = vec3(0.68) * (0.94 + 0.12 * brush1);
-                oxCol = mix(oxCol, vec3(0.24), pitMask * 0.65);
-            }
-
-            metallic = mix(0.96, 0.52, scaleZone * (0.45 + 0.55 * pitMask));
-            albedo = mix(oxCol * 0.18, oxCol * 0.45, scaleZone);
-            F0 = mix(vec3(0.06), oxCol, metallic);
-
-            // Anisotropic roughness: smoother along longitudinal brush direction (ax),
-            // wider specular streak across brush lines (ay)
-            float baseAx = mix(0.11, 0.48, scaleZone) + pitMask * 0.22;
-            float baseAy = mix(0.34, 0.58, scaleZone) + pitMask * 0.18;
-            ax = clamp(baseAx + brush * 0.03, 0.07, 0.75);
-            ay = clamp(baseAy + brush * 0.05, 0.14, 0.85);
-        } else if (!isBench) {
-            // Refractory ceramic firebrick plinth (porous alumina-silicate firebrick)
-            vec3 qBrick = toBrickLocal(p);
-            float grain = fbm2(qBrick.xz * 22.0 + qBrick.y * 14.0);
-            float pores = voronoiPit(qBrick.xz * 58.0 + qBrick.y * 32.0);
-            float poreMask = smoothstep(0.24, 0.08, pores);
-
-            // Subtle thermal scorch / heat-halo on the firebrick beneath the hot tip
-            vec3 qBar = toBarLocal(p);
-            float hotDist = length((qBar.xz - vec2(-0.88, 0.0)) * vec2(0.85, 1.35));
-            float scorch = smoothstep(0.68, 0.12, hotDist) * smoothstep(-0.02, 0.05, qBrick.y);
-
-            vec3 brickCol = mix(vec3(0.38, 0.34, 0.29), vec3(0.49, 0.44, 0.37), grain);
-            brickCol *= (1.0 - 0.26 * poreMask);
-            brickCol = mix(brickCol, vec3(0.16, 0.14, 0.13), scorch * 0.58);
-
-            if (uLightMode == 1) {
-                float lum = dot(brickCol, vec3(0.2126, 0.7152, 0.0722));
-                brickCol = vec3(lum);
-            }
-
-            // Micro-bump for porous refractory clay
-            vec2 gOff = vec2(0.015, 0.0);
-            float gx = fbm2((qBrick.xz + gOff.xy) * 32.0) - fbm2((qBrick.xz - gOff.xy) * 32.0);
-            float gz = fbm2((qBrick.xz + gOff.yx) * 32.0) - fbm2((qBrick.xz - gOff.yx) * 32.0);
-            Nshade = normalize(N + vec3(gx, 0.0, gz) * 0.22);
-            T = normalize(T - Nshade * dot(T, Nshade));
-            B = normalize(cross(Nshade, T));
-
-            albedo = brickCol;
-            F0 = vec3(0.035);
-            metallic = 0.0;
-            ax = 0.78 + poreMask * 0.14;
-            ay = ax;
-        } else {
-            // Studio bench surface at y = 0 (matte dark architectural slate / lab bench)
-            float benchTex = fbm2(p.xz * 2.8);
-            float fineTex = vnoise2(p.xz * 28.0);
-            vec3 benchCol = mix(vec3(0.068, 0.072, 0.078), vec3(0.098, 0.102, 0.108), benchTex);
-            benchCol *= (0.95 + 0.10 * fineTex);
-            // Radial falloff on bench so it blends smoothly into the studio backdrop
-            float rFade = smoothstep(5.5, 1.2, length(p.xz));
-            benchCol *= (0.72 + 0.28 * rFade);
-
-            if (uLightMode == 1) {
-                float lum = dot(benchCol, vec3(0.2126, 0.7152, 0.0722));
-                benchCol = vec3(lum);
-            }
-
-            albedo = benchCol;
-            F0 = vec3(0.032);
-            metallic = 0.0;
-            ax = 0.56 + 0.14 * benchTex;
-            ay = ax;
-        }
-
-        // Lighting
-        vec3 L1, C1, L2, C2, L3, C3;
-        getLights(uLightMode, L1, C1, L2, C2, L3, C3);
-
-        float ao = calcAO(p, N);
-        // Hero-only soft shadow with exact rule-3 bias p + N * 0.014
-        float sh1 = calcSoftShadow(p + N * 0.014, L1, 6.0, 14.0);
-        float sh2 = calcSoftShadow(p + N * 0.014, L2, 6.0, 9.0);
-
-        vec3 Lo = vec3(0.0);
-        Lo += evalAnisoPBR(Nshade, V, L1, T, B, albedo, F0, metallic, ax, ay, C1) * sh1;
-        Lo += evalAnisoPBR(Nshade, V, L2, T, B, albedo, F0, metallic, ax, ay, C2) * (0.35 + 0.65 * sh2);
-        Lo += evalAnisoPBR(Nshade, V, L3, T, B, albedo, F0, metallic, ax, ay, C3);
-
-        // Anisotropic IBL reflection from studio softboxes + negative-fill flags
-        // Bend reflection normal along anisotropic stretch direction
-        float aniso = clamp((ay - ax) / max(ay, 0.001), 0.0, 0.85);
-        vec3 anisoT = cross(B, V);
-        vec3 anisoN = cross(anisoT, B);
-        float anisoLen = length(anisoN);
-        vec3 bentN = (anisoLen > 1e-4)
-            ? normalize(mix(Nshade, anisoN / anisoLen, aniso * 0.45))
-            : Nshade;
-        vec3 R = reflect(-V, bentN);
-
-        float NdotV = max(dot(Nshade, V), 0.001);
-        vec3 Fenv = F_Schlick(NdotV, F0);
-        float roughMean = 0.5 * (ax + ay);
-
-        // Dual-lobe studio IBL approximation (sharp + blurred reflection)
-        vec3 envSharp = sampleStudioEnv(R, uLightMode);
-        vec3 envBlur  = sampleStudioEnv(normalize(mix(R, Nshade, clamp(roughMean * 0.72, 0.0, 0.9))), uLightMode);
-        vec3 envSpec  = mix(envSharp, envBlur, clamp(roughMean * 1.15, 0.0, 1.0));
-        vec3 envDiff  = sampleStudioEnv(Nshade, uLightMode);
-
-        // Environment specular occlusion & energy conservation
-        float specAO = clamp(pow(NdotV + ao, exp2(-16.0 * roughMean - 1.0)) - 1.0 + ao, 0.15, 1.0);
-        vec3 iblSpec = envSpec * Fenv * (1.0 - roughMean * 0.42) * specAO;
-        vec3 iblDiff = envDiff * albedo * (1.0 - metallic) * (vec3(1.0) - Fenv) * ao * 0.85;
-
-        col = Lo + iblSpec + iblDiff;
-
-        // Subtle atmospheric distance blend into studio cyclorama at bench horizon
-        if (isBench) {
-            float fog = 1.0 - exp(-0.018 * t * t);
-            col = mix(col, bg * vig, clamp(fog, 0.0, 0.92));
-        }
-    }
-
-    // Exposure & ACES Filmic Tone Mapping (keeps hero luminance cleanly inside 10-248)
-    float exposure = (uLightMode == 3) ? 0.92 : 0.98;
-    col = acesToneMap(col * exposure);
-
-    // Pure neutral grayscale enforcement for uLightMode == 1
-    if (uLightMode == 1) {
-        float g = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = vec3(g);
-    }
-
-    // Subtle lift floor & ceiling roll-off to guarantee hero lum in 10-248 (0% black/clipped)
-    col = pow(clamp(col * 0.935 + 0.0025, 0.0, 0.938), vec3(1.0 / 2.2));
-    fragColor = vec4(col, 1.0);
+void main(){
+    float a=2.*PI*fract(uTime/3.);
+    sweep=1.21*cos(a-1.35);
+    tilt=sin(a-1.35);
+    vec3 c=.5*(render(gl_FragCoord.xy+vec2(.24,.19))+render(gl_FragCoord.xy-vec2(.24,.19)));
+    c=max(vec3(.002),c);
+    c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

@@ -37,80 +37,151 @@ float sq(float x) { return x*x; }
 
 float gauss(float x) { return exp(-sq(x)); }
 
-vec3 courtyard(vec2 p) {
-    float horizon=smoothstep(-.4,.76,p.y+.18*p.x);
-    vec3 backdrop=mix(vec3(.08,.135,.16),vec3(.39,.53,.55),horizon);
-    float block=1.-smoothstep(-.08,.09,p.y-.30+.18*p.x);
-    backdrop=mix(backdrop,vec3(.15,.225,.235),block*.79);
-    float mullion=gauss((p.x+.77+.18*p.y)/.05)+gauss((p.x-.87+.18*p.y)/.074);
-    backdrop*=1.-.34*min(1.,mullion);
-    for(int i=0;i<7;i++) {
-        vec2 id=vec2(float(i),27.);
-        vec2 c=vec2(-1.7+float(i)*.57,.07+.41*(hash(id)-.5));
-        float light=1.-smoothstep(.035,.13,length((p-c)*vec2(.82,1.)));
-        backdrop+=vec3(.65,.35,.11)*light*(.33+.51*hash(id+4.));
+uniform float uTime, uOpen;
+uniform int uCamMode,uLightMode;
+const float tau=6.2831853;
+float px,phase;
+vec3 courtyard(vec2 p){
+    float sky=smoothstep(-.22,.6,p.y+.14*p.x);
+    vec3 c=mix(vec3(.011,.025,.042),vec3(.37,.57,.74),sky);
+    float roof=.16+.19*noise(vec2(p.x*4.,31.))-.15*p.x;
+    c*=.22+.78*smoothstep(roof-.12,roof+.12,p.y);
+    c+=vec3(.023,.04,.055)*fbm(p*3.);
+    for(int i=0;i<14;i++){
+        vec2 k=vec2(i,9);
+        vec2 pos=vec2(3.*hash(k)-1.5,.53*hash(k+3.)-.43);
+        float r=length(pos-p)/(.036+.106*hash(k+2.));
+        c+=(i%4==0?vec3(.18,.52,.71):vec3(1.,.36,.084))*
+           (.12+.8*hash(k+5.))*(1.-smoothstep(.62,1.19,r)+.32*exp(-.48*r*r));
     }
-    return backdrop;
+    return c;
 }
-float channel(float y,float center,float seed) {
-    return center+.055*sin(3.3*y+seed)+.025*sin(7.7*y+.4*seed)+.018*sin(12.2*y+seed);
+float path(float y,float seed){
+    return .103*(noise(vec2(y*2.3,seed))-.5)+.044*(noise(vec2(y*5.6,seed+4.))-.5)
+          +.011*(noise(vec2(y*14.,seed+7.))-.5)-.042*y;
 }
-vec3 study(vec2 p) {
-    float coarse=fbm(p*8.), grit=noise(p*330.);
-    float haze=fbm(p*vec2(3.3,1.4));
-    float clumps=smoothstep(.56,.79,noise(p*118.))*(.22+.78*coarse);
-    vec3 dust=mix(vec3(.38,.32,.24),vec3(.74,.66,.51),.42*coarse+.36*haze+.22*grit);
-    dust+=.067*(clumps-.19);
-    vec3 behind=courtyard(p);
-    dust=mix(dust,behind,.14+.14*(1.-haze));
-    float clear=0., sediment=0., wetEdge=0.;
-    float closestDrop=10.;
-    vec2 dropVec=vec2(4.);
-    for(int i=-2;i<=2;i++) {
-        float irow=floor(p.x/.42+.5)+float(i);
-        vec2 id=vec2(irow,41.);
-        float seed=6.28*hash(id);
-        float center=irow*.42+.19*(hash(id+3.)-.5);
-        float bottom=-1.74+2.37*hash(id+6.);
-        float junction=.10+.70*(hash(id+11.)-.5);
-        float y=max(p.y,bottom);
-        float line=channel(y,center,seed);
-        float branch=(.11+.22*hash(id+31.))*(hash(id+2.)>.48?1.:-1.);
-        // A tributary and the main channel share the same centerline downstream.
-        float fork=line+branch*smoothstep(junction-.02,junction+.72,y);
-        float tributary=step(.30,hash(id+26.));
-        float trunk=.022+.030*hash(id+18.)+
-            .021*tributary*(1.-smoothstep(junction-.1,junction+.1,y));
-        float width=trunk*(.88+.19*noise(vec2(y*9.,seed)));
-        float branchWidth=width*(.19+.40*hash(id+33.));
-        float d=abs(p.x-line)-width;
-        if(tributary>.5) d=min(d,abs(p.x-fork)-branchWidth);
-        float cap=smoothstep(bottom-.015,bottom+.046,p.y);
-        d+=.005*(coarse-.5)+.003*(grit-.5);
-        clear=max(clear,cap*(1.-smoothstep(-.005,.005,d)));
-        sediment=max(sediment,cap*gauss((d-.009)/.008)*(.23+.67*coarse));
-        wetEdge=max(wetEdge,cap*gauss((d+.008)/.005)*.67);
-        vec2 dv=(p-vec2(channel(bottom,center,seed),bottom))/vec2(width*1.26,width*1.80);
-        dv.x*=1.-.20*clamp(-dv.y,-1.,1.);
-        if(length(dv)<closestDrop){closestDrop=length(dv);dropVec=dv;}
+float glint=0.;
+float dist=4., bank=0., wake=0., best=10.,rad=.01;
+vec2 uv=vec2(5.);
+void bead(vec2 q,float size){
+    float d=length(q);
+    if(d<best){best=d;uv=q;rad=size;}
+}
+// bottom, upper limit, capture width and incoming side branch
+vec2 speck; float margin=4.;
+void run(vec2 p,float x,float seed,float bottom,float top,float width,float joinY,float arm,float offset){
+    if(abs(p.x-x)>.2+abs(arm)+width*2.)return;
+    float y=clamp(p.y,bottom,top);
+    float cx=x+path(y,seed);
+    float above=smoothstep(joinY-.02,joinY+.48,y);
+    float w=width*(.67+.51*noise(vec2(y*6.,seed+13.))+.13*noise(vec2(y*28.,seed)));
+    w*=1.-.31*above*step(.01,abs(arm));
+    float d=length(vec2(p.x-cx,p.y-y))-w;
+    if(arm!=0.){
+        float branch=cx+arm*above+.56*above*path(y,seed+51.);
+        d=min(d,length(vec2(p.x-branch,p.y-y))-w*.49);
     }
-    vec3 col=mix(dust,behind+.025*(grit-.5),clear*.96);
-    col=mix(col,dust*(.55+.43*clumps),sediment*.91*(1.-clear));
-    // Small pinned beads survive in the dusty interstices around the broad wash marks.
-    vec2 cell=floor(p*12.), f=fract(p*12.)-.5;
-    f-=.55*(vec2(hash(cell+3.),hash(cell+9.))-.5);
-    float bead=length(f)/(.024+.16*sq(hash(cell+20.)));
-    float pinned=(1.-smoothstep(.76,1.08,bead))*smoothstep(.64,.85,hash(cell+11.))*(1.-clear);
-    col=mix(col,behind*.88+vec3(.26)*gauss(length(f-vec2(-.026,.037))/.041),pinned*.79);
-    col+=wetEdge*vec3(.055,.067,.062);
-    float r=closestDrop;
-    vec3 lens=courtyard(p-dropVec*.20)*(.60+.32*max(0.,-dropVec.y));
-    lens+=vec3(.70,.81,.83)*gauss(length((dropVec-vec2(-.30,.36))*vec2(.75,1.25))/.20);
-    lens+=vec3(.22,.32,.35)*gauss((r-.86)/.08)*(.5+.5*clamp(-dropVec.y,-1.,1.));
-    return mix(col,lens,inside(r-1.));
+    dist=min(dist,d);
+    // Exclude whole spray footprints from the wash, testing their centres.
+    float sy=clamp(speck.y,bottom,top);
+    float sx=x+path(sy,seed);
+    float split=smoothstep(joinY-.02,joinY+.48,sy);
+    float clearance=length(speck-vec2(sx,sy))-1.32*width;
+    if(arm!=0.)clearance=min(clearance,length(speck-vec2(sx+split*(arm+.56*path(sy,seed+51.)),sy))-.68*width);
+    margin=min(margin,clearance);
+    bank=max(bank,gauss((abs(p.x-cx)-w*.78)/.003)*smoothstep(.0,.06,p.y-bottom));
+    bool moving=offset>=0.;
+    float t=fract(phase+offset);
+    float h=moving?1.32-2.64*(t-.055*sin(tau*2.*t)/2.-.014*sin(tau*4.*t)):bottom;
+    float b=width*(moving?.98:1.15)*(1.-.27*smoothstep(joinY-.02,joinY+.48,h)*step(.01,abs(arm)));
+    float dy=(p.y-h)/b;
+    float dx=(p.x-x-path(h,seed))/b;
+    float tail=smoothstep(-.3,2.4,dy);
+    dx=mix(dx,(p.x-cx)/b,tail);
+    float stretch=moving?1.44-.26*cos(2.*tau*t):1.01+.16*hash(vec2(seed,3.));
+    vec2 q=vec2(dx*(1.+(moving?.23:.11)*clamp(dy,-.55,1.5)+.15*tail),dy/stretch);
+    q.x+=.032*sin(seed+dy*3.)+.016*sin(seed+dy*6.);
+    bead(q,b);
+    if(moving){
+        float age=mod(p.y-h,2.64);
+        float film=exp(-age*3.3)*smoothstep(0.,.022,age)*(1.-smoothstep(1.8,2.6,age));
+        float ribbon=(p.x-cx)/(.26*w+.004);
+        wake=max(wake,film*gauss(ribbon));
+        glint=max(glint,film*gauss((ribbon+.82)/.21));
+    }
 }
-
-void main() {
-    vec2 position=(2.0*gl_FragCoord.xy-uResolution)/max(1.0,min(uResolution.x,uResolution.y));
-    fragColor=vec4(clamp(study(position),0.0,1.0),1.0);
+void spray(vec2 p,float scale,float seed){
+    vec2 id=floor(p*scale)+seed;
+    float r=.034+.157*pow(hash(id),3.);
+    vec2 f=fract(p*scale)-.5+(.84-2.*r)*(vec2(hash(id+8.),hash(id+12.))-.5);
+    if(hash(id+3.)>.59)
+        {
+            vec2 q=f/vec2(r,r*(1.+.36*r));
+            if(length(q)<best){speck=p-f/scale;bead(q,r/scale);}
+        }
+}
+vec3 lens(vec2 q,vec2 p){
+    float r=min(1.,length(q));
+    float z=sqrt(max(.001,1.-r*r));
+    vec3 c=courtyard(.64*p-q*(.91+.68*(1.-z)));
+    c*=.29+.32*z;
+    c+=vec3(.34,.53,.69)*gauss((r-.86)/.079)*max(0.,-q.y);
+    vec2 light=uLightMode==2?vec2(-.73,.14):vec2(-.32,.49);
+    c+=vec3(1.6,1.9,2.)*gauss(length((q-light)*vec2(8.,15.)));
+    c+=vec3(.26,.38,.47)*gauss((r-.80)/.046)*max(0.,q.y-.21);
+    c+=vec3(.6,.72,.81)*gauss(length((q-light-vec2(.18,.025))*vec2(19.,24.)));
+    c+=vec3(.58,.73,.87)*gauss((r-.945)/.023)*max(.0,-q.x-.24);
+    c*=.53+.47*smoothstep(.002,.016,rad);
+    return c*(1.-.88*smoothstep(.88,1.,r));
+}
+void main(){
+    px=2./max(uResolution.y,1.);
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px;
+    if(uCamMode==1){p=p*.4+vec2(-.18,.14);px*=.4;}
+    phase=fract(uTime/3.);
+    speck=p;
+    spray(p,9.,3.);spray(p,19.,28.);spray(p,43.,17.);
+    vec2 spr=uv; float sprRad=rad; best=10.;
+    run(p,-1.18,17.,-.29,1.3,.023,.6,.0,-1.);
+    run(p,-.94,32.,-1.4,1.4,.051,.04,.0,.24);
+    run(p,-.71,51.,.31,1.4,.018,.6,.0,-1.);
+    run(p,-.54,43.,-.85,-.34,.014,.6,.0,-1.);
+    run(p,-.18,26.,-1.4,1.4,.075,.24,-.31,.0);
+    run(p,.046,12.,-.46,1.3,.026,.53,.118,-1.);
+    run(p,.315,63.,.29,.81,.032,.6,.0,-1.);
+    run(p,.74,8.,-1.4,1.4,.041,-.43,-.265,.63);
+    run(p,1.03,91.,-.64,.43,.023,.6,.0,-1.);
+    run(p,1.24,23.,.36,1.4,.016,.6,.0,-1.);
+    if(margin>sprRad*1.9+.006)bead(spr,sprRad);
+    float cloud=fbm(p*vec2(3.8,2.4));
+    float flakeWarp=3.*noise(p*83.);
+    float grit=(.57*noise(mat2(361.,221.,-221.,361.)*p+flakeWarp)+.43*noise(p*716.));
+    float streak=fbm(p*vec2(146.,9.));
+    float silt=fbm(p*vec2(38.,5.));
+    float fine=fbm(p*112.);
+    float flake=fbm(p*38.);
+    float d=dist+.022*(flake-.5)+.008*(fine-.5)+.004*(grit-.5);
+    float clear=1.-smoothstep(-px,px,d);
+    float sediment=gauss((d-.004)/.008)*(.4+fine);
+    float depth=max(.03,.87+1.24*(cloud-.5)+.64*(flake-.5)+.96*(fine-.5)+.53*(grit-.5)+.58*(silt-.5));
+    vec3 bg=courtyard(p+vec2(.045,-.06)*wake);
+    vec3 sand=vec3(.255,.169,.097)*(.34+.64*cloud+.18*p.y+.27*(streak-.5)+.37*(fine-.5));
+    if(uLightMode==2)sand*=vec3(1.4,1.,.76);
+    if(uLightMode==3){sand*=.53;bg*=1.7;}
+    float alpha=1.-exp(-depth*1.9);
+    vec3 c=mix(bg,sand,alpha*(1.-clear));
+    c*=1.-.74*sediment;
+    float residue=clear*(.045+.27*gauss(d/.018))*(.3+streak+fine);
+    c=mix(c,sand,residue);
+    c+=vec3(.12,.17,.21)*bank*clear*smoothstep(.34,.71,streak);
+    c+=vec3(.085,.073,.059)*smoothstep(.64,.87,grit)*alpha*(1.-clear);
+    c+=vec3(.12,.19,.24)*wake+vec3(.35,.49,.62)*glint;
+    c*=1.-.46*gauss((best-1.)/.23);
+    float aa=min(.9,.65*px/rad);
+    c=mix(c,lens(uv,p),1.-smoothstep(1.-aa,1.+aa,best));
+    // Narkowicz ACES fit
+    c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),.0,1.);
+    c=pow(c,vec3(.45455));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

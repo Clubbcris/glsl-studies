@@ -1,4 +1,7 @@
 #version 300 es
+// Galvanized zinc spangle | metals/02, original study 4778681
+// Hoskins hash, Quilez quadratic blends and tetrahedral normals,
+// Narkowicz ACES fit. See credit.md and THIRD_PARTY_NOTICES.md.
 precision highp float;
 precision highp int;
 
@@ -60,8 +63,8 @@ float fbm2(vec2 p) {
 // -----------------------------------------------------------------------------
 // L-Bracket Sheet-Metal Geometry Constants & Transforms
 // -----------------------------------------------------------------------------
-const float SHEET_HT   = 0.028;  // half-thickness (5.6 cm scale model)
-const float EDGE_BEVEL = 0.0065; // crisp rolled/sheared edge radius
+const float SHEET_HT   = 0.021;  // half gauge
+const float EDGE_BEVEL = 0.003; // crisp rolled/sheared edge radius
 const float BEND_RC    = 0.165;  // centerline bend radius
 const float X_BEND     = -0.18;  // horizontal bend tangent x
 const float X_MAX      = 0.64;   // base flange tip x
@@ -79,24 +82,10 @@ mat2 rot2(float a) {
     return mat2(c, -s, s, c);
 }
 
-// World -> Bracket local space (rotated ~28 deg for dramatic 3/4 presentation)
-vec3 toBracketLocal(vec3 p) {
-    vec3 q = p;
-    q.xz = rot2(-0.46) * q.xz;
-    return q;
-}
-
-vec3 dirToBracketLocal(vec3 d) {
-    vec3 q = d;
-    q.xz = rot2(-0.46) * q.xz;
-    return q;
-}
-
-vec3 dirFromBracketLocal(vec3 d) {
-    vec3 q = d;
-    q.xz = rot2(0.46) * q.xz;
-    return q;
-}
+// Camera, lights and geometry all in sheet-local space.
+vec3 toBracketLocal(vec3 p){return p;}
+vec3 dirToBracketLocal(vec3 d){return d;}
+vec3 dirFromBracketLocal(vec3 d){return d;}
 
 float sdSegment2D(vec2 p, vec2 a, vec2 b) {
     vec2 pa = p - a, ba = b - a;
@@ -117,22 +106,14 @@ float smax(float a, float b, float k) {
 float mapHero(vec3 pWorld) {
     vec3 p = toBracketLocal(pWorld);
 
-    // 1. Centerline distance in (x, y) cross-section
-    vec2 q = p.xy;
-    float dHoriz = sdSegment2D(q, vec2(X_BEND, SHEET_HT), vec2(X_MAX, SHEET_HT));
-    float dVert  = sdSegment2D(q, vec2(X_VERT, C_Y), vec2(X_VERT, Y_MAX));
-
-    vec2 vc = q - vec2(X_BEND, C_Y);
-    float dCenter = min(dHoriz, dVert);
-    if (vc.x < 0.0 && vc.y < 0.0) {
-        float dArc = abs(length(vc) - BEND_RC);
-        dCenter = min(dCenter, dArc);
-    }
-
-    // 2. Extrude along width z and round sheared sheet edges
-    float dCross = dCenter - (SHEET_HT - EDGE_BEVEL);
-    float dWidth = abs(p.z) - (HALF_W - EDGE_BEVEL);
-    float dPlate = length(max(vec2(dCross, dWidth), 0.0)) + min(max(dCross, dWidth), 0.0) - EDGE_BEVEL;
+    vec2 v=p.xy-vec2(X_BEND,C_Y);
+    float d=v.x<0. && v.y<0. ? abs(length(v)-BEND_RC) :
+            (v.x>v.y ? abs(p.y-SHEET_HT) : abs(p.x-X_VERT));
+    // Rounded rectangular blank corners in the developed plane.
+    vec2 ends=vec2(max(p.x-X_MAX,p.y-Y_MAX),abs(p.z)-HALF_W)+.039;
+    float outline=length(max(ends,0.))+min(max(ends.x,ends.y),0.)-.039;
+    vec2 cut=vec2(d-SHEET_HT,outline)+EDGE_BEVEL;
+    float dPlate=length(max(cut,0.))+min(max(cut.x,cut.y),0.)-EDGE_BEVEL;
 
     // 3. Punched industrial mounting holes (2 on horizontal base, 2 on vertical upright)
     // Base flange holes: centered at x = 0.32, z = +/- 0.34
@@ -160,7 +141,7 @@ float mapScene(vec3 p) {
 
 // Unit-weight tetrahedral normal (Rule 1)
 vec3 calcNormalHero(vec3 p) {
-    const float e = 0.0005;
+    const float e = 0.00016;
     const vec2 k = vec2(1.0, -1.0);
     return normalize(
         k.xyy * mapHero(p + k.xyy * e) +
@@ -269,594 +250,133 @@ SheetFrame getSheetFrame(vec3 pWorld, vec3 nWorld) {
 }
 
 // -----------------------------------------------------------------------------
-// Hot-Dip Galvanized Zinc Spangle (Sharp Voronoi + 6-Fold HCP Dendrites)
-// -----------------------------------------------------------------------------
-struct SpangleData {
-    vec2  grainId;
-    float edgeDist;     // distance to sharp polygonal crystal boundary
-    float dendrite;     // feathery 6-fold HCP crystal height [0..1]
-    vec2  microSlope;   // local crystal micro-relief gradient
-    vec2  facetTilt;    // discrete grain crystallographic normal tilt
-    float grainBright;  // discrete reflectance tier (mirror-bright vs satin-dark)
-    float grainRough;   // discrete per-grain roughness
-    vec3  grainTint;    // subtle cool-zinc / silver-pewter crystal tint
-};
-
-SpangleData evalZincSpangle(vec2 uv, float sideId, float openParam) {
-    // uOpen (0..1): 0 = fine micro-spangle, 1 = bold large architectural spangle
-    float scale = 17.5 * pow(3.6 / 17.5, clamp(openParam, 0.0, 1.0));
-
-    // Offset opposite face of sheet so inner/outer faces have independent crystals
-    vec2 p = uv * scale + (sideId < 0.0 ? vec2(37.4, -19.2) : vec2(0.0));
-
-    // Tiny domain warp ONLY at microscopic scale so grain boundaries stay sharp polygons
-    vec2 nCell = floor(p);
-    vec2 fCell = fract(p);
-
-    // Pass 1: Find nearest nucleation site (F1)
-    float d1 = 8.0;
-    vec2 bestOffset = vec2(0.0);
-    vec2 bestCell = vec2(0.0);
-    vec2 bestR = vec2(0.0);
-
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            vec2 g = vec2(float(i), float(j));
-            vec2 cell = nCell + g;
-            // Jitter 0.86 produces authentic irregular 5-7 sided zinc polygons
-            vec2 o = 0.07 + 0.86 * hash22(cell);
-            vec2 r = g + o - fCell;
-            float d = dot(r, r);
-            if (d < d1) {
-                d1 = d;
-                bestOffset = o;
-                bestCell = cell;
-                bestR = r;
-            }
-        }
+// Competitive growth in unrolled sheet coordinates. Each nucleus has
+// its own induction time, preferred axis and axial growth rate.
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float phase;
+vec3 zinc(vec3 p,vec3 n,vec3 eye){
+    SheetFrame f=getSheetFrame(p,n);
+    vec2 uv=f.uv;
+    float scale=15.*pow(.24,clamp(uOpen,0.,1.));
+    vec2 q=uv*scale+vec2(13.1,2.8)*f.sideId;
+    vec2 raw=q;q+=.20*(vec2(fbm2(q*2.),fbm2(q*2.+71.))-.47);
+    vec2 cell=floor(q),r=fract(q),local=vec2(0),id=cell;
+    float first=10.,second=10.;
+    for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
+        vec2 g=vec2(i,j);
+        vec3 seed=hash32(cell+g);
+        vec2 v=r-g-.04-.92*seed.xy;
+        vec2 axis=hash22(cell+g+17.)-.5;
+        float cost=dot(v,v)+1.55*sq(dot(axis,v))+.27*seed.z;
+        if(cost<first){
+            second=first; first=cost; id=cell+g; local=v;
+        }else second=min(second,cost);
     }
+    vec3 a=hash32(id+3.71),b=hash32(id+9.78);
+    vec2 x=rot2(a.x*TAU)*(local+.89*(raw-q));
+    x.y*=1.+.88*a.y;
+    float angle=atan(x.y,x.x+1.e-7);
+    float arm=floor(angle*3./PI+.5);
+    vec2 twig=rot2(arm*PI/3.)*x;
+    float armSeed=hash12(id+vec2(mod(arm,6.),5.));
+    float rib=twig.x-.57735*abs(twig.y)+.012*valueNoise(x*16.)+armSeed;
+    float frost=valueNoise(vec2(rib*32.,twig.y*6.));
+    float flake=valueNoise(vec2(rib*13.,twig.y*3.));
+    float sector=armSeed;
+    float textureZ=.36*(frost-.5)+.25*(flake-.5)+.37*(sector-.5)+.21*bell(twig.y*75.);
+    textureZ*=.24+.93*smoothstep(.08,.83,b.y+armSeed*.35);
+    float grit=valueNoise(uv*380.)-.5;
+    float roll=valueNoise(uv*vec2(25.,510.))-.5;
+    float edge=f.edgeMask;
+    float punch=min(length(vec2(p.x-.32,abs(p.z)-.34)),length(vec2(p.y-.74,abs(p.z)-.34)));
+    float lip=bell((punch-.084)*160.);
+    float shear=valueNoise(f.uv*350.)-.5;
+    float crossDepth=abs(p.x-X_VERT)<.04?p.x-X_VERT:p.y-SHEET_HT;
+    float burnish=smoothstep(.001,.009,crossDepth);
+    vec2 slope=(a.yz-.5)*.14+textureZ*.076+.017*vec2(grit,roll);
+    slope+=.03*(vec2(fbm2(uv*5.),fbm2(uv*6.+4.))-.47);
+    slope=mix(slope,vec2(shear*.09,grit*.08),edge);
+    vec3 ns=normalize(n+f.T*slope.x+f.B*slope.y);
+    vec3 ray=reflect(-eye,ns);
+    float rough=mix(.06+.21*b.y,.095,edge);
+    // Finite strip lights. Reflections in the inside corner pick up
+    // a second bounce from the other flange, fading at its free end.
+    vec3 d=ray;
+    vec3 h=p+ray*min(3.,max(0.,(p.x-X_VERT-SHEET_HT)/max(.001,-ray.x)));
+    float wall=smoothstep(.0,.12,-ray.x)*smoothstep(.0,.1,n.y)*
+       (1.-smoothstep(.53,.86,abs(h.z)))*(1.-smoothstep(.88,1.22,h.y));
+    vec3 k=p+ray*min(3.,max(0.,(p.y-2.*SHEET_HT)/max(.001,-ray.y)));
+    float base=smoothstep(.0,.12,-ray.y)*smoothstep(.0,.1,n.x)*
+       (1.-smoothstep(.53,.85,abs(k.z)))*(1.-smoothstep(.47,.79,k.x));
+    d.xy=mix(d.xy,abs(d.xy),vec2(wall,base));
+    float bounce=max(wall,base);
+    float az=d.z+.55*p.z+.16*(p.x+p.y);
+    float light=-.325+.54*sin(phase);
+    float band=bell((az-light)/(.096+rough*.81));
+    float fill=bell((az+.96)/(.11+rough));
+    vec3 env=vec3(.09,.105,.12)*(.65+.45*d.y)
+       +vec3(1.16,1.13,1.04)*band*(1.25-rough*2.)
+       +vec3(.23,.275,.34)*fill
+       +vec3(1.4,1.55,1.7)*bell((d.y-.88)/(.055+rough*.4))
+       +vec3(1.3,1.14,.91)*bell((d.x-.97)/.11);
+    env*=1.-.56*bounce;
+    env+=edge*vec3(.07,.08,.10)*(1.+shear);
+    env+=vec3(.095,.104,.12)*bounce*bell((d.x-.71)/.28);
+    float ao=calcAO(p,n);
+    float brightness=max(.24,.52+.55*b.x+textureZ+.19*grit+.085*roll);
+    brightness*=1.-.11*bell((second-first)*58.);
+    brightness=mix(brightness,.54+.26*shear+.23*burnish,edge)+.08*lip;
+    vec3 metal=mix(vec3(.77,.83,.90),vec3(.99,.95,.89),b.z*.76);
+    float fres=pow(1.-clamp(dot(ns,eye),0.,1.),5.);
+    if(uLightMode==2)env=env*.46+vec3(1.7,1.35,.98)*bell((d.y-.32)/(.06+rough));
+    if(uLightMode==3)env=env*.29+vec3(.75,1.,1.32)*bell((d.z+.91)/(.06+rough));
+    return mix(metal,vec3(1.),fres)*brightness*(env+.038)*ao*ao*.59;
+}
 
-    // Pass 2: Exact Euclidean distance to nearest polygonal Voronoi bisector
-    float edgeDist = 8.0;
-    for (int j = -2; j <= 2; j++) {
-        for (int i = -2; i <= 2; i++) {
-            vec2 g = vec2(float(i), float(j));
-            vec2 cell = nCell + g;
-            if (dot(cell - bestCell, cell - bestCell) < 0.5) continue;
-            vec2 o = 0.07 + 0.86 * hash22(cell);
-            vec2 r = g + o - fCell;
-            vec2 diff = r - bestR;
-            float lenD = length(diff);
-            if (lenD > 1e-4) {
-                float dEdge = dot(0.5 * (bestR + r), diff / lenD);
-                edgeDist = min(edgeDist, dEdge);
-            }
-        }
+vec3 bench(vec3 p){
+    vec3 l=normalize(vec3(.62,1.,-.72));
+    if(uLightMode==2)l=normalize(vec3(.9,.32,.3));
+    if(uLightMode==3)l=normalize(vec3(-.62,.65,-.8));
+    float sh=softShadowHero(p+.001*vec3(0,1,0),l,3.,5.);
+    float dist=mapHero(p);
+    float pool=bell(length(p.xz+vec2(.65,.5))*.60);
+    float grain=.78+.35*fbm2(p.xz*6.)+.16*(valueNoise(p.xz*245.)-.5);
+    return vec3(.039,.052,.068)*grain*(.42+pool)*(.29+.71*sh)
+       *(.12+.88*(1.-exp(-dist*14.)));
+}
+vec3 render(vec2 pixel){
+    vec3 target=vec3(.04,.391,0.);
+    vec3 view=vec3(3.,2.29,2.29);
+    float size=.464;
+    if(uCamMode==1){target=vec3(-.293,.516,.365);view=vec3(2.,.87,.76);size=.313;}
+    vec3 ro=target+view;
+    vec3 w=normalize(view),u=normalize(cross(vec3(0,1,0),w)),v=cross(w,u);
+    vec2 uv=(pixel-.5*uResolution)/min(uResolution.y,uResolution.x*.75);
+    vec3 rd=normalize((u*uv.x+v*uv.y)*size-w);
+    float floorT=-ro.y/min(-.00001,rd.y);
+    vec3 ra=(vec3(-.38,-.001,-.69)-ro)/rd,rb=(vec3(.65,1.07,.69)-ro)/rd;
+    vec3 lo=min(ra,rb),hi=max(ra,rb);
+    float t=max(max(lo.x,lo.y),lo.z),stop=min(min(hi.x,hi.y),min(floorT,hi.z));
+    vec3 color;
+    bool hit=false;
+    for(int i=0;i<105;i++){
+        if(t>stop)break;
+        float h=mapHero(ro+rd*t);
+        if(h<.00012){hit=true;break;}
+        t+=h*.94;
     }
-
-    // Per-grain discrete crystallographic properties
-    vec3 h3 = hash32(bestCell + vec2(13.7, 5.3));
-    vec3 h3b = hash32(bestCell * 1.37 + vec2(41.1, 29.8));
-
-    // Local coordinates relative to grain's nucleation center
-    vec2 lp = -bestR;
-    float theta = h3.x * TAU;
-    vec2 rlp = rot2(theta) * lp;
-
-    // 6-fold hexagonal close-packed (HCP) zinc dendritic crystal growth
-    float rad = length(rlp);
-    float ang = atan(rlp.y, rlp.x);
-    // Fold into 60-degree crystal sector
-    float sector = mod(ang + PI, PI / 3.0) - PI / 6.0;
-    // Coordinates aligned with primary dendrite arm in this sector
-    vec2 armP = vec2(rad * cos(sector), rad * sin(sector));
-
-    // Primary dendrite spine (sharp central rib radiating from nucleus)
-    float primaryArm = exp(-abs(armP.y) * 26.0) * smoothstep(0.02, 0.14, armP.x);
-
-    // Secondary feathery side-branches growing at 60 deg off primary arm
-    float branchCoord = armP.x * 16.0 - abs(armP.y) * 9.2;
-    float featherWave = 0.5 + 0.5 * cos(branchCoord * TAU + h3.y * 6.0);
-    float secondary = pow(featherWave, 1.7) * exp(-abs(armP.y) * 5.5) * smoothstep(0.03, 0.18, rad);
-
-    // Fine parallel crystalline lamellae (basal slip striations)
-    float striaFreq = mix(24.0, 44.0, h3b.x);
-    float stria = 0.5 + 0.5 * sin(rlp.x * striaFreq + 0.35 * sin(rlp.y * 14.0));
-    // Sub-sector facet variation (each of the 6 dendritic petals can differ slightly in tilt)
-    float sectorIdx = floor((ang + PI) / (PI / 3.0));
-    float petalHash = hash12(bestCell * 7.13 + vec2(sectorIdx, 3.1));
-
-    float dendrite = clamp(0.45 * primaryArm + 0.42 * secondary + 0.25 * stria, 0.0, 1.0);
-
-    // Analytical micro-slope for crisp dendritic feather relief
-    float dBranch = -sin(branchCoord * TAU + h3.y * 6.0) * exp(-abs(armP.y) * 5.5);
-    float dStria  = cos(rlp.x * striaFreq) * 0.45;
-    vec2 localSlope = vec2(dStria + dBranch * 0.55, -sign(armP.y) * primaryArm * 1.1 + dBranch * 0.35);
-    // Rotate slope back to sheet UV frame
-    vec2 microSlope = rot2(-theta) * localSlope;
-
-    // Discrete crystallographic facet tilt per grain (up to ~14 deg) + subtle petal sub-tilt
-    vec2 tiltDir = vec2(cos(h3.y * TAU), sin(h3.y * TAU));
-    float tiltMag = mix(0.05, 0.24, pow(h3.z, 0.85));
-    vec2 petalTilt = vec2(cos(petalHash * TAU), sin(petalHash * TAU)) * 0.035;
-    vec2 facetTilt = tiltDir * tiltMag + petalTilt;
-
-    // Abrupt metallic reflectance jump across grains:
-    // ~30% mirror-bright basal grains, ~35% mid-sheen grains, ~35% satin-dark frosted grains
-    float tier = h3b.y;
-    float grainBright;
-    float grainRough;
-    if (tier > 0.68) {
-        // Mirror-bright smooth basal crystal
-        grainBright = mix(0.96, 1.12, (tier - 0.68) / 0.32);
-        grainRough  = mix(0.11, 0.19, h3b.z);
-    } else if (tier > 0.34) {
-        // Medium satin-metallic spangle
-        grainBright = mix(0.76, 0.92, (tier - 0.34) / 0.34);
-        grainRough  = mix(0.24, 0.36, h3b.z);
-    } else {
-        // Dark frosted-satin prismatic crystal
-        grainBright = mix(0.56, 0.72, tier / 0.34);
-        grainRough  = mix(0.40, 0.56, h3b.z);
-    }
-
-    // Dendritic frost subtly modulates roughness & local sheen inside the grain
-    grainRough = clamp(grainRough + (0.5 - dendrite) * 0.065, 0.09, 0.65);
-
-    // Subtle realistic zinc alloy tint variation (cool steel-blue to silvery pewter)
-    vec3 tintA = vec3(0.84, 0.87, 0.91); // crisp cool zinc silver
-    vec3 tintB = vec3(0.75, 0.79, 0.84); // bluish-slate zinc
-    vec3 tintC = vec3(0.87, 0.86, 0.84); // faint warm silver-pewter
-    vec3 grainTint = mix(mix(tintA, tintB, h3.z), tintC, h3b.x * 0.45);
-
-    SpangleData sd;
-    sd.grainId     = bestCell;
-    sd.edgeDist    = edgeDist;
-    sd.dendrite    = dendrite;
-    sd.microSlope  = microSlope;
-    sd.facetTilt   = facetTilt;
-    sd.grainBright = grainBright;
-    sd.grainRough  = grainRough;
-    sd.grainTint   = grainTint;
-    return sd;
+    if(hit){
+        vec3 p=ro+rd*t;
+        color=zinc(p,calcNormalHero(p),-rd);
+    }else color=bench(ro+rd*floorT);
+    color+=vec3(.00085);
+    color*=max(.3,1.-.22*dot(uv,uv));
+    return pow(clamp(color*(2.51*color+.03)/(color*(2.43*color+.59)+.14),0.,1.),vec3(.454545));
 }
-
-// -----------------------------------------------------------------------------
-// High-Contrast Studio Environment (Softboxes + Dark Negative-Fill Flags)
-// -----------------------------------------------------------------------------
-vec3 evalStudioEnv(vec3 rd) {
-    vec3 d = normalize(rd);
-
-    // Subtle slow studio glint breathe with uTime (0 at uTime=0)
-    float drift = 0.06 * sin(uTime * 0.35);
-    vec3 dRot = d;
-    dRot.xz = rot2(drift) * dRot.xz;
-
-    // Base studio cyclorama gradient (low-key dark charcoal so softboxes pop)
-    float up = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 env = mix(vec3(0.055, 0.058, 0.064), vec3(0.14, 0.148, 0.162), smoothstep(0.35, 0.95, up));
-
-    // Studio softbox helper (smooth rectangular light panel on unit sphere)
-    // Mode 0: Hero studio (warm-neutral key softbox + cool strip rim + dark negative-fill flags)
-    // Mode 1: Pure neutral grayscale studio (strictly achromatic)
-    // Mode 2: Grazing raking light
-    // Mode 3: Dramatic backlit rim studio
-
-    vec3 keyCol  = vec3(1.00, 0.985, 0.96);
-    vec3 fillCol = vec3(0.90, 0.95, 1.00);
-    vec3 rimCol  = vec3(0.96, 0.98, 1.00);
-
-    if (uLightMode == 1) {
-        keyCol  = vec3(1.0);
-        fillCol = vec3(1.0);
-        rimCol  = vec3(1.0);
-        env = vec3(dot(env, vec3(0.3333)));
-    }
-
-    if (uLightMode == 0 || uLightMode == 1) {
-        // Overhead-left primary softbox
-        vec3 kDir = normalize(vec3(-0.55, 0.72, 0.42));
-        float kDot = max(dot(dRot, kDir), 0.0);
-        float softbox1 = smoothstep(0.78, 0.92, kDot);
-        env += keyCol * softbox1 * 4.2;
-
-        // Tall vertical right-side strip softbox (creates crisp metallic reflection bands)
-        float stripAz = abs(atan(dRot.x, dRot.z) - 1.18);
-        float stripEl = abs(dRot.y - 0.32);
-        float stripBox = (1.0 - smoothstep(0.12, 0.22, stripAz)) * (1.0 - smoothstep(0.28, 0.40, stripEl));
-        env += fillCol * stripBox * 2.8;
-
-        // Overhead diffuse ceiling bounce
-        float ceilBox = smoothstep(0.84, 0.94, dRot.y);
-        env += keyCol * ceilBox * 1.45;
-
-        // Subtle back rim kicker
-        vec3 rDir = normalize(vec3(0.25, 0.42, -0.87));
-        float rimBox = smoothstep(0.84, 0.95, max(dot(dRot, rDir), 0.0));
-        env += rimCol * rimBox * 2.6;
-
-        // Dark negative-fill flags (essential for high-contrast faceted zinc spangles!)
-        vec3 flag1Dir = normalize(vec3(-0.85, 0.12, -0.35));
-        float flag1 = smoothstep(0.72, 0.86, max(dot(dRot, flag1Dir), 0.0));
-        vec3 flag2Dir = normalize(vec3(0.35, 0.18, 0.92));
-        float flag2 = smoothstep(0.76, 0.90, max(dot(dRot, flag2Dir), 0.0));
-        env *= (1.0 - 0.82 * flag1);
-        env *= (1.0 - 0.75 * flag2);
-    } else if (uLightMode == 2) {
-        // Grazing raking light: low-angle hard-edged strip from side-left
-        env *= 0.65;
-        vec3 gDir = normalize(vec3(-0.92, 0.24, 0.30));
-        float gBox = smoothstep(0.84, 0.95, max(dot(dRot, gDir), 0.0));
-        env += vec3(1.0, 0.97, 0.92) * gBox * 5.8;
-
-        // Faint opposite cool fill so shadow side keeps detail
-        vec3 fDir = normalize(vec3(0.75, 0.45, 0.48));
-        float fBox = smoothstep(0.75, 0.92, max(dot(dRot, fDir), 0.0));
-        env += vec3(0.82, 0.90, 1.0) * fBox * 1.1;
-
-        // Strong overhead negative-fill flag to keep grazing contrast razor-sharp
-        float topFlag = smoothstep(0.70, 0.88, dRot.y);
-        env *= (1.0 - 0.70 * topFlag);
-    } else {
-        // Backlit mode (uLightMode == 3): controlled rear scrim + dark front negative fill
-        env *= 0.48;
-        vec3 bDir = normalize(vec3(-0.15, 0.36, -0.92));
-        float backScrim = smoothstep(0.72, 0.88, max(dot(dRot, bDir), 0.0));
-        env += vec3(0.98, 0.99, 1.0) * backScrim * 2.4;
-
-        // Top edge kicker
-        vec3 tDir = normalize(vec3(0.35, 0.82, -0.45));
-        float topKick = smoothstep(0.84, 0.95, max(dot(dRot, tDir), 0.0));
-        env += vec3(0.92, 0.96, 1.0) * topKick * 1.4;
-
-        // Subtle front bounce card so front spangles stay legible (0% black)
-        vec3 frontBounce = normalize(vec3(-0.35, 0.22, 0.91));
-        float fb = smoothstep(0.76, 0.92, max(dot(dRot, frontBounce), 0.0));
-        env += vec3(0.88, 0.91, 0.95) * fb * 0.75;
-    }
-
-    // Ground bounce contribution below horizon
-    float below = smoothstep(0.05, -0.25, d.y);
-    vec3 groundBounce = (uLightMode == 1) ? vec3(0.055) : vec3(0.05, 0.053, 0.058);
-    env = mix(env, groundBounce, below * 0.82);
-
-    return env;
-}
-
-// -----------------------------------------------------------------------------
-// GGX Microfacet PBR Helpers
-// -----------------------------------------------------------------------------
-float D_GGX(float NoH, float a) {
-    float a2 = a * a;
-    float d = (NoH * NoH) * (a2 - 1.0) + 1.0;
-    return a2 / (PI * d * d + 1e-6);
-}
-
-float V_SmithGGX(float NoV, float NoL, float a) {
-    float a2 = a * a;
-    float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
-    float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
-    return 0.5 / (gv + gl + 1e-5);
-}
-
-vec3 F_Schlick(float VoH, vec3 F0) {
-    float f = pow(clamp(1.0 - VoH, 0.0, 1.0), 5.0);
-    return F0 + (1.0 - F0) * f;
-}
-
-vec3 F_SchlickRough(float NoV, vec3 F0, float rough) {
-    float f = pow(clamp(1.0 - NoV, 0.0, 1.0), 5.0);
-    return F0 + (max(vec3(1.0 - rough), F0) - F0) * f;
-}
-
-// Multi-sample prefiltered-like studio reflection for crisp vs satin grains
-vec3 sampleStudioSpecular(vec3 R, vec3 N, float rough) {
-    float r2 = rough * rough;
-    vec3 c0 = evalStudioEnv(R);
-    if (rough < 0.14) return c0;
-
-    // Build orthonormal basis around R
-    vec3 up = abs(R.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 rx = normalize(cross(up, R));
-    vec3 ry = cross(R, rx);
-
-    float spread = r2 * 0.55;
-    vec3 acc = c0 * 0.28;
-    acc += evalStudioEnv(normalize(R + rx * spread)) * 0.14;
-    acc += evalStudioEnv(normalize(R - rx * spread)) * 0.14;
-    acc += evalStudioEnv(normalize(R + ry * spread)) * 0.14;
-    acc += evalStudioEnv(normalize(R - ry * spread)) * 0.14;
-    acc += evalStudioEnv(normalize(mix(R, N, r2 * 0.65))) * 0.16;
-    return acc;
-}
-
-// -----------------------------------------------------------------------------
-// Direct Light Configuration per uLightMode
-// -----------------------------------------------------------------------------
-void getLightRig(out vec3 L1, out vec3 C1, out vec3 L2, out vec3 C2) {
-    if (uLightMode == 0) {
-        L1 = normalize(vec3(-0.55, 0.72, 0.42));
-        C1 = vec3(1.00, 0.985, 0.96) * 2.55;
-        L2 = normalize(vec3(0.72, 0.40, 0.56));
-        C2 = vec3(0.90, 0.95, 1.00) * 1.15;
-    } else if (uLightMode == 1) {
-        L1 = normalize(vec3(-0.55, 0.72, 0.42));
-        C1 = vec3(1.0) * 2.55;
-        L2 = normalize(vec3(0.72, 0.40, 0.56));
-        C2 = vec3(1.0) * 1.15;
-    } else if (uLightMode == 2) {
-        L1 = normalize(vec3(-0.92, 0.24, 0.30));
-        C1 = vec3(1.00, 0.97, 0.92) * 3.10;
-        L2 = normalize(vec3(0.70, 0.48, 0.52));
-        C2 = vec3(0.84, 0.91, 1.00) * 0.80;
-    } else {
-        L1 = normalize(vec3(-0.15, 0.38, -0.91));
-        C1 = vec3(0.98, 0.99, 1.00) * 1.55;
-        L2 = normalize(vec3(-0.35, 0.35, 0.87));
-        C2 = vec3(0.88, 0.92, 0.96) * 0.65;
-    }
-}
-
-vec3 evalDirectMetal(vec3 N, vec3 V, vec3 L, vec3 Lcol, vec3 F0, float rough, float shadow) {
-    float NoL = max(dot(N, L), 0.0);
-    if (NoL <= 0.0 || shadow <= 0.001) return vec3(0.0);
-    vec3 H = normalize(V + L);
-    float NoV = max(dot(N, V), 0.02);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-
-    float a = max(rough * rough, 0.012);
-    float D = D_GGX(NoH, a);
-    float G = V_SmithGGX(NoV, NoL, a);
-    vec3  F = F_Schlick(VoH, F0);
-
-    // Metallic BRDF (negligible diffuse for bare zinc; subtle oxide diffuse)
-    vec3 spec = (D * G) * F;
-    vec3 diff = F0 * (0.045 / PI) * (1.0 - F);
-    return (spec + diff) * Lcol * NoL * shadow;
-}
-
-// -----------------------------------------------------------------------------
-// Studio Bench Shading (matte dark anodized slate with subtle grain & contact AO)
-// -----------------------------------------------------------------------------
-vec3 shadeBench(vec3 p, vec3 V) {
-    vec3 N = vec3(0.0, 1.0, 0.0);
-
-    // Subtle micro-textured matte bench surface
-    float g1 = valueNoise(p.xz * 26.0);
-    float g2 = valueNoise(p.xz * 110.0);
-    float micro = (g1 * 0.65 + g2 * 0.35) - 0.5;
-
-    // Slight radial studio pool vignette on the bench
-    float r2 = dot(p.xz, p.xz);
-    float pool = exp(-r2 * 0.16);
-
-    vec3 baseCol = (uLightMode == 1)
-        ? vec3(0.115)
-        : vec3(0.105, 0.112, 0.122);
-    baseCol *= (0.85 + 0.30 * pool + 0.04 * micro);
-
-    vec3 L1, C1, L2, C2;
-    getLightRig(L1, C1, L2, C2);
-
-    float sh1 = softShadowHero(p + N * 0.014, L1, 4.5, 10.0);
-    float sh2 = softShadowHero(p + N * 0.014, L2, 4.5, 7.0);
-    float ao  = calcAO(p, N);
-
-    // Direct diffuse + soft matte specular sheen
-    float rough = 0.68 + 0.04 * micro;
-    vec3 F0 = vec3(0.032);
-
-    vec3 col = vec3(0.0);
-    float NoL1 = max(dot(N, L1), 0.0);
-    float NoL2 = max(dot(N, L2), 0.0);
-    col += (baseCol / PI) * (C1 * NoL1 * sh1 + C2 * NoL2 * sh2);
-
-    // Soft specular reflection of the studio & hero bounce (damped in backlit mode)
-    vec3 H1 = normalize(V + L1);
-    float a = rough * rough;
-    float specDamp = (uLightMode == 3) ? 0.35 : 0.75;
-    col += D_GGX(max(dot(N, H1), 0.0), a) * V_SmithGGX(max(dot(N, V), 0.02), NoL1, a)
-         * F_Schlick(max(dot(V, H1), 0.0), F0) * C1 * NoL1 * sh1 * specDamp;
-
-    // Ambient studio dome + contact occlusion
-    vec3 R = reflect(-V, N);
-    vec3 envDiff = evalStudioEnv(N) * 0.38 + evalStudioEnv(normalize(vec3(-0.3, 0.85, 0.3))) * 0.16;
-    vec3 envSpec = sampleStudioSpecular(R, N, rough);
-    vec3 kS = F_SchlickRough(max(dot(N, V), 0.02), F0, rough);
-    col += (baseCol * envDiff * (1.0 - kS) + envSpec * kS * 0.35 * specDamp) * ao;
-
-    // Subtle metallic bounce glow onto the bench near the bracket base
-    float dHero = mapHero(p);
-    float bounce = exp(-dHero * 3.8) * 0.08 * (0.4 + 0.6 * sh1);
-    col += ((uLightMode == 1) ? vec3(0.9) : vec3(0.85, 0.90, 0.96)) * bounce;
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// Galvanized Zinc Bracket Shading
-// -----------------------------------------------------------------------------
-vec3 shadeGalvanizedBracket(vec3 p, vec3 Ngeom, vec3 V) {
-    SheetFrame sf = getSheetFrame(p, Ngeom);
-    SpangleData sp = evalZincSpangle(sf.uv, sf.sideId, uOpen);
-
-    // Sharp crystal boundary groove (subtle microscopic etching where crystals meet)
-    float grainBoundary = 1.0 - smoothstep(0.0, 0.028, sp.edgeDist);
-
-    // Combine geometric normal with discrete crystal facet tilt + feathery dendritic relief
-    float faceWeight = 1.0 - sf.edgeMask;
-    vec2 totalTilt = sp.facetTilt * faceWeight + sp.microSlope * (0.042 * faceWeight);
-
-    // On sheared cut edges & punched hole rims: crisp vertical shear striations
-    vec3 pLoc = toBracketLocal(p);
-    float shearLine = sin((pLoc.x + pLoc.y) * 260.0 + fbm2(pLoc.xz * 45.0) * 3.0);
-    vec3 edgePerturb = (sf.T * shearLine * 0.045) * sf.edgeMask;
-
-    vec3 N = normalize(Ngeom + sf.T * totalTilt.x + sf.B * totalTilt.y + edgePerturb);
-    // Keep perturbed normal from flipping below grazing view
-    if (dot(N, V) < 0.05) {
-        N = normalize(mix(N, Ngeom, 0.65));
-    }
-
-    // Metallic F0 & roughness
-    vec3 zincF0 = (uLightMode == 1)
-        ? vec3(0.82)
-        : sp.grainTint;
-
-    // Abrupt reflectance jump per grain + bright sheared zinc on cut edges
-    float brightFactor = mix(sp.grainBright, 0.94, sf.edgeMask);
-    // Subtle dendritic shimmer across crystal faces
-    brightFactor *= (0.94 + 0.12 * sp.dendrite * faceWeight);
-    // Very fine dark-etched micro-line at Voronoi crystal boundary
-    brightFactor *= (1.0 - 0.16 * grainBoundary * faceWeight);
-
-    vec3 F0 = clamp(zincF0 * brightFactor, vec3(0.32), vec3(0.97));
-    float rough = mix(sp.grainRough, 0.28 + 0.06 * shearLine, sf.edgeMask);
-    rough = clamp(rough + 0.08 * grainBoundary * faceWeight, 0.09, 0.68);
-
-    // Direct studio lights with hero self-shadowing
-    vec3 L1, C1, L2, C2;
-    getLightRig(L1, C1, L2, C2);
-
-    float sh1 = softShadowHero(p + Ngeom * 0.014, L1, 3.5, 12.0);
-    float sh2 = softShadowHero(p + Ngeom * 0.014, L2, 3.5, 8.0);
-    float ao  = calcAO(p, Ngeom);
-
-    vec3 col = vec3(0.0);
-    col += evalDirectMetal(N, V, L1, C1, F0, rough, sh1);
-    col += evalDirectMetal(N, V, L2, C2, F0, rough, sh2);
-
-    // High-contrast studio environment reflection (drives the mirror-bright vs satin-dark spangle pop!)
-    vec3 R = reflect(-V, N);
-    float NoV = max(dot(N, V), 0.02);
-    vec3 Fenv = F_SchlickRough(NoV, F0, rough);
-    vec3 envSpec = sampleStudioSpecular(R, N, rough);
-
-    // Self-reflection darkening in the concave inner corner of the L-bracket
-    float selfOcc = mix(0.35, 1.0, ao);
-    // Subtle diffuse zinc-oxide ambient floor so even dark-flag grains stay rich & legible
-    vec3 envDiff = evalStudioEnv(N) * F0 * 0.09;
-
-    col += (envSpec * Fenv * selfOcc + envDiff * ao);
-
-    // Subtle edge-glint lift on the 90-deg rolled bevels & punched hole rims
-    float fresnelRim = pow(1.0 - NoV, 4.0);
-    col += F0 * fresnelRim * evalStudioEnv(R) * 0.14 * ao;
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping
-// -----------------------------------------------------------------------------
-vec3 acesToneMap(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// Unified Seamless Studio Backdrop (eliminates horizon seam)
-// -----------------------------------------------------------------------------
-vec3 evalStudioBackdrop(vec3 rd) {
-    float vGrad = smoothstep(-0.15, 0.65, rd.y);
-    vec3 studioWall = (uLightMode == 1)
-        ? mix(vec3(0.072), vec3(0.125), vGrad)
-        : mix(vec3(0.066, 0.072, 0.082), vec3(0.118, 0.126, 0.140), vGrad);
-    if (uLightMode == 3) {
-        studioWall *= 0.85;
-    }
-    return studioWall;
-}
-
-// -----------------------------------------------------------------------------
-// Camera & Raymarching
-// -----------------------------------------------------------------------------
-void getCamera(out vec3 ro, out vec3 ta, out float fov) {
-    if (uCamMode == 1) {
-        // ~2.5x Macro view focused tightly on the 90-degree bend, spangles & punched hole
-        ro = vec3(0.86, 0.62, 0.92);
-        ta = vec3(-0.04, 0.24, 0.14);
-        fov = 0.56;
-    } else {
-        // Hero 3/4 architectural view framing full bent L-bracket (~60% of frame) + shadow
-        ro = vec3(1.68, 1.24, 1.82);
-        ta = vec3(0.06, 0.46, 0.02);
-        fov = 0.68;
-    }
-}
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    vec3 ro, ta;
-    float fov;
-    getCamera(ro, ta, fov);
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + (1.0 / fov) * cw);
-
-    // Raymarch scene
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    for (int i = 0; i < 120; i++) {
-        vec3 p = ro + rd * t;
-        float d = mapScene(p);
-        if (d < 0.0005) {
-            hit = true;
-            break;
-        }
-        t += d * 0.92;
-        if (t > tMax) break;
-    }
-
-    vec3 backdrop = evalStudioBackdrop(rd);
-    vec3 col;
-    if (hit) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-        // Rule 2: Explicit bench hit test
-        bool isBench = (p.y <= dHero + 0.001);
-
-        if (isBench) {
-            col = shadeBench(p, -rd);
-            // Smooth seamless studio cyclorama blend into backdrop (zero horizon seam)
-            float fog = 1.0 - exp(-0.045 * t * t);
-            col = mix(col, backdrop, clamp(fog, 0.0, 1.0));
-        } else {
-            vec3 Ngeom = calcNormalHero(p);
-            col = shadeGalvanizedBracket(p, Ngeom, -rd);
-        }
-    } else {
-        col = backdrop;
-    }
-
-    // Subtle studio vignette
-    vec2 q = gl_FragCoord.xy / uResolution.xy;
-    float vig = 1.0 - 0.16 * dot(q - 0.5, q - 0.5);
-    col *= vig;
-
-    // Exposure & ACES Filmic Tone Mapping (calibrated for hero lum 12-245, 0% clipped/black)
-    col *= 0.98;
-    col = acesToneMap(col) * 0.90;
-
-    // Pure neutral grayscale enforcement in uLightMode == 1
-    if (uLightMode == 1) {
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = vec3(lum);
-    }
-
-    // Gamma 2.2 encoding + tiny ordered dither to prevent 8-bit banding on bench
-    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
-    float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
-    col = clamp(col + dither, 0.0, 1.0);
-
-    fragColor = vec4(col, 1.0);
+void main(){
+    phase=TAU*fract(uTime/3.)-2.51;
+    vec3 c=.5*(render(gl_FragCoord.xy+vec2(.23,.19))+render(gl_FragCoord.xy-vec2(.23,.19)));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

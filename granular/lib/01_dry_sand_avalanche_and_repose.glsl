@@ -74,422 +74,6 @@ float smax(float a, float b, float k) {
 }
 
 // -----------------------------------------------------------------------------
-// Sand Pile Heightfield & Avalanche Mechanics
-// -----------------------------------------------------------------------------
-struct SandFieldInfo {
-    float height;
-    float slipActivity;   // 0..1 active grain-slip tongue intensity
-    float slumpFresh;     // 0..1 freshly exposed / slumped sand from uOpen
-    float lobeLevee;      // raised rim along avalanche lobe flanks
-    float flowPhase;      // downslope advection offset for grains
-};
-
-// Evaluates the conical pile height and physical avalanche features at xz
-SandFieldInfo evalSandPile(vec2 xz) {
-    SandFieldInfo info;
-    info.slipActivity = 0.0;
-    info.slumpFresh = 0.0;
-    info.lobeLevee = 0.0;
-    info.flowPhase = 0.0;
-
-    float openVal = clamp(uOpen, 0.0, 1.0);
-    float openEase = openVal * openVal * (3.0 - 2.0 * openVal);
-
-    // Subtle organic asymmetry in base footprint and apex ridge
-    vec2 ridgeA = vec2(-0.11, -0.03);
-    vec2 ridgeB = vec2(0.11, 0.04);
-    vec2 pa = xz - ridgeA;
-    vec2 ba = ridgeB - ridgeA;
-    float hSeg = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-    float dRidge = length(pa - ba * hSeg);
-
-    // Polar coordinates around center
-    float r = length(xz);
-    float ang = atan(xz.x, xz.y); // 0 = front (+Z facing camera)
-
-    // Base radius ~1.36 with gentle multi-lobe natural footprint modulation
-    float baseR = 1.35
-        + 0.045 * cos(ang * 2.0 - 0.6)
-        + 0.030 * cos(ang * 3.0 + 1.1)
-        + 0.022 * cos(ang * 5.0 - 0.4);
-
-    // Sharp conical repose profile at 34 degrees, smoothly rounded only at tiny grain-scale crest
-    // Peak height H = baseR * tan(34 deg) ~ 0.91
-    float rEff = sqrt(dRidge * dRidge + 0.00055) - 0.02345;
-    float coneH = (baseR - rEff) * TAN_34;
-
-    // Subtle concave apron flare near the bench toe where rolling grains settle
-    float toeFactor = smoothstep(0.68, 1.08, r / baseR);
-    float apronFlare = 0.055 * pow(max(0.0, 1.0 - abs(r / baseR - 0.96) * 2.8), 2.0);
-    coneH += apronFlare * toeFactor;
-
-    // -------------------------------------------------------------------------
-    // Static / Historic Gravity Slip-Face Avalanche Lobes (6 radial chutes)
-    // -------------------------------------------------------------------------
-    float rn = r / max(baseR, 0.001);
-    float lobeRelief = 0.0;
-    float leveeAccum = 0.0;
-
-    for (int i = 0; i < 6; i++) {
-        float fi = float(i);
-        float cAng = -2.6 + fi * 1.0472 + 0.18 * sin(fi * 2.7);
-        float dAng = atan(sin(ang - cAng), cos(ang - cAng));
-        float width = 0.16 + 0.05 * hash11(fi + 3.1) + 0.09 * smoothstep(0.2, 0.95, rn);
-        float crossProfile = exp(-(dAng * dAng) / (2.0 * width * width));
-
-        // Upper slope: shallow concave evacuation chute; lower slope: convex depositional lobe
-        float chuteCut = -0.022 * crossProfile * smoothstep(0.08, 0.25, rn) * (1.0 - smoothstep(0.45, 0.72, rn));
-        float snoutEnd = 0.78 + 0.16 * hash11(fi + 11.4);
-        float lobeBody = 0.034 * crossProfile * smoothstep(0.32, 0.62, rn) * (1.0 - smoothstep(snoutEnd - 0.08, snoutEnd + 0.05, rn));
-
-        // Crisp raised levees along lobe flanks
-        float flank = exp(-pow((abs(dAng) - width * 0.92) / (width * 0.34), 2.0));
-        float levee = 0.011 * flank * smoothstep(0.22, 0.55, rn) * (1.0 - smoothstep(snoutEnd - 0.05, snoutEnd + 0.04, rn));
-
-        lobeRelief += chuteCut + lobeBody + levee;
-        leveeAccum += levee * 30.0;
-    }
-
-    // -------------------------------------------------------------------------
-    // Animated Subtle Grain-Slip Tongues (uTime)
-    // -------------------------------------------------------------------------
-    float slipRelief = 0.0;
-    for (int i = 0; i < 3; i++) {
-        float fi = float(i);
-        float sAng = -0.58 + fi * 0.62;
-        float dAng = atan(sin(ang - sAng), cos(ang - sAng));
-        float cycle = fract(uTime * (0.11 + 0.025 * fi) + fi * 0.37);
-        float headR = mix(0.16, 0.96, cycle);
-        float tailR = max(0.08, headR - 0.36);
-
-        float w = 0.075 + 0.04 * smoothstep(0.15, 0.9, rn);
-        float angMask = exp(-(dAng * dAng) / (2.0 * w * w));
-        float radMask = smoothstep(tailR, tailR + 0.12, rn) * (1.0 - smoothstep(headR - 0.05, headR + 0.03, rn));
-        float snoutBump = exp(-pow((rn - (headR - 0.03)) / 0.045, 2.0));
-
-        float tongue = angMask * (radMask * 0.011 + snoutBump * 0.008) * sin(cycle * PI);
-        // Fine downslope flow striations inside the slipping tongue
-        float stria = sin(dAng * 55.0 + fbm2(xz * 8.0) * 2.5) * 0.0022 * angMask * radMask;
-
-        slipRelief += tongue + stria;
-        info.slipActivity = max(info.slipActivity, angMask * radMask * sin(cycle * PI));
-        info.flowPhase += angMask * radMask * cycle * 0.55;
-    }
-
-    // -------------------------------------------------------------------------
-    // Dramatic Fresh Avalanche Slump on Front Slope (uOpen 0..1)
-    // -------------------------------------------------------------------------
-    float slumpRelief = 0.0;
-    if (openVal > 0.001) {
-        float slumpAng = 0.10; // front-facing slope, slightly right of center
-        float dAng = atan(sin(ang - slumpAng), cos(ang - slumpAng));
-        float slumpW = mix(0.18, 0.34, smoothstep(0.10, 1.05, rn));
-
-        // Crescentic headscarp fracture just below crest
-        float scarpR = 0.15 + 0.12 * (dAng / slumpW) * (dAng / slumpW);
-        float inChute = exp(-pow(dAng / slumpW, 4.0));
-        float scarpMask = smoothstep(scarpR - 0.03, scarpR + 0.06, rn) * (1.0 - smoothstep(0.48, 0.78, rn));
-
-        // Deep concave evacuation scar on upper-mid front face
-        float scarDepth = -0.145 * openEase * inChute * scarpMask;
-
-        // Displaced avalanche mass surges downslope and extends apron onto bench
-        float surgeFront = mix(0.45, 1.18, openEase);
-        float surgeTail = mix(0.28, 0.54, openEase);
-        float lobeLong = smoothstep(surgeTail, surgeTail + 0.16, rn) * (1.0 - smoothstep(surgeFront - 0.11, surgeFront + 0.04, rn));
-        float lobeWidth = mix(0.22, 0.42, smoothstep(0.45, 1.15, rn));
-        float lobeLat = exp(-pow(dAng / lobeWidth, 4.0));
-
-        // Thick rounded avalanche snout + transverse compression wrinkles
-        float snoutArch = 0.115 * openEase * lobeLat * lobeLong;
-        float wrinkles = 0.011 * openEase * lobeLat * lobeLong * sin((rn - surgeFront) * 48.0 + dAng * 4.0);
-
-        // Dramatic lateral shear levees framing the avalanche channel
-        float shearSide = exp(-pow((abs(dAng) - slumpW * 0.96) / 0.075, 2.0));
-        float shearLevee = 0.032 * openEase * shearSide * smoothstep(0.18, 0.35, rn) * (1.0 - smoothstep(surgeFront - 0.05, surgeFront + 0.05, rn));
-
-        // Slight crest notch where the headscarp bites into the apex
-        float crestBite = -0.028 * openEase * exp(-pow(dAng / 0.24, 2.0)) * (1.0 - smoothstep(0.0, 0.24, rn));
-
-        slumpRelief = scarDepth + snoutArch + wrinkles + shearLevee + crestBite;
-
-        // Fresh sand mask & flow advection
-        float freshMask = max(inChute * scarpMask, lobeLat * lobeLong);
-        info.slumpFresh = clamp(freshMask * openEase * 1.35, 0.0, 1.0);
-        info.flowPhase += freshMask * openEase * 1.25;
-        leveeAccum += shearLevee * 28.0;
-    }
-
-    // Fine wind/gravity micro-ripples & natural granular relief
-    float microRipple = (fbm2(vec2(ang * 5.5, r * 11.0)) - 0.5) * 0.014 * smoothstep(0.05, 0.35, rn);
-    float fineGrainBump = (vnoise2(xz * 68.0) - 0.5) * 0.0038;
-
-    float h = coneH + lobeRelief + slipRelief + slumpRelief + microRipple + fineGrainBump;
-
-    // Smoothly clamp height near bench with a tiny natural contact meniscus
-    info.height = h;
-    info.lobeLevee = clamp(leveeAccum, 0.0, 1.0);
-    return info;
-}
-
-// -----------------------------------------------------------------------------
-// Scattered Stray Grains Around the Apron (Exact 3x3 Voronoi Ellipsoids)
-// -----------------------------------------------------------------------------
-float mapStrayGrains(vec3 p) {
-    float r = length(p.xz);
-    // Bounding shell: stray grains live around the apron (r in 1.05..2.35) and close to bench
-    if (p.y > 0.08 || r < 1.02 || r > 2.38) {
-        return max(p.y - 0.05, max(1.02 - r, r - 2.38)) + 0.025;
-    }
-
-    float openVal = clamp(uOpen, 0.0, 1.0);
-    float ang = atan(p.x, p.z);
-    float frontBoost = smoothstep(0.55, 0.0, abs(ang - 0.10)) * openVal * 0.35;
-
-    // Density falls off smoothly with distance from apron edge
-    float density = smoothstep(2.25, 1.22, r - frontBoost);
-
-    float cellScale = 14.5;
-    vec2 g = p.xz * cellScale;
-    vec2 id = floor(g);
-    vec2 f = fract(g);
-
-    float dMin = 1e5;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            vec2 nb = vec2(float(x), float(y));
-            vec2 cid = id + nb;
-            vec2 rnd = hash22(cid);
-            float hExist = hash12(cid + 41.7);
-
-            // Probabilistic occupancy based on distance from apron
-            if (hExist < density * 0.72) {
-                vec2 center = nb + 0.18 + 0.64 * rnd;
-                vec2 diffXZ = (f - center) / cellScale;
-
-                // Grain radius: 0.0045 to 0.0135 (slightly larger pebbles mixed with fine grains)
-                float sizeRnd = hash12(cid + 93.2);
-                float rad = mix(0.0048, 0.0135, sizeRnd * sizeRnd);
-                float flatY = mix(0.68, 0.92, hash12(cid + 17.9));
-
-                vec3 q = vec3(diffXZ.x, (p.y - rad * flatY * 0.88) / flatY, diffXZ.y);
-                float dGrain = (length(q) - rad) * flatY;
-                dMin = min(dMin, dGrain);
-            }
-        }
-    }
-    return dMin;
-}
-
-// -----------------------------------------------------------------------------
-// Hero & Scene SDFs
-// -----------------------------------------------------------------------------
-float mapHero(vec3 p) {
-    // Fast outer bounding sphere for empty-space skipping
-    float dBound = length(p - vec3(0.0, 0.35, 0.0)) - 2.55;
-    if (dBound > 0.25) return dBound;
-
-    SandFieldInfo s = evalSandPile(p.xz);
-    // Conservative Lipschitz factor for 34 deg cone + avalanche scar relief
-    float dPile = (p.y - s.height) * 0.56;
-
-    // Combine with discrete stray grains resting on the bench around the apron
-    float dStray = mapStrayGrains(p);
-    return min(dPile, dStray);
-}
-
-float map(vec3 p) {
-    return min(mapHero(p), p.y);
-}
-
-// Rule (1): Tetrahedral normal with unit weights
-vec3 calcNormal(vec3 p, float eps) {
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * map(p + k.xyy * eps) +
-        k.yyx * map(p + k.yyx * eps) +
-        k.yxy * map(p + k.yxy * eps) +
-        k.xxx * map(p + k.xxx * eps)
-    );
-}
-
-// Rule (3): Clean soft shadow over hero-only SDF (no ph formula)
-float calcSoftShadow(vec3 ro, vec3 rd, float tMax, float k) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 64; i++) {
-        float h = mapHero(ro + rd * t);
-        if (h < 0.0005) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > tMax) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.018 + 0.055 * float(i);
-        float d = map(p + n * h);
-        occ += (h - d) * sca;
-        sca *= 0.68;
-    }
-    return clamp(1.0 - 2.6 * occ, 0.12, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// 3D Voronoi Granular Microstructure (Quartz Grains + Mica Micro-Facets)
-// -----------------------------------------------------------------------------
-struct GrainSample {
-    float distCenter;   // distance to nearest grain center
-    float edgeDist;     // distance to inter-grain crevice
-    vec3 grainDir;      // vector from grain center to sample point (for domed normal)
-    vec3 cellId;        // deterministic ID of this sand grain
-};
-
-GrainSample evalVoronoi3D(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-
-    float md = 8.0;
-    float md2 = 8.0;
-    vec3 mr = vec3(0.0);
-    vec3 mid = vec3(0.0);
-
-    for (int z = -1; z <= 1; z++) {
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-                vec3 g = vec3(float(x), float(y), float(z));
-                vec3 o = hash33(i + g);
-                vec3 r = g + (0.15 + 0.70 * o) - f;
-                float d = dot(r, r);
-                if (d < md) {
-                    md2 = md;
-                    md = d;
-                    mr = r;
-                    mid = i + g;
-                } else if (d < md2) {
-                    md2 = d;
-                }
-            }
-        }
-    }
-
-    GrainSample gs;
-    gs.distCenter = sqrt(md);
-    gs.edgeDist = sqrt(md2) - sqrt(md);
-    gs.grainDir = normalize(-mr + vec3(1e-5));
-    gs.cellId = mid;
-    return gs;
-}
-
-// -----------------------------------------------------------------------------
-// Studio Sky: Softboxes + Negative-Fill Flags + Cyclorama
-// -----------------------------------------------------------------------------
-vec3 evalStudioEnv(vec3 rd, int mode) {
-    float y = clamp(rd.y, -1.0, 1.0);
-    // Clean neutral-warm studio cyclorama dome
-    vec3 zenith = vec3(0.24, 0.25, 0.27);
-    vec3 horizon = vec3(0.42, 0.41, 0.39);
-    vec3 floorBounce = vec3(0.14, 0.13, 0.12);
-
-    if (mode == 1) {
-        zenith = vec3(0.25);
-        horizon = vec3(0.42);
-        floorBounce = vec3(0.14);
-    } else if (mode == 2) {
-        zenith = vec3(0.13, 0.14, 0.16);
-        horizon = vec3(0.26, 0.25, 0.24);
-        floorBounce = vec3(0.08, 0.08, 0.08);
-    } else if (mode == 3) {
-        zenith = vec3(0.16, 0.17, 0.20);
-        horizon = vec3(0.32, 0.31, 0.30);
-        floorBounce = vec3(0.10, 0.10, 0.10);
-    }
-
-    vec3 col = y >= 0.0
-        ? mix(horizon, zenith, pow(y, 0.55))
-        : mix(horizon, floorBounce, pow(-y, 0.65));
-
-    // Rectangular softbox helper
-    // Key softbox
-    vec3 keyDir = normalize(vec3(-0.72, 0.78, 0.56));
-    vec3 keyCol = vec3(1.55, 1.44, 1.28);
-    vec3 fillDir = normalize(vec3(0.82, 0.48, 0.42));
-    vec3 fillCol = vec3(0.68, 0.74, 0.84);
-    vec3 rimDir = normalize(vec3(0.28, 0.52, -0.82));
-    vec3 rimCol = vec3(0.85, 0.88, 0.94);
-
-    if (mode == 1) {
-        keyCol = vec3(1.45);
-        fillCol = vec3(0.72);
-        rimCol = vec3(0.80);
-    } else if (mode == 2) {
-        // Grazing raking softbox
-        keyDir = normalize(vec3(-0.94, 0.25, 0.24));
-        keyCol = vec3(1.90, 1.72, 1.45);
-        fillDir = normalize(vec3(0.75, 0.42, 0.52));
-        fillCol = vec3(0.36, 0.40, 0.48);
-        rimCol = vec3(0.45, 0.48, 0.52);
-    } else if (mode == 3) {
-        // Backlit studio rig
-        keyDir = normalize(vec3(0.12, 0.54, -0.83));
-        keyCol = vec3(2.15, 2.02, 1.82);
-        fillDir = normalize(vec3(-0.55, 0.55, 0.72));
-        fillCol = vec3(0.54, 0.56, 0.60);
-        rimDir = normalize(vec3(-0.65, 0.38, -0.68));
-        rimCol = vec3(1.10, 1.05, 0.98);
-    }
-
-    float keyBox = smoothstep(0.80, 0.96, dot(rd, keyDir));
-    float fillBox = smoothstep(0.72, 0.94, dot(rd, fillDir));
-    float rimBox = smoothstep(0.82, 0.97, dot(rd, rimDir));
-    float topStrip = smoothstep(0.88, 0.98, rd.y);
-
-    col += keyCol * keyBox * 1.15;
-    col += fillCol * fillBox * 0.70;
-    col += rimCol * rimBox * 0.85;
-    col += vec3(0.42) * topStrip;
-
-    // Negative-fill flags (matte black studio absorption cards for crisp form contrast)
-    vec3 negDir1 = normalize(vec3(0.88, 0.14, -0.45));
-    vec3 negDir2 = normalize(vec3(-0.82, 0.12, -0.56));
-    float negFlag1 = smoothstep(0.76, 0.92, dot(rd, negDir1));
-    float negFlag2 = smoothstep(0.80, 0.94, dot(rd, negDir2));
-    col *= (1.0 - 0.62 * negFlag1) * (1.0 - 0.48 * negFlag2);
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// Shading Utilities (Oren-Nayar Granular Diffuse + GGX Micro-Facet Glints)
-// -----------------------------------------------------------------------------
-float orenNayarDiffuse(vec3 N, vec3 V, vec3 L, float roughness) {
-    float NdotL = max(dot(N, L), 0.0);
-    float NdotV = max(dot(N, V), 0.0);
-    float s2 = roughness * roughness;
-    float A = 1.0 - 0.5 * (s2 / (s2 + 0.33));
-    float B = 0.45 * (s2 / (s2 + 0.09));
-    vec3 Lperp = L - N * NdotL;
-    vec3 Vperp = V - N * NdotV;
-    float cosPhi = dot(Lperp, Vperp) / max(length(Lperp) * length(Vperp), 1e-4);
-    float sinAlpha = sqrt(max(0.0, 1.0 - min(NdotL, NdotV) * min(NdotL, NdotV)));
-    float tanBeta = sqrt(max(0.0, 1.0 - max(NdotL, NdotV) * max(NdotL, NdotV))) / max(max(NdotL, NdotV), 0.05);
-    return NdotL * (A + B * max(0.0, cosPhi) * sinAlpha * tanBeta);
-}
-
-float ggxD(float NdotH, float alpha) {
-    float a2 = alpha * alpha;
-    float d = (NdotH * NdotH) * (a2 - 1.0) + 1.0;
-    return a2 / (PI * d * d + 1e-5);
-}
-
-float fresnelSchlick(float cosTheta, float F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -498,303 +82,189 @@ vec3 acesToneMap(vec3 x) {
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
-
-// -----------------------------------------------------------------------------
-// Main Render
-// -----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera rig: 0 = hero full pile, 1 = ~2.5x macro on crest & slip-face lobe
-    vec3 ro, ta;
-    float fl;
-    if (uCamMode == 1) {
-        ro = vec3(0.30, 0.88, 1.32);
-        ta = vec3(0.04, 0.44, 0.24);
-        fl = 2.65;
-    } else {
-        ro = vec3(0.35, 1.95, 4.45);
-        ta = vec3(0.0, 0.28, 0.0);
-        fl = 1.95;
+// Dry sand avalanche and repose | granular/lib/01_dry_sand_avalanche_and_repose
+// Original study credits: github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-granular-lib-01-dry-sand-avalanche-and-repose
+// Hash: David Hoskins. Quadratic blend: Inigo Quilez. Filmic curve: Krzysztof Narkowicz.
+// Cellular model after Voronoi / Worley. See THIRD_PARTY_NOTICES.md.
+float sq(float a){return a*a;}
+float bell(float a){return exp(-a*a);}
+float sat(float a){return clamp(a,0.,1.);}
+float phase, breach;
+vec3 fronts, ages;
+void setup(){
+    phase=fract(uTime/3.);
+    breach=smoothstep(0.,1.,uOpen);
+    ages=fract(vec3(phase)+vec3(.91,.55,.21));
+    fronts=.035+1.51*smoothstep(vec3(.02),vec3(.59),ages);
+}
+// x elevation, y moving layer, z chute index, w freshly sorted deposit
+vec4 pile(vec2 p){
+    float r=length(p);
+    vec2 d=p/max(.035,r);
+    float crest=length(p-vec2(-.081,-.027)*sat(dot(p,vec2(-11.11,-3.7))));
+    float h=.889-TAN_34*sqrt(sq(crest)+.00055);
+    if(r>1.85)return vec4(h,0,0,0);
+    float ridge=vnoise2(d*3.7+p*.8)-.5;
+    float channels=vnoise2(d*11.+p*1.8)-.5;
+    h+=smoothstep(.04,1.,r)*(.067*ridge+.026*channels+.03*d.x);
+    h+=.024*(vnoise2(p*5.)-.5)+.008*(vnoise2(p*21.)-.5);
+    h+=.06*smoothstep(.95,1.5,r);
+    vec4 result=vec4(h,0,0,0);
+    if(p.y<-.85)return result;
+    for(int i=0;i<3;i++){
+        vec2 axis=i==0?vec2(.35,.937):i==1?vec2(-.515,.857):vec2(.846,.533);
+        float a=ages[i], f=fronts[i];
+        float along=dot(p,axis);
+        float side=dot(p,vec2(axis.y,-axis.x))+.052*ridge+.022*channels;
+        float w=.052+.19*r+(i==0?.15*breach*r:0.);
+        float x=side/w;
+        float onset=smoothstep(0.,.09,a);
+        float lane=(1.-smoothstep(.54,1.12,abs(x)))*smoothstep(.015,.15,along);
+        float s=r+.126*x*x+.067*channels+.037*ridge+.038*bell((x+.19)/.22);
+        float run=f-s;
+        float body=onset*lane*smoothstep(-.03,.05,run)*(1.-smoothstep(.07,.52,run));
+        float moving=body*(1.-smoothstep(.47,.68,a));
+        float head=onset*lane*bell((run-.025)/.056)*(1.-smoothstep(.48,.8,a));
+        float bank=bell((abs(x)-.93)/.17)*smoothstep(.1,.5,along)*(1.-smoothstep(1.,1.43,r));
+        float cut=smoothstep(.02,.21,r)*(1.-smoothstep(.26,.87,r));
+        float dump=smoothstep(.48,1.25,r)*(1.-smoothstep(1.34,1.6,r));
+        float fresh=onset*smoothstep(-.06,.04,run)*(1.-smoothstep(.58,.99,a));
+        result.x+=.014*bank+(.031*head+.016*moving)*(1.-.65*smoothstep(1.22,1.48,r))+lane*(.018*fresh+(i==0?.05*breach:0.))*(dump-1.5*cut);
+        if(moving>result.y)result.yz=vec2(moving,float(i));
+        result.w=max(result.w,lane*fresh);
     }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + fl * cw);
-
-    // Raymarch scene
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    for (int i = 0; i < 140; i++) {
-        vec3 p = ro + rd * t;
-        float d = map(p);
-        if (d < 0.00045 * (1.0 + t * 0.45)) {
-            hit = true;
-            break;
-        }
-        t += d;
-        if (t > tMax) break;
+    return result;
+}
+float shadow(vec3 p,vec3 l){
+    float t=.012,vis=1.;
+    for(int i=0;i<32;i++){
+        vec3 q=p+t*l;
+        float gap=q.y-pile(q.xz).x;
+        vis=min(vis,9.*gap/t);
+        if(vis<0.||q.y>1.||t>4.)break;
+        t+=max(.016,.69*gap);
     }
+    return sat(vis);
+}
+// nearest two grain surfaces
+vec4 grains(vec2 p){
+    vec2 c=floor(p),f=p-c,b=vec2(0);
+    float m=5.,n=5.,id=0.;
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec2 j=vec2(x,y);
+        vec2 offset=f-j-.07-.86*hash22(c+j);
+        float dist=dot(offset,offset);
+        if(dist<m){n=m;m=dist;b=offset;id=hash12(c+j+37.);}
+        else n=min(n,dist);
+    }
+    return vec4(b,sqrt(n)-sqrt(m),id);
+}
+vec3 render(vec2 uv){
+    bool macro=uCamMode==1;
+    vec3 eye=macro?vec3(.63,1.24,2.25):vec3(.85,2.09,4.65);
+    vec3 aim=macro?vec3(.16,.58,.51):vec3(-.056,.273,0.);
+    vec3 z=normalize(aim-eye),x=normalize(cross(z,vec3(0,1,0))),y=cross(x,z);
+    vec3 ray=normalize((macro?2.04:1.85)*z+x*uv.x+y*uv.y);
+    float floorT=-eye.y/min(-.0001,ray.y),t=(.98-eye.y)/ray.y;
+    for(int i=0;i<95;i++){
+        vec3 q=eye+t*ray;
+        float gap=q.y-pile(q.xz).x;
+        if(gap<.00009||t>=floorT)break;
+        t+=.53*gap;
+    }
+    t=min(t,floorT);
+    vec3 p=eye+ray*t;
+    vec4 info=pile(p.xz);
+    vec3 l=normalize(vec3(-.96,.57,-.27));
+    if(uLightMode==2)l=normalize(vec3(-1.,.19,.14));
+    if(uLightMode==3)l=normalize(vec3(.38,.59,-1.));
+    float r=length(p.xz);
+    float sh=shadow(p+vec3(0,.004,0),l);
+    float scatter=exp(min(0.,info.x*18.))*(.12+1.65*fbm2(p.xz*9.));
+    vec4 g=grains(p.xz*131.);
+    bool floorHit=t>=floorT;
+    float rad=.19+.32*g.w;
+    float cover=floorHit?sat((rad-length(g.xy))*4.+.5)*sat(scatter*3.-hash12(floor(p.xz*131.-g.xy)+6.)*2.):1.;
+    vec3 n=vec3(0,1,0);
+    if(!floorHit){
+        vec2 e=vec2(.004,0.);
+        n=normalize(vec3(pile(p.xz-e).x-pile(p.xz+e).x,.008,pile(p.xz-e.yx).x-pile(p.xz+e.yx).x));
 
-    vec3 col = evalStudioEnv(rd, uLightMode);
-    // Subtle studio backdrop vignette / cyclorama sweep
-    float bgGrad = smoothstep(-0.35, 0.55, rd.y);
-    col = mix(col * 0.78, col, bgGrad);
-
-    if (hit) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-        // Rule (2): Bench test
-        bool isBench = (p.y <= dHero + 0.001);
-
-        float normEps = mix(0.0012, 0.0028, clamp(t / 5.0, 0.0, 1.0));
-        vec3 N = isBench ? vec3(0.0, 1.0, 0.0) : calcNormal(p, normEps);
-        vec3 V = -rd;
-
-        // Lighting directions & colors per uLightMode
-        vec3 keyDir, fillDir, rimDir;
-        vec3 keyCol, fillCol, rimCol;
-        float shadowSoftK = 14.0;
-
-        if (uLightMode == 1) {
-            keyDir = normalize(vec3(-0.72, 0.78, 0.56));
-            fillDir = normalize(vec3(0.82, 0.48, 0.42));
-            rimDir = normalize(vec3(0.28, 0.52, -0.82));
-            keyCol = vec3(2.25);
-            fillCol = vec3(0.58);
-            rimCol = vec3(0.45);
-        } else if (uLightMode == 2) {
-            // Grazing raking light
-            keyDir = normalize(vec3(-0.94, 0.25, 0.24));
-            fillDir = normalize(vec3(0.75, 0.42, 0.52));
-            rimDir = normalize(vec3(0.22, 0.45, -0.86));
-            keyCol = vec3(3.10, 2.72, 2.25);
-            fillCol = vec3(0.32, 0.36, 0.44);
-            rimCol = vec3(0.42, 0.44, 0.48);
-            shadowSoftK = 20.0;
-        } else if (uLightMode == 3) {
-            // Backlit rim light
-            keyDir = normalize(vec3(0.12, 0.54, -0.83));
-            fillDir = normalize(vec3(-0.55, 0.55, 0.72));
-            rimDir = normalize(vec3(-0.65, 0.38, -0.68));
-            keyCol = vec3(3.15, 2.90, 2.55);
-            fillCol = vec3(0.62, 0.64, 0.68);
-            rimCol = vec3(0.95, 0.90, 0.82);
-            shadowSoftK = 12.0;
-        } else {
-            // Mode 0: Hero museum lighting
-            keyDir = normalize(vec3(-0.72, 0.78, 0.56));
-            fillDir = normalize(vec3(0.82, 0.48, 0.42));
-            rimDir = normalize(vec3(0.28, 0.52, -0.82));
-            keyCol = vec3(2.45, 2.24, 1.96);
-            fillCol = vec3(0.56, 0.62, 0.72);
-            rimCol = vec3(0.62, 0.65, 0.70);
-        }
-
-        // Rule (3): Soft shadow with bias p + N * 0.014, tMin = 0.025, step max(h, 0.015)
-        float shKey = calcSoftShadow(p + N * 0.014, keyDir, 5.0, shadowSoftK);
-        float ao = calcAO(p, N);
-
-        // Pixel world-space footprint for fwidth-filtered glints & detail
-        float pixFoot = max(length(fwidth(p)), 0.0006);
-
-        if (isBench) {
-            // Studio dark-slate limestone bench with subtle sand-dust veil near apron
-            float r = length(p.xz);
-            float stoneTex = fbm2(p.xz * 6.5) * 0.5 + fbm2(p.xz * 24.0) * 0.5;
-            float microPore = vnoise2(p.xz * 95.0);
-
-            vec3 benchAlbedo = mix(vec3(0.16, 0.155, 0.15), vec3(0.22, 0.215, 0.205), stoneTex);
-            benchAlbedo *= 0.94 + 0.12 * microPore;
-
-            // Fine quartz dust apron settling onto bench around the sand pile
-            float openVal = clamp(uOpen, 0.0, 1.0);
-            float ang = atan(p.x, p.z);
-            float frontSurge = smoothstep(0.60, 0.0, abs(ang - 0.10)) * openVal * 0.38;
-            float dustMask = smoothstep(1.98 + frontSurge, 1.24, r);
-            dustMask *= smoothstep(0.28, 0.78, fbm2(p.xz * 5.2 + vec2(3.1, 7.4)));
-            vec3 dustCol = vec3(0.58, 0.48, 0.36);
-
-            if (uLightMode == 1) {
-                benchAlbedo = vec3(mix(0.18, 0.23, stoneTex));
-                dustCol = vec3(0.50);
-            }
-
-            vec3 albedo = mix(benchAlbedo, dustCol, dustMask * 0.52);
-
-            // Subtle bench normal perturbation
-            vec3 bN = normalize(vec3(
-                (vnoise2(p.xz * 42.0 + vec2(0.1, 0.0)) - vnoise2(p.xz * 42.0 - vec2(0.1, 0.0))) * 0.06,
-                1.0,
-                (vnoise2(p.xz * 42.0 + vec2(0.0, 0.1)) - vnoise2(p.xz * 42.0 - vec2(0.0, 0.1))) * 0.06
-            ));
-
-            float diffKey = max(dot(bN, keyDir), 0.0) * shKey;
-            float diffFill = max(dot(bN, fillDir), 0.0);
-            float diffRim = max(dot(bN, rimDir), 0.0);
-
-            vec3 Hkey = normalize(keyDir + V);
-            float benchRough = mix(0.58, 0.85, dustMask);
-            float specKey = ggxD(max(dot(bN, Hkey), 0.0), benchRough) * fresnelSchlick(max(dot(Hkey, V), 0.0), 0.04) * 0.22 * shKey;
-
-            vec3 envDiff = evalStudioEnv(bN, uLightMode) * 0.42 * ao;
-            vec3 envSpec = evalStudioEnv(reflect(-V, bN), uLightMode) * fresnelSchlick(max(dot(bN, V), 0.0), 0.035) * (1.0 - benchRough) * 0.35 * ao;
-
-            col = albedo * (keyCol * diffKey / PI + fillCol * diffFill / PI * 0.55 + rimCol * diffRim / PI * 0.4 + envDiff);
-            col += keyCol * specKey + envSpec;
-
-            // Gentle studio cyclorama distance fade on bench
-            float fade = smoothstep(3.6, 8.8, r);
-            vec3 bgCol = evalStudioEnv(vec3(rd.x, max(rd.y, 0.02), rd.z), uLightMode) * 0.65;
-            col = mix(col, bgCol, fade);
-        } else {
-            // -----------------------------------------------------------------
-            // Dry Quartz / Desert Sand Material
-            // -----------------------------------------------------------------
-            SandFieldInfo sInfo = evalSandPile(p.xz);
-
-            // Downslope advection for slipping grains
-            vec2 radialDir = normalize(p.xz + vec2(1e-5));
-            vec3 advP = p;
-            advP.xz -= radialDir * sInfo.flowPhase * 0.28;
-            advP.y += sInfo.flowPhase * 0.18;
-
-            // Primary quartz grains (~13mm visual scale at hero, crisp in 2.5x macro)
-            float grainFreq = 86.0;
-            GrainSample g1 = evalVoronoi3D(advP * grainFreq);
-            vec3 h1 = hash33(g1.cellId);
-
-            // Secondary finer interstitial quartz silt
-            GrainSample g2 = evalVoronoi3D(advP * 195.0 + vec3(13.7));
-
-            // Fade micro-normal strength smoothly with pixel footprint to prevent aliasing
-            float detailFade = 1.0 - smoothstep(0.004, 0.026, pixFoot);
-
-            // Perturbed grain normal (domed grain caps + fine silt)
-            vec3 gN = normalize(N + g1.grainDir * (0.48 * detailFade) + g2.grainDir * (0.18 * detailFade));
-
-            // Mineral grain color distribution (realistic dry quartz/desert sand)
-            vec3 sandCol;
-            float mineral = h1.x;
-            if (mineral < 0.045) {
-                // Dark basalt / magnetite accessory speck
-                sandCol = mix(vec3(0.14, 0.11, 0.09), vec3(0.24, 0.20, 0.17), h1.y);
-            } else if (mineral < 0.14) {
-                // Iron-oxide coated warm amber/ochre quartz
-                sandCol = mix(vec3(0.56, 0.34, 0.19), vec3(0.68, 0.45, 0.26), h1.y);
-            } else if (mineral < 0.28) {
-                // Milky / pale frosted silica quartz
-                sandCol = mix(vec3(0.76, 0.68, 0.56), vec3(0.86, 0.79, 0.68), h1.y);
-            } else {
-                // Primary warm honey-buff quartz sand
-                sandCol = mix(vec3(0.62, 0.48, 0.33), vec3(0.76, 0.61, 0.43), h1.y);
-            }
-
-            // Macro tone variation: subtle sorting along avalanche chutes & levees
-            float macroVar = fbm2(p.xz * 3.8 + vec2(2.4, -1.7));
-            sandCol *= mix(0.90, 1.08, macroVar);
-
-            // Freshly slumped sand (uOpen) exposes slightly cleaner, warmer underlying grains
-            sandCol = mix(sandCol, sandCol * vec3(1.06, 1.01, 0.94), sInfo.slumpFresh * 0.55);
-            // Active grain-slip tongues catch slightly brighter wind-sorted sheen
-            sandCol *= 1.0 + 0.06 * sInfo.slipActivity;
-
-            // Inter-grain crevice ambient occlusion
-            float grainCrevice = smoothstep(0.0, 0.22, g1.edgeDist);
-            float grainAO = mix(1.0, mix(0.52, 1.04, grainCrevice), detailFade);
-
-            if (uLightMode == 1) {
-                // Neutral clay/grayscale form study albedo
-                sandCol = vec3(mix(0.46, 0.62, h1.y));
-            }
-
-            // Oren-Nayar rough granular diffuse
-            float diffKey = orenNayarDiffuse(gN, V, keyDir, 0.78) * shKey;
-            float diffFill = orenNayarDiffuse(gN, V, fillDir, 0.78);
-            float diffRim = orenNayarDiffuse(gN, V, rimDir, 0.78);
-
-            // Warm inter-grain multiple-scattering bounce (fills shadow crevices softly)
-            float wrapKey = max(0.0, (dot(N, keyDir) + 0.45) / 1.45);
-            vec3 multiBounceTint = (uLightMode == 1) ? vec3(0.52) : vec3(0.74, 0.48, 0.26);
-            vec3 multiScatter = multiBounceTint * sandCol * (0.24 * wrapKey * (0.35 + 0.65 * shKey) + 0.14 * ao);
-
-            // Broad frosted-quartz sheen specular
-            vec3 Hkey = normalize(keyDir + V);
-            float broadSpec = ggxD(max(dot(gN, Hkey), 0.0), 0.48) * fresnelSchlick(max(dot(Hkey, V), 0.0), 0.045) * 0.28 * shKey;
-
-            // -----------------------------------------------------------------
-            // Discrete Sparkling Quartz & Mica Micro-Facet Glints (fwidth-filtered)
-            // -----------------------------------------------------------------
-            vec3 glintAccum = vec3(0.0);
-            // Random crystal cleavage facet orientation per grain cell
-            vec3 randTilt = normalize(h1 * 2.0 - 1.0);
-            vec3 facetN = normalize(N + randTilt * 0.62);
-
-            // Probability of a strong flat mica/quartz cleavage face on this grain
-            float isMica = smoothstep(0.62, 0.97, h1.z);
-            float glintRough = mix(0.085, 0.032, isMica);
-            // fwidth anti-aliasing filter: widen roughness slightly as pixel footprint exceeds grain size
-            float grainWorldSize = 1.0 / grainFreq;
-            float aaRatio = clamp(pixFoot / grainWorldSize, 0.0, 2.5);
-            float effRough = sqrt(glintRough * glintRough + aaRatio * aaRatio * 0.018);
-            float aaEnergy = 1.0 / (1.0 + aaRatio * 0.85);
-
-            // Key-light crystal glint
-            float fNdotH_k = max(dot(facetN, Hkey), 0.0);
-            float glintK = ggxD(fNdotH_k, effRough) * 0.018 * (0.35 + 2.4 * isMica) * aaEnergy * shKey;
-            // Secondary glint from rim/back light (especially dramatic in backlit & grazing modes)
-            vec3 Hrim = normalize(rimDir + V);
-            float fNdotH_r = max(dot(facetN, Hrim), 0.0);
-            float glintR = ggxD(fNdotH_r, effRough) * 0.012 * (0.35 + 2.2 * isMica) * aaEnergy;
-
-            // Subtle chromatic quartz dispersion hint on brightest glints (disabled in mode 1)
-            vec3 glintTint = (uLightMode == 1)
-                ? vec3(1.0)
-                : mix(vec3(1.0, 0.95, 0.86), vec3(0.95, 0.98, 1.05), h1.y);
-
-            glintAccum = glintTint * (keyCol * min(glintK, 1.55) + rimCol * min(glintR, 1.15));
-
-            // Backlit translucent quartz edge glow (crest ridge & stray grains)
-            vec3 backGlow = vec3(0.0);
-            if (uLightMode == 3) {
-                float rimFres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-                float backAlign = pow(max(dot(-V, keyDir), 0.0), 2.5);
-                backGlow = vec3(1.0, 0.82, 0.58) * sandCol * (rimFres * 0.85 + backAlign * 0.45) * (0.35 + 0.65 * shKey);
-            }
-
-            // Studio environment diffuse & subtle grazing Fresnel reflection
-            vec3 envDiff = evalStudioEnv(N, uLightMode) * 0.36 * ao * grainAO;
-            float rimSpec = fresnelSchlick(max(dot(N, V), 0.0), 0.04) * 0.16;
-            vec3 envSpec = evalStudioEnv(reflect(-V, gN), uLightMode) * rimSpec * ao;
-
-            col = sandCol * grainAO * (
-                keyCol * diffKey / PI +
-                fillCol * diffFill / PI * 0.58 +
-                rimCol * diffRim / PI * 0.42 +
-                envDiff
-            );
-            col += multiScatter + keyCol * broadSpec + glintAccum + envSpec + backGlow;
+    }
+    // Translate the mobile skin along each chute without contracting the grain lattice.
+    int j=int(info.z);
+    vec2 axis=j==0?vec2(.35,.937):j==1?vec2(-.515,.857):vec2(.846,.533);
+    vec2 bed=p.xz*vec2(1.,1.19);
+    vec2 flow=bed-axis*fronts[j]*.84;
+    mat2 turn=mat2(.8,.6,-.6,.8);
+    if(!floorHit){
+        g=grains(turn*bed*187.+vec2(vnoise2(bed*72.),vnoise2(bed*69.+7.)));
+        if(info.y>.001)g=mix(g,grains(turn*flow*187.),info.y);
+    }
+    vec4 fine=grains(bed*374.+13.);
+    if(info.y>.001)fine=mix(fine,grains(flow*374.+13.),info.y);
+    float stone=fbm2(p.xz*vec2(4.,5.));
+    vec3 bench=vec3(.019,.029,.039)*(.47+.77*stone+.29*vnoise2(p.xz*140.))*(.36+sh)*(.42+.58*exp(-.3*r*r));
+    bench*=1.-.52*scatter;
+    float mineral=g.w;
+    vec3 base=mix(vec3(.52,.24,.096),vec3(.91,.59,.264),mineral);
+    if(mineral<.023)base*=.43;
+    if(mineral>.945)base=vec3(.94,.79,.56);
+    if(!floorHit)g.xy=g.xy*turn;
+    vec3 gn=normalize(n+vec3(g.x,0,g.y)*.67);
+    gn=normalize(gn+vec3(fine.x,0.,fine.y)*.38);
+    base*=.81+.24*fine.w+.12*smoothstep(.0,.21,fine.z);
+    float key=max(0.,dot(gn,l));
+    float glint=pow(max(0.,dot(gn,normalize(l-ray))),125.)*smoothstep(.54,1.,mineral);
+    vec3 light=vec3(1.25,1.11,.94)*sh*key+vec3(.123,.141,.189)*(.62+.38*n.y);
+    float ao=.52+.48*smoothstep(0.,.29,g.z);
+    vec3 sand=base*light*ao*(1.+.18*info.w+.29*info.y)+sh*glint;
+    if(floorHit)sand*=.48+.54*scatter;
+    vec3 col=mix(bench,sand,cover);
+    // Free fall with increasing speed. Project onto a plane through the feed axis.
+    float tf=-dot(eye.xz,ray.xz)/dot(ray.xz,ray.xz);
+    vec3 q=eye+tf*ray;
+    if(tf<t&&q.y>.85&&length(q.xz)<.1){
+        float s=dot(q,x);
+        float travel=sqrt(max(.001,2.65-q.y));
+        float pulse=6.283185*(travel*4.-phase*13.);
+        float spread=.011+.0019*sin(pulse)+.002*cos(pulse*2.);
+        s+=.0023*sin(6.283185*(travel*1.3-phase*4.));
+        for(int i=0;i<5;i++){
+            float k=float(i);
+            float period=418.+k*15.;
+            vec2 st=vec2(s*260.+k*14.31,travel*136.-phase*period);
+            st.x+=hash12(vec2(mod(floor(st.y),period),k+11.));
+            vec2 cell=floor(st);
+            cell.y=mod(cell.y,period);
+            float a=hash12(cell);
+            float alpha=bell((s+.008*(a-.5))/spread)*(.19+.75*a);
+            float fringe=smoothstep(.91,.995,a);
+            alpha+=fringe*bell(s/.023)*.74*(1.-smoothstep(.24,.55,length((fract(st)-.5)*vec2(1.,1.22))));
+            alpha=sat(alpha);
+            col=mix(col,vec3(.68,.346,.106)*max(.23,.48+.78*a-.31*s/spread),alpha);
         }
     }
-
-    // Exposure & ACES filmic tone mapping (calibrated for hero luminance 15..235)
-    col *= 0.96;
-    col = acesToneMap(col);
-
-    // Subtle photographic vignette
-    vec2 q = gl_FragCoord.xy / uResolution.xy;
-    float vig = 0.88 + 0.12 * pow(16.0 * q.x * q.y * (1.0 - q.x) * (1.0 - q.y), 0.18);
-    col *= vig;
-
-    // Linear to sRGB
-    col = pow(max(col, 0.0), vec3(1.0 / 2.2));
-
-    // Mode 1: pure neutral grayscale output
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
+    // Ballistic splashes off the impact point, depth tested against the bed.
+    if(length(q.xz)<.21&&q.y>.74&&q.y<1.08){
+        for(int i=0;i<96;i++){
+            vec3 seed=hash33(vec3(float(i),23.,7.));
+            float age=fract(phase*(6.+floor(seed.x*5.))+seed.z);
+            float angle=seed.y*6.283185;
+            vec2 pos=vec2(cos(angle),sin(angle))*(.008+age*(.056+.122*seed.x));
+            vec3 center=vec3(pos.x,.88+age*(.1+.28*seed.z)-age*age*.56,pos.y);
+            float d=dot(center-eye,ray);
+            float miss=length(eye+d*ray-center);
+            if(d<t)col=mix(col,vec3(.88,.47,.18)*(.22+seed.x),1.-smoothstep(.0004,.0021+.001*seed.y,miss));
+        }
     }
-
-    fragColor = vec4(col, 1.0);
+    return col;
+}
+void main(){
+    setup();
+    vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+    vec3 c=.5*(render(uv+vec2(.24,.15)/uResolution.y)+render(uv-vec2(.24,.15)/uResolution.y));
+    c=pow(acesToneMap(max(c,vec3(.0))),vec3(1./2.2));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

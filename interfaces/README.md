@@ -1,5 +1,21 @@
 # Glass and liquid interfaces
 
+[All collections](../README.md#collections) · [Library](lib/) · [Runnable shaders](animated/) · [Technical guide](README.md#technical-guide)
+
+Studies **01–09** · [10](gallery-02.md)
+
+| [Half filled tumbler](animated/01_half_filled_tumbler.glsl) | [Oil over water](animated/02_oil_over_water.glsl) | [Entrained bubbles](animated/03_entrained_bubbles.glsl) |
+| :---: | :---: | :---: |
+| [![Half filled tumbler animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-01.webp)](animated/01_half_filled_tumbler.glsl) | [![Oil over water animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-02.webp)](animated/02_oil_over_water.glsl) | [![Entrained bubbles animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-03.webp)](animated/03_entrained_bubbles.glsl) |
+| [Fluted crystal](animated/04_fluted_crystal.glsl) | [Submerged lens](animated/05_submerged_lens.glsl) | [Inverted air bell](animated/06_inverted_air_bell.glsl) |
+| [![Fluted crystal animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-04.webp)](animated/04_fluted_crystal.glsl) | [![Submerged lens animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-05.webp)](animated/05_submerged_lens.glsl) | [![Inverted air bell animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-06.webp)](animated/06_inverted_air_bell.glsl) |
+| [Dye cuvette](animated/07_dye_cuvette.glsl) | [Ripple dish](animated/08_ripple_dish.glsl) | [Pendant drop](animated/09_pendant_drop.glsl) |
+| [![Dye cuvette animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-07.webp)](animated/07_dye_cuvette.glsl) | [![Ripple dish animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-08.webp)](animated/08_ripple_dish.glsl) | [![Pendant drop animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/interfaces-09.webp)](animated/09_pendant_drop.glsl) |
+
+Studies **01–09** · [10](gallery-02.md)
+
+## Technical guide
+
 The ten specimens share a receiver with ruled lines that show refractive displacement. Each specimen sets its camera height, target and focal length. Two studio softboxes reveal changes in surface orientation. The separate light pass measures where refracted packets land on the table.
 
 | Specimen | What to inspect |

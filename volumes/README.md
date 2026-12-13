@@ -1,5 +1,21 @@
 # Light in participating media
 
+[All collections](../README.md#collections) · [Library](lib/) · [Runnable shaders](animated/) · [Technical guide](README.md#technical-guide)
+
+Studies **01–09** · [10–18](gallery-02.md) · [19–27](gallery-03.md) · [28–36](gallery-04.md) · [37–41](gallery-05.md)
+
+| [Backlit cumulus](animated/01_backlit_cumulus.glsl) | [Self shadowed plume](animated/02_self_shadowed_plume.glsl) | [Moving oculus](animated/03_moving_oculus.glsl) |
+| :---: | :---: | :---: |
+| [![Backlit cumulus animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-01.webp)](animated/01_backlit_cumulus.glsl) | [![Self shadowed plume animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-02.webp)](animated/02_self_shadowed_plume.glsl) | [![Moving oculus animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-03.webp)](animated/03_moving_oculus.glsl) |
+| [Valley inversion](animated/04_valley_inversion.glsl) | [Vortex ring](animated/05_vortex_ring.glsl) | [Slatted window](animated/06_slatted_window.glsl) |
+| [![Valley inversion animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-04.webp)](animated/04_valley_inversion.glsl) | [![Vortex ring animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-05.webp)](animated/05_vortex_ring.glsl) | [![Slatted window animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-06.webp)](animated/06_slatted_window.glsl) |
+| [Sweeping searchlight](animated/07_sweeping_searchlight.glsl) | [Dust devil](animated/08_dust_devil.glsl) | [Underwater shimmer](animated/09_underwater_shimmer.glsl) |
+| [![Sweeping searchlight animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-07.webp)](animated/07_sweeping_searchlight.glsl) | [![Dust devil animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-08.webp)](animated/08_dust_devil.glsl) | [![Underwater shimmer animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/volumes-09.webp)](animated/09_underwater_shimmer.glsl) |
+
+Studies **01–09** · [10–18](gallery-02.md) · [19–27](gallery-03.md) · [28–36](gallery-04.md) · [37–41](gallery-05.md)
+
+## Technical guide
+
 Studies 01–10 each define a density field, a light source, a phase asymmetry and a scattering albedo. The camera integrates through the medium; a second integral follows each light ray to measure how much illumination reaches that point. Analytic masks describe the aperture and slats. A sphere supplies geometric occlusion in the eclipse study.
 
 ## Run

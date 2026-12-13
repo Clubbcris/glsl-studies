@@ -32,29 +32,29 @@ const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
 const float FAR  = 1600.0;
-const float HAZE = 1850.0;
+const float HAZE = 4100.0;
 
 // Island diffraction pivot tips (west and east rocky shoulders of the offshore tied island)
 const vec2 TIP_W = vec2(-35.0, 94.0);
 const vec2 TIP_E = vec2( 42.0, 96.0);
 
 // Camera presets (world metres, +Y up)
-const vec3 EYE     = vec3(-68.0, 52.0, -56.0);
-const vec3 LOOK    = vec3(8.0, 4.0, 40.0);
-const vec3 CLOSE   = vec3(-32.0, 9.2, -30.0);
-const vec3 CLOOK   = vec3(5.0, 3.0, 38.0);
+const vec3 EYE     = vec3(-71., 81., -46.);
+const vec3 LOOK    = vec3(-6., 1., 36.);
+const vec3 CLOSE   = vec3(-14., 9.6, -7.);
+const vec3 CLOOK   = vec3(3., .2, 16.);
 const vec3 REVERSE = vec3(48.0, 44.0, 78.0);
 const vec3 RLOOK   = vec3(-6.0, 5.5, -38.0);
 
 // Sun directions
-const vec3 SUN_HERO    = vec3(0.74, 0.42, -0.52);
+const vec3 SUN_HERO    = vec3(0.91, 0.48, 0.139);
 const vec3 SUN_HIGH    = vec3(0.32, 0.88, -0.34);
 const vec3 SUN_GRAZING = vec3(0.92, 0.14, -0.36);
 const vec3 SUN_BACKLIT = vec3(-0.18, 0.23, 0.95);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
-float band(float a, float b, float x) { return smoothstep(a, b, x); }
+float band(float a, float b, float x) { return a<b ? smoothstep(a,b,x) : 1.0-smoothstep(b,a,x); }
 
 float smin(float a, float b, float k) {
   float h = max(k - abs(a - b), 0.0) / k;
@@ -152,21 +152,39 @@ void evalWaveShadow(vec2 p, out float eWest, out float eEast, out float shadowCa
 // Sculpt craggy coastal bedrock headlands with broad connected shoulders, wave-cut rock-platform toes,
 // and bold justified sea cliffs (NEVER pinched witch-hat tips or disconnected cookie-cutter cliff cuts!)
 float rockyMassif(float signedDist, vec2 p, float baseCliffH, float peakH, float seed) {
+  vec2 fault=mat2(.91,.41,-.41,.91)*p;
+  float joints=fbm(fault*vec2(.105,.043)+seed);
+  signedDist+=11.*(joints-.5)+2.5*(ridge3(fault*vec2(.21,.078))-.66);
   float inside = max(-signedDist, 0.0);
   // Broad submerged-to-intertidal wave-cut rock platform & boulder reef toe extending 14 m seaward of the cliff foot
   float reefToe   = band(18.0, -2.0, signedDist) * (7.2 + 1.4 * fbm2(p * 0.08 + seed));
   // Bold true sea-cliff wall rising from the rock-platform toe up to broad connected coastal shoulders
-  float cliffWall = band(4.5, -13.5, signedDist) * baseCliffH;
-  float ridgeSpine = ridge3(p * 0.022 + vec2(seed, -seed * 0.7));
+  float cliffWall = band(4.5, -15.5, signedDist) * baseCliffH;
+
   float fineCrag   = fbm(p * 0.088 + vec2(-seed * 1.3, seed));
   // Broad rounded-craggy upland shoulder profile (saturates smoothly into wide connected ridges, zero narrow pinched peak!)
   float shoulder = peakH * (1.0 - exp(-inside * 0.036)) * (0.72 + 0.28 * fbm(p * 0.028 + vec2(seed, -seed * 0.7)));
   float cliffFace = 4.0 * band(6.0, -10.0, signedDist) * (1.0 - band(-6.0, -24.0, signedDist));
   float buttress = cliffFace * (2.4 * (fineCrag - 0.48) + 1.10 * (ridge2(p * 0.16 + seed) - 0.5));
-  return -9.4 + reefToe + cliffWall + shoulder + buttress;
+  float ramp=band(18.,2.,signedDist)*band(-13.,-2.,signedDist);
+  float scree=band(.28,.76,fbm(fault*.19+seed))*ramp;
+  float talus=(2.4+4.1*ridge2(fault*.38))*scree;
+  return -9.4 + reefToe + cliffWall + shoulder + buttress*.68+talus;
 }
 
 // --- Intact High-Relief Craggy Bedrock Headlands, Rolling Mainland Hinterland & Broad-Shouldered Offshore Island ---
+// Broken slabs are embedded in the beach and wave-cut shelf.
+float slab(vec2 p){
+  vec2 cell=floor(p);
+  float a=hash(cell),b=hash(cell+81.);
+  vec2 d=fract(p)-.5+.27*(vec2(a,b)-.5);
+  float phi=1.8*(hash(cell+38.)-.5);
+  d=mat2(cos(phi),sin(phi),-sin(phi),cos(phi))*d;
+  d.y*=1.15+.74*b;
+  float skin=max(max(abs(d.x),abs(d.y)),.72*abs(d.x+d.y));
+  float radius=.12+.194*a;
+  return max(0.,min((radius-skin)*3.6,radius+.25*d.y-.42*d.x));
+}
 float bedrockHeight(vec2 p) {
   float macro = fbm2(p * 0.015);
   float seaFloor = -5.6 - 5.2 * band(-40.0, 155.0, p.y) - 0.9 * (macro - 0.5);
@@ -195,26 +213,34 @@ float bedrockHeight(vec2 p) {
 
   // 4. Broad-Shouldered Cliffed Offshore Tied Island at (4, 102) with connected western/eastern rocky toes & broad ridge crown
   vec2 qI = p - vec2(4.0, 102.0);
-  float angI = atan(qI.y, qI.x);
-  float islR = 39.5 + 5.5 * sin(angI * 2.0 + 0.4) + 3.2 * cos(angI * 3.0 - 0.5) + 5.0 * (macro - 0.5);
+  float angI = atan(qI.y, qI.x+1e-6);
+  float islR = 34.5 + 7.5 * sin(angI * 2.0 + 0.4) + 3.2 * cos(angI * 3.0 - 0.5) + 5.0 * (macro - 0.5);
   // Broad connected rocky shoulder spurs extending West-NW and East-SE so the island anchors naturally into the sea
   float dIslCore = length(qI * vec2(0.82, 1.12)) - islR;
   float dWestToe = length((p - vec2(-34.0, 114.0)) * vec2(0.72, 1.05)) - 18.0 + 3.0 * (macro - 0.5);
-  float dEastToe = length((p - vec2( 46.0, 109.0)) * vec2(0.75, 1.02)) - 16.5 + 3.0 * (macro - 0.5);
+  float dEastToe = length((p - vec2( 46.0, 109.0)) * vec2(0.75, 1.02)) - 10.5 + 3.0 * (macro - 0.5);
   float dIsl = smin(dIslCore, smin(dWestToe, dEastToe, 14.0), 16.0);
-  float island = rockyMassif(dIsl, p, 17.5, 22.0, 11.5);
+  float island = rockyMassif(dIsl, p, 8.5, 26.0, 11.5);
   // Broad asymmetric headland ridge crown (twin broad connected coastal shoulders — zero pinched tip!)
-  float knollW = 5.6 * exp(-sq(length((p - vec2(-12.0, 105.0)) / vec2(28.0, 20.0))));
+  float knollW = 14.6 * exp(-sq(length((p - vec2(-12.0, 105.0)) / vec2(19.0, 24.0))));
   float knollE = 4.8 * exp(-sq(length((p - vec2( 16.0, 102.0)) / vec2(26.0, 19.0))));
   float ridgeCrown = smax(knollW, knollE, 2.2) * (0.78 + 0.28 * fbm(p * 0.030 + vec2(1.2, 2.7)));
-  island += ridgeCrown * band(8.0, -10.0, dIslCore);
+  island += (ridgeCrown+10.*(fbm(p*.067)-.5)) * band(8.0, -10.0, dIslCore);
   // Broad leeward rocky talus apron strictly localized to the southern island toe (never lifting bay seabed!)
   float leeApron = 3.2 * exp(-sq(length((p - vec2(4.0, 74.0)) / vec2(26.0, 11.0)))) * (0.6 + 0.4 * fbm2(p * 0.11));
   island += leeApron * band(18.0, -2.0, dIslCore);
+  // A weakened shear zone cuts across the western end of a resistant cap.
+  float cut=p.x+.38*(p.y-94.)+21.+4.*(fbm(p*.083)-.5);
+  island-=13.*exp(-sq(cut/6.3))*band(-2.,15.,island);
+  float cap=22.+.14*(p.x+7.)+3.*fbm(p*.06);
+  island=smin(cap,island,5.);
+  float spur=length((p-vec2(21.,74.))*vec2(.75,1.4))-10.;
+  island=smax(island,rockyMassif(spur,p,10.,12.,8.),2.);
+  island-=4.*band(9.,-11.,p.x)*band(87.,69.,p.y);
 
   // 5. Connected Seaward Rock Reef & Skerry Buttress off NW shoulder (broad base, never a floating smooth gumdrop)
-  float dStack = length((p - vec2(-50.0, 126.0)) * vec2(0.85, 0.95)) - 10.5 + 2.6 * (ridge2(p * 0.075) - 0.5);
-  float stack = rockyMassif(dStack, p, 9.5, 9.0, 15.1);
+  float dStack = length((p - vec2(-69.0, 120.0)) * vec2(0.85, 0.95)) - 10.5 + 2.6 * (ridge2(p * 0.075) - 0.5);
+  float stack = rockyMassif(dStack, p, 12.0, 6.0, 15.1);
 
   float rock = max(seaFloor, headW);
   rock = max(rock, headE);
@@ -224,10 +250,14 @@ float bedrockHeight(vec2 p) {
 
   // Crisp fractured geological crag micro-relief on steep rock outcrops
   float cragNear = 1.0 - band(-140.0, -260.0, p.y);
-  float jointWarp = 5.4 * fbm2(p * 0.038) + 2.2 * ridge2(p * 0.085);
-  float ledge = (0.36 * sin(rock * 0.58 + jointWarp) + 0.42 * (ridge2(p * 0.22) - 0.5)) *
-                band(1.5, 10.0, rock) * (1.0 - band(28.0, 42.0, rock)) * cragNear;
-  return rock + ledge;
+  // Dipping beds erode at different rates. Offset each contact along strike.
+  float dip=rock+.36*p.x-.16*p.y+1.7*fbm2(p*.105);
+  float exposure=band(-1.,4.,rock)*cragNear*band(-230.,-85.,p.y);
+  float ledge=(.78*(ridge2(vec2(dot(p,vec2(.54,.85))*.43,dip*.8))-.56)
+    +1.55*(fbm2(p*.68)-.5)+1.5*(ridge2(p*.27)-.6))*exposure;
+  float cover=band(-200.,-90.,p.y)*band(8.,16.,rock)*band(.23,.48,fbm(p*.099+7.));
+  float hummock=cover*(.24+.53*band(.32,.72,fbm2(p*1.85))+.29*ridge2(p*4.));
+  return rock + ledge*(1.-.86*cover)+hummock*.64;
 }
 
 // --- Depositional Sand Body: Cuspate Tombolo Neck + Twin Pocket Beaches + Submerged Shoaling Bars ---
@@ -235,46 +265,43 @@ float depositionalSandHeight(vec2 p, float eW, float eE, float shadowCalm) {
   float macro = fbm2(p * 0.025 + vec2(3.1, -2.4));
   float fine  = fbm2(p * 0.11);
 
-  float spineX = 2.0 + 3.0 * sin((p.y - 12.0) * 0.042) + 1.8 * (macro - 0.5);
-  float dx = abs(p.x - spineX);
-
-  float zNorm = (p.y - 14.0) / 56.0;
-  float flareMainland = 46.0 * sq(max(-zNorm, 0.0)) * (1.0 + 0.5 * band(-42.0, -70.0, p.y));
-  // Smooth generous cuspate flare wrapping seamlessly around the southern leeward toe of the offshore island!
-  float flareIsland   = 38.0 * sq(max( zNorm, 0.0)) * (1.0 + 0.45 * band(52.0, 78.0, p.y));
-  float neckHalfW = 10.5 + flareMainland + flareIsland;
-
-  float zSpan = band(-84.0, -56.0, p.y) * (1.0 - band(76.0, 96.0, p.y));
-
-  float barProfile = exp(-sq(dx / max(neckHalfW, 1.0)));
-  float shoalW = neckHalfW + 25.0 + 8.0 * sin(p.y * 0.055);
-  float shoalProfile = exp(-sq(dx / shoalW));
-
-  float dualBerm = 0.26 * exp(-sq((dx - neckHalfW * 0.42) / 3.8)) * band(-36.0, -10.0, p.y) * (1.0 - band(44.0, 66.0, p.y));
-  float cusps = 0.15 * sin(p.y * 0.34 + 2.0 * macro) * exp(-sq((dx - neckHalfW * 0.72) / 4.2));
-
-  float pocketW = exp(-sq((p.y - (-58.0 + 0.011 * sq(p.x + 38.0))) / 22.0)) *
-                  band(-78.0, -50.0, p.x) * (1.0 - band(-4.0, 14.0, p.x));
-  float pocketE = exp(-sq((p.y - (-54.0 + 0.011 * sq(p.x - 40.0))) / 22.0)) *
-                  band(4.0, 18.0, p.x) * (1.0 - band(54.0, 80.0, p.x));
-  float pocketApron = sat(pocketW + pocketE);
-
-  float barLobeW = exp(-sq(length((p - vec2(-23.0, 15.0)) / vec2(17.0, 29.0))));
-  float barLobeE = exp(-sq(length((p - vec2( 26.0, 20.0)) / vec2(17.0, 29.0))));
-  float subBars = (barLobeW + barLobeE) * 0.90;
-
-  float baseSea = -6.2 - 4.5 * band(-35.0, 145.0, p.y);
-  float shadowBoost = 0.78 + 0.32 * shadowCalm;
-  float neckElev = baseSea + (5.25 * shoalProfile + 3.50 * barProfile * shadowBoost) * zSpan;
-  neckElev += (dualBerm + cusps) * zSpan;
-
-  float pocketElev = baseSea + 7.9 * pocketApron + 3.7 * subBars * (1.0 - 0.35 * (eW + eE) * 0.5);
-  float sandRipples = 0.08 * sin(dx * 0.85 + p.y * 0.22 + 1.8 * fine) *
-                      band(-2.8, -0.2, max(neckElev, pocketElev)) * (1.0 - band(0.4, 1.4, max(neckElev, pocketElev)));
-
-  float sandH = smax(neckElev, pocketElev, 1.4) + sandRipples + 0.16 * (fine - 0.5) * zSpan;
-  sandH = smin(sandH, 2.75 + 0.55 * macro, 0.8);
+  float z=p.y;
+  float spineX=1.5+5.7*sin((z-6.)*.059)-.085*(z-15.)+2.6*(macro-.5);
+  float dx=length(vec2(p.x-spineX,2.));
+  float neck=5.6+mix(.0075,.0045,band(4.,40.,z))*sq(z-15.)+3.6*(macro-.5)+3.7*exp(-sq((z-58.)/9.));
+  float edge=neck-dx;
+  edge+=.84*(fbm2(vec2(.14*p.x,.36*p.y))-.5);
+  edge+=band(32.,68.,z)*band(0.,-7.,p.x)*5.;
+  float crown=.82+.85*band(4.,-32.,z)+.44*shadowCalm;
+  float shoulder=smin(edge,0.,2.);
+  float neckH=crown*(1.-exp(-smax(edge,0.,2.)*.16))+.135*shoulder;
+  neckH-=.078*exp(-sq(edge/2.))*fbm2(p*.73);
+  float pocket=(-40.-z+.003*sq(min(abs(p.x),70.)))*.12;
+  float sandH=smax(neckH,pocket,2.);
+  sandH=smin(sandH,2.4+macro,.9);
+  sandH=min(sandH,(79.-z)*.24);
+  float shoal=exp(-sq((edge+13.+5.*macro)/5.))*band(-46.,0.,z)*band(69.,28.,z);
+  sandH+=shoal*(1.45-.55*abs(eW-eE))+.19*(fine-.5)+.28*(macro-.5);
+  sandH=max(sandH,-8.);
   return sandH;
+}
+
+float swashDeposit(vec2 p,float h){
+  float west=band(1.,-4.,p.x);
+  float pocket=fbm(p*vec2(.22,.114)+6.);
+  float fan=band(.27,.71,pocket+.27*west);
+  float height=h+.31*(fbm(p*.42)-.5)+.38*(pocket-.5);
+  float ridge=.47+.24*west+.17*(fbm(p*.12)-.5);
+  return band(.13+.24*fan,.015,abs(height-ridge))*fan*
+         band(.26,.64,fbm(R2*p*vec2(.72,.31))+west*.12);
+}
+float shingle(vec2 p){
+  vec2 q=p+.13*vec2(fbm(p*2.),fbm(p*2.+8.));
+  float cobbles=slab(q*1.62);
+  float grit=slab(R2*q*4.35+9.);
+  float stones=slab(R2*R2*q*2.8);
+  float size=band(.31,.65,fbm(p*.67));
+  return max(cobbles*size*1.63,max(1.24*stones,.89*grit))+.26*fbm(p*9.);
 }
 
 struct TomboloData {
@@ -294,15 +321,27 @@ TomboloData evalTombolo(vec2 p) {
   td.rockH = bedrockHeight(p);
   td.sandH = depositionalSandHeight(p, td.eWest, td.eEast, td.shadowCalm);
 
-  // Soft sedimentary fillet (1.65 m) where sand banks gently up rocky toes while preserving 100% of steep upper cliff relief
-  td.h = smax(td.rockH, td.sandH, 1.65);
-  td.sandMask = band(-1.15, 0.85, td.sandH - td.rockH);
+  // Soft sedimentary fillet (0.33 m) where sand banks gently up rocky toes while preserving 100% of steep upper cliff relief
+  float apron=band(-7.,-.7,td.rockH)*band(5.,.3,td.rockH);
+  float fall=apron*band(.29,.65,fbm(p*.17))*(1.-band(10.,22.,td.sandH));
+  if(fall>.005){
+    float rubble=max(6.7*slab(R2*p/4.9),2.1*slab(p/1.9+41.));
+    float toe=td.sandH-.56+fall*(rubble+.48*ridge2(p*1.42));
+    td.rockH=mix(td.rockH,max(td.rockH,toe),band(.015,.28,fall));
+  }
+  td.h=smax(td.rockH,td.sandH,.33);
+  td.sandMask = band(-.22, .13, td.sandH - td.rockH);
 
-  // Sparse coastal marram grass tufts rooted on widest dry upper sand berms (> +1.45 m)
-  float dryBerm = band(1.45, 2.15, td.sandH) * td.sandMask;
-  float grassClump = band(0.46, 0.74, fbm(p * 0.22 + vec2(5.0, -3.0))) * (0.55 + 0.45 * vnoise(p * 1.4));
-  td.grassMask = dryBerm * grassClump;
-  td.h += td.grassMask * 0.30;
+  // Sparse coastal marram grass tufts rooted on widest dry upper sand berms (above 1.08 m)
+  float dryBerm = band(1.03, 1.39, td.sandH) * td.sandMask;
+  vec2 dune=R2*p*vec2(.73,1.32)+1.3*fbm2(.52*p);
+  float grassClump=band(.36,.6,fbm(p*.18+vec2(5.,-3.))+.29*(fbm(dune)-.5));
+  td.grassMask=dryBerm*grassClump*(.36+.92*fbm(dune*2.8));
+  float tufts=band(.28,.76,fbm2(dune*1.25));
+  td.h+=td.grassMask*(.15+.36*tufts+.13*ridge2(dune*2.1))+.046*dryBerm*fbm(p*5.);
+  // Swash sorts coarse shingle into patchy strands below the dune foot.
+  float strand=swashDeposit(p,td.sandH)*td.sandMask;
+  td.h+=strand*.071*band(.14,.78,shingle(p));
   return td;
 }
 
@@ -326,7 +365,7 @@ WaveField evalWaves(vec2 p, float seabed, float eW, float eE) {
   float ph = animPhase();
 
   // Linear-theory shoaling wavelength compression: L / L0 = tanh((k0 * h)^0.75)
-  float k0 = 0.25;
+  float k0 = 0.447;
   float kh = max(k0 * depth, 0.04);
   float shoalRatio = clamp(tanh(pow(kh, 0.75)), 0.30, 1.0);
   wf.shoalRatio = shoalRatio;
@@ -341,40 +380,49 @@ WaveField evalWaves(vec2 p, float seabed, float eW, float eE) {
   float distE = mix(rPlanar, 18.0 + rE, leeBlend);
 
   // Multi-directional oceanic wave-group packets (eliminates horizon grating offshore!)
-  float groupW = 0.44 + 0.56 * fbm2(p * 0.015 + vec2(1.4, -2.7));
-  float groupE = 0.44 + 0.56 * fbm2(p * 0.015 + vec2(-3.1, 4.2));
-  float warp = 3.8 * (fbm2(p * 0.024) - 0.5);
+  float groupW = 0.12 + 0.88 * fbm2(p * 0.015 + vec2(1.4, -2.7));
+  float groupE = 0.12 + 0.88 * fbm2(p * 0.015 + vec2(-3.1, 4.2));
+  float warp = 7.8 * (fbm(p * 0.028) - 0.5)+1.43*(fbm2(p*.112)-.5);
 
-  float argW = distW * k0 * (0.72 + 0.28 * shoalCompress) + warp - ph;
-  float argE = distE * k0 * (0.72 + 0.28 * shoalCompress) + warp * 0.9 - ph;
-
+  // Accumulate additional phase only over the final shallow approach.
+  // Crests swing shore-parallel over the banks. Match phase near z=32.
+  float along=band(74.,7.,p.y);
+  float bent=along*.78;
+  distW=mix(distW,95.+.92*p.x-.46*(p.y-32.),bent);
+  distE=mix(distE,94.-.86*p.x-.54*(p.y-32.),bent);
+  float delay=2.85*(1.-shoalRatio);
+  float refraction=1.-shoalRatio;
+  float interference=sin(dot(p,vec2(.31,-.29))+2.*warp-ph);
+  float argW=distW*k0+delay+warp-ph+.62*refraction*interference;
+  float argE=distE*k0+delay+warp*.9-ph+.45*refraction*sin(.52*p.x-.21*p.y-ph);
   float crossOff = sin(p.y * -0.17 - p.x * 0.18 + 3.2 * fbm2(p * 0.022) - ph) * (1.0 - leeBlend * 0.65);
 
   float shoalAmp = (0.72 + 0.55 * (1.0 - shoalRatio)) * band(0.05, 0.75, depth);
   float wW = sin(argW) * eW * mix(groupW, 1.0, 1.0 - shoalRatio);
   float wE = sin(argE) * eE * mix(groupE, 1.0, 1.0 - shoalRatio);
-  float cW = pow(sat(0.5 + 0.5 * cos(argW)), 2.2) * eW;
-  float cE = pow(sat(0.5 + 0.5 * cos(argE)), 2.2) * eE;
+  float cW = pow(sat(0.5 + 0.5 * sin(argW)), 5.2) * sqrt(eW);
+  float cE = pow(sat(0.5 + 0.5 * sin(argE)), 5.2) * sqrt(eE);
 
-  float crossHarm = 0.24 * sin(argW * 1.85 + 0.42 * p.x - ph) * eW +
-                    0.24 * sin(argE * 1.85 - 0.42 * p.x - ph) * eE;
+  float crossHarm = 0.24 * sin(argW * 2.0 + 0.42 * p.x - ph) * eW +
+                    0.24 * sin(argE * 2.0 - 0.42 * p.x - ph) * eE;
 
   float swashZone = 1.0 - band(0.15, 2.2, depth);
-  float swash = 0.14 * (0.5 + 0.5 * sin(ph - distW * 0.16 * eW - distE * 0.16 * eE)) * swashZone;
-
-  wf.elev = (0.18 * (wW + wE) * 0.62 + 0.07 * crossOff + 0.05 * crossHarm) * shoalAmp + swash;
-  wf.crestLine = sat(max(cW, cE) * 1.25);
+  float swash=.19*swashZone*(wW+wE+.48);
+  wf.elev=(.225*(wW+wE)+.055*crossOff+.045*crossHarm)*shoalAmp+swash;
+  wf.crestLine = sat(max(cW * (.39+groupW), cE * (.34+groupE)) * 1.32);
 
   vec2 dirW = mix(normalize(vec2(0.14, -1.0)), normalize(p - TIP_W + vec2(1e-4)), leeBlend);
   vec2 dirE = mix(normalize(vec2(0.14, -1.0)), normalize(p - TIP_E + vec2(1e-4)), leeBlend);
+  dirW=mix(dirW,vec2(.92,-.46),bent);
+  dirE=mix(dirE,vec2(-.86,-.54),bent);
   float kEff = k0 * (0.72 + 0.28 * shoalCompress);
   vec2 gOff = vec2(-0.18, -0.17) * cos(p.y * -0.17 - p.x * 0.18 + 3.2 * fbm2(p * 0.022) - ph) * 0.07 * (1.0 - leeBlend * 0.65);
-  wf.grad = (dirW * cos(argW) * eW * groupW + dirE * cos(argE) * eE * groupE) * (0.13 * kEff * shoalAmp) + gOff * shoalAmp;
+  wf.grad = (dirW * cos(argW) * eW * groupW + dirE * cos(argE) * eE * groupE) * (0.225 * kEff * shoalAmp) + gOff * shoalAmp;
 
   float breakDepth = band(0.04, 0.50, depth) * (1.0 - band(0.85, 2.55, depth));
   float energySum = sat(0.65 * (eW + eE));
-  float foamCrest = band(0.30, 0.78, wf.crestLine + 0.22 * (1.0 - shoalRatio));
-  wf.breaker = sat(breakDepth * foamCrest * (0.35 + 0.85 * energySum));
+  float foamCrest = band(0.44, 0.92, wf.crestLine + 0.22 * (1.0 - shoalRatio));
+  wf.breaker = sat(breakDepth * foamCrest * (0.95 + 0.35 * energySum));
   return wf;
 }
 
@@ -390,8 +438,8 @@ vec3 skyColor(vec3 rd, vec3 sunDir, vec3 sunCol) {
   float s = max(dot(rd, sunDir), 0.0);
   float ph = animPhase();
 
-  vec3 zenith  = vec3(0.065, 0.22, 0.52);
-  vec3 horizon = mix(vec3(0.62, 0.76, 0.86), vec3(0.98, 0.84, 0.64), pow(s, 2.6));
+  vec3 zenith  = vec3(0.046, 0.21, 0.43);
+  vec3 horizon = mix(vec3(.65,.78,.85), vec3(0.92, 0.81, 0.68), pow(s, 2.6));
   if (uLightMode == 2) {
     zenith  = vec3(0.065, 0.16, 0.36);
     horizon = mix(vec3(0.54, 0.64, 0.74), vec3(1.06, 0.70, 0.38), pow(s, 2.1));
@@ -404,9 +452,9 @@ vec3 skyColor(vec3 rd, vec3 sunDir, vec3 sunCol) {
 
   vec2 q = rd.xz / (y + 0.065);
   q = R2 * q * vec2(0.70, 1.30) + vec2(26.0, -12.0);
-  vec2 drift = vec2(0.08 * sin(ph), 0.05 * cos(ph));
+  vec2 drift = vec2(0.019 * sin(ph), 0.006 * cos(ph));
   float cl = 0.63 * fbm(q * 0.64 + drift) + 0.26 * fbm(q * 2.3 - drift * 1.4) + 0.11 * vnoise(q * 7.5);
-  float clMask = band(0.47, 0.72, cl) * band(0.015, 0.17, y);
+  float clMask = band(0.435, 0.67, cl) * band(0.015, 0.17, y);
   float clLit = band(0.45, 0.70, cl + 0.09 * pow(s, 2.0));
   vec3 cShadow = mix(vec3(0.36, 0.46, 0.58), vec3(0.64, 0.60, 0.58), pow(s, 2.3));
   vec3 cBright = mix(vec3(0.98, 0.99, 1.02), sunCol * 0.75, 0.34 + 0.36 * pow(s, 2.0));
@@ -440,15 +488,18 @@ void evalMaterial(vec3 p, vec3 N, TomboloData td, float px, float datum,
   float detailFade = 1.0 - band(0.05, 0.75, px);
 
   // 1. Craggy coastal bedrock cliffs (deep mineral grey-brown gneiss + vertical fractures + warm iron weathering)
-  float strata = 0.5 + 0.5 * sin(p.y * 0.92 + q.x * 0.20 + 5.2 * macro);
-  float crack  = ridge3(q * 0.24 + vec2(p.y * 0.18, -p.y * 0.14));
-  float vJoint = ridge2(q * 0.46 + vec2(0.0, p.y * 0.06));
+  vec2 seam=vec2(dot(q,vec2(.54,.85)),p.y+.36*q.x-.16*q.y+1.7*fbm2(q*.105));
+  float strata=fbm(seam*vec2(.58,1.05)+.95*fbm(q*.45));
+  float crack=ridge2(seam*vec2(1.5,2.3));
+  float vJoint=fbm(vec2(q.x-q.y*.4,p.y*.45+q.y*.23)*2.);
   vec3 cliffDark = vec3(0.078, 0.086, 0.102);
   vec3 cliffWarm = vec3(0.32, 0.265, 0.205);
   vec3 cliffRust = vec3(0.29, 0.195, 0.12);
   vec3 rock = mix(cliffDark, cliffWarm, 0.54 * med + 0.24 * strata + 0.22 * vJoint);
   rock = mix(rock, cliffRust, band(0.56, 0.84, fbm(q * 0.11 + vec2(p.y * 0.08, 3.0))) * 0.42);
-  rock *= 0.66 + 0.46 * crack;
+  rock*=.45+.74*crack;
+  rock*=.62+.48*band(.29,.66,strata+.4*(vJoint-.5));
+  rock*=.53+.47*band(.48,3.8,p.y+med);
 
   // Spray-zone yellow-ochre coastal lichen on lower-mid cliff ledges
   float sprayLich = band(3.2, 9.0, p.y) * (1.0 - band(13.0, 19.5, p.y)) * band(0.54, 0.80, med);
@@ -456,7 +507,7 @@ void evalMaterial(vec3 p, vec3 N, TomboloData td, float px, float datum,
 
   // Textured coastal cliff turf, dark heather, golden gorse & scattered stone outcrops on upper shoulders
   float turfNoise = fbm(q * 0.08 + 7.0);
-  float turfMask = band(6.8, 14.5, p.y + 2.2 * (macro - 0.5)) * band(0.64, 0.89, N.y) *
+  float turfMask = band(6.8, 14.5, p.y + 2.2 * (macro - 0.5)) * band(0.46, 0.77, N.y) *
                    (1.0 - band(0.76, 0.92, crack) * 0.55);
   vec3 turf = mix(vec3(0.064, 0.150, 0.040), vec3(0.180, 0.228, 0.058), 0.50 * med + 0.50 * fine);
   vec3 heather = mix(vec3(0.22, 0.145, 0.060), vec3(0.32, 0.22, 0.078), fine);
@@ -465,23 +516,31 @@ void evalMaterial(vec3 p, vec3 N, TomboloData td, float px, float datum,
   float gorse = band(0.68, 0.86, fbm(q * 0.16 - 4.0)) * band(9.0, 22.0, p.y);
   turf = mix(turf, vec3(0.42, 0.34, 0.065), gorse * 0.45);
   turf *= 0.82 + 0.34 * fbm2(q * 2.4) * detailFade;
+  turf*=.50+.92*vnoise(q*4.5)+.32*(fine-.5);
+  turf*=vec3(.74,.71,.63);
+  turf*=.55+.85*ridge2(q*5.7);
+  turf=mix(vec3(.104,.137,.052)*(.45+macro),turf,band(.62,.15,px));
   vec3 headlandMat = mix(rock, turf, turfMask);
 
   // 2. Depositional tombolo & twin pocket-beach sand (warm golden-cream shell sand + fine aeolian/wave ripples)
-  float sandRip = sin(q.x * 2.4 + q.y * 0.65 + 2.6 * med) * detailFade;
-  vec3 drySand = mix(vec3(0.72, 0.63, 0.46), vec3(0.88, 0.80, 0.62), 0.55 * med + 0.45 * fine);
-  drySand *= 0.94 + 0.08 * sandRip;
+
+  vec3 drySand = mix(vec3(0.60, 0.425, 0.245), vec3(0.86, 0.69, 0.46), 0.55 * med + 0.45 * fine);
+  drySand *= 0.88 + 0.18 * fine;
 
   // Sparse coastal marram grass tufts rooted on the widest dry sand berm crests
-  vec3 marram = mix(vec3(0.11, 0.185, 0.052), vec3(0.30, 0.27, 0.105), fine);
-  vec3 sandMat = mix(drySand, marram, td.grassMask * 0.82);
+  vec3 marram = mix(vec3(.044,.066,.016),vec3(.26,.21,.075),band(.26,.79,med+.65*(fine-.5)));
+  drySand*=.89+.22*mix(.5,fbm(q*7.2),band(.19,.03,px));
+  vec3 sandMat = mix(drySand, marram, sat(td.grassMask * 1.33));
 
+  float wrack=swashDeposit(q,td.sandH);
+  float gravel=band(.14,.42,shingle(q))*sqrt(wrack);
+  sandMat=mix(sandMat,mix(vec3(.082,.063,.047),vec3(.49,.43,.35),vnoise(q*5.)),gravel);
   albedo = mix(headlandMat, sandMat, td.sandMask);
 
   // Continuous wet substrate transition from submerged sandbars/rock platforms -> glistening wet swash apron -> dry sand
-  float swashLimit = datum + 1.05 + 0.42 * (med - 0.5);
+  float swashLimit = datum + 0.83 + 0.33 * (med - 0.5);
   wetMask = (1.0 - band(datum - 0.25, swashLimit, p.y)) * (1.0 - td.grassMask);
-  vec3 wetTint = mix(vec3(0.46, 0.47, 0.49), vec3(0.76, 0.69, 0.58), td.sandMask);
+  vec3 wetTint = mix(vec3(0.46, 0.47, 0.49), vec3(0.44, 0.39, 0.31), td.sandMask);
   albedo *= mix(vec3(1.0), wetTint, wetMask);
 
   // Crisp fractured cliff cleavage & rock micro-normals (adds real tactile granite/gneiss crunch!)
@@ -490,7 +549,7 @@ void evalMaterial(vec3 p, vec3 N, TomboloData td, float px, float datum,
     vec2 bp = q * 1.15 + vec2(p.y * 0.55, -p.y * 0.30);
     float b0 = fbm(bp);
     vec2 rGrad = vec2(fbm(bp + vec2(0.14, 0.0)) - b0, fbm(bp + vec2(0.0, 0.14)) - b0);
-    float rockWeight = mix(2.2, 0.24, td.sandMask) * mix(1.0, 0.42, turfMask);
+    float rockWeight = mix(2.2, 0.48+td.grassMask*1.1, td.sandMask) * mix(1.0, 0.42, turfMask);
     bump += vec3(rGrad.x, 0.0, rGrad.y) * (rockWeight * detailFade);
     // Secondary fine stone/tussock grit on close foreground headland
     vec2 fp = q * 3.4;
@@ -512,7 +571,7 @@ vec3 shadeDebug1(vec3 p, vec3 N, TomboloData td, WaveField wf, bool isWater) {
     vec3 col = mix(cShadow, cDiffr, band(0.15, 0.58, waveE));
     col = mix(col, cExposed, band(0.55, 0.94, waveE));
     col = mix(col, vec3(0.32, 0.24, 0.74), td.shadowCalm * 0.45);
-    float crest = band(0.44, 0.88, wf.crestLine);
+    float crest = mix(band(0.44, 0.88, wf.crestLine),.19,band(180.,420.,length(p.xz)));
     col = mix(col, vec3(1.0, 0.96, 0.72), crest * 0.86);
     col = mix(col, vec3(0.85, 1.0, 1.0), wf.breaker * 0.65);
     return col;
@@ -581,7 +640,7 @@ void main() {
   }
 
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
-  vec3 rd = normalize(fwd + 0.55 * (uv.x * right + uv.y * up));
+  vec3 rd = normalize(fwd + (viewSel==0?.47:.51) * (uv.x * right + uv.y * up));
 
   vec3 sunDir = normalize(SUN_HERO);
   vec3 sunCol = vec3(2.25, 2.00, 1.62);
@@ -628,14 +687,15 @@ void main() {
       t = FAR + 1.0;
       break;
     }
-    float sy = max(terrainHeight(p.xz), waterHeight(p.xz));
+    TomboloData ground=evalTombolo(p.xz);
+    float sy=max(ground.h,p.y>datum+.96 ? datum+.92 : datum+evalWaves(p.xz,ground.h,ground.eWest,ground.eEast).elev);
     float gap = p.y - sy;
     if (gap <= 0.003 * (1.0 + 0.025 * t)) {
       hit = true;
       break;
     }
     tPrev = t;
-    float dtMin = (uReference ? 0.05 : 0.12) + t * (uReference ? 0.0018 : 0.0044);
+    float dtMin = (uReference ? 0.018 : 0.029) + t * (uReference ? 0.0008 : 0.0013);
     float dt = max(dtMin, min(gap * stepScale, 12.0));
     t += dt;
   }
@@ -647,7 +707,8 @@ void main() {
     for (int i = 0; i < 6; i++) {
       float m = 0.5 * (lo + hi);
       vec3 pm = eye + m * rd;
-      if (pm.y > max(terrainHeight(pm.xz), waterHeight(pm.xz))) lo = m;
+      TomboloData probe=evalTombolo(pm.xz);
+      if (pm.y > max(probe.h, datum+evalWaves(pm.xz,probe.h,probe.eWest,probe.eEast).elev)) lo = m;
       else hi = m;
     }
     t = hi;
@@ -661,7 +722,7 @@ void main() {
     float depth = max(0.0, wY - td.h);
     bool isWater = depth > 0.004;
 
-    float eps = max(0.14, footprint * 0.90);
+    float eps = max(0.023, footprint * 0.72);
     float hx = terrainHeight(q + vec2(eps, 0.0)) - terrainHeight(q - vec2(eps, 0.0));
     float hz = terrainHeight(q + vec2(0.0, eps)) - terrainHeight(q - vec2(0.0, eps));
     vec3 N = normalize(vec3(-hx, 2.0 * eps, -hz));
@@ -687,9 +748,14 @@ void main() {
       evalMaterial(vec3(q.x, td.h, q.y), N, td, footprint, datum, albedo, wet, microN);
 
       float ndl = max(dot(microN, sunDir), 0.0);
-      float hemi = 0.45 + 0.55 * microN.y;
+      float cavity=0.;
+      if(!isWater){
+        vec2 ax=vec2(max(.42,footprint*4.),0.);
+        cavity=sat((terrainHeight(q+ax)+terrainHeight(q-ax)+terrainHeight(q+ax.yx)+terrainHeight(q-ax.yx)-4.*td.h)/ax.x*.32);
+      }
+      float hemi = 0.56 + 0.44 * microN.y;
       vec3 illum = skyAmb * hemi + sunCol * ndl * vis;
-      col = albedo * illum;
+      col = albedo * illum*(1.-.56*cavity);
 
       // Glistening wet sand mirror-film sky reflection & solar sheen along active swash margins
       if (wet > 0.02) {
@@ -704,8 +770,8 @@ void main() {
         float ph = animPhase();
         // Damp wave slope right at depth -> 0 so shallow lapping film never creates a sharp normal jump!
         float depthCalm = band(0.0, 0.35, depth);
-        float ampWave = (1.0 - band(0.08, 0.62, footprint)) * (0.35 + 0.65 * (1.0 - wf.shoalRatio)) * depthCalm;
-        float ampChop = (1.0 - band(0.28, 2.8, footprint)) * depthCalm;
+        float ampWave = (1.0 - band(0.14, 0.54, footprint)) * (0.62 + 0.38 * (1.0 - wf.shoalRatio)) * depthCalm;
+        float ampChop = (1.0 - band(.45, 2.3, footprint/max(.12,-rd.y))) * depthCalm;
         vec2 cap = vec2(
           vnoise(q * 0.55 + vec2(sin(ph), cos(ph)) * 0.45) - vnoise(q * 0.55 + vec2(0.18, 0.0) + vec2(sin(ph), cos(ph)) * 0.45),
           vnoise(q * 0.58 + vec2(cos(ph), -sin(ph)) * 0.45) - vnoise(q * 0.58 + vec2(0.0, 0.18) + vec2(cos(ph), -sin(ph)) * 0.45)
@@ -715,37 +781,62 @@ void main() {
           fbm2(oceanUV + vec2(0.16, 0.0)) - fbm2(oceanUV),
           fbm2(oceanUV + vec2(0.0, 0.16)) - fbm2(oceanUV)
         );
-        vec3 wn = normalize(vec3(-wf.grad.x * 1.95 * ampWave + 0.085 * cap.x * ampWave + 0.16 * chopG.x * ampChop,
+        vec3 wn = normalize(vec3(-wf.grad.x * 1.25 * ampWave + 0.32 * cap.x * ampWave + 0.47 * chopG.x * ampChop,
                                  1.0,
-                                 -wf.grad.y * 1.95 * ampWave + 0.085 * cap.y * ampWave + 0.16 * chopG.y * ampChop));
+                                 -wf.grad.y * 1.25 * ampWave + 0.32 * cap.y * ampWave + 0.47 * chopG.y * ampChop));
 
+        // Short wind seas, damped in the lee and filtered by sample width.
+        vec2 wind=vec2(0.);
+        vec2 axis=vec2(.83,-.56);
+        float k=2.2;
+        float projected=footprint/max(.11,-rd.y);
+        vec2 bend=vec2(fbm(q*.34),fbm(R2*q*.46));
+        for(int j=0;j<6;j++){
+          float f=float(j);
+          vec2 side=vec2(axis.y,-axis.x);
+          vec2 cell=vec2(dot(q,axis),dot(q,side))*k*vec2(.29,.13);
+          float arg=dot(q,axis)*k-ph*(2.+floor(f*.77));
+          vec2 packet=vec2(vnoise(cell+bend),vnoise(cell+37.-bend))-.5;
+          float slope=dot(packet,vec2(sin(arg),cos(arg)));
+          float filterWidth=k*mix(footprint,projected,abs(dot(normalize(rd.xz+1.e-6),axis)));
+          wind+=axis*slope*band(3.,.52,filterWidth);
+          axis=R2*axis;
+          k*=1.53;
+        }
+        float fetch=(.38+.83*fbm2(.086*q))*(1.-.44*td.shadowCalm);
+        wn=normalize(wn+vec3(wind.x,0.,wind.y)*.185*fetch*depthCalm);
         vec3 refr = refract(rd, wn, 1.0 / 1.333);
         float pathLen = depth / max(0.38, -refr.y);
         vec2 bedUV = q + refr.xz * min(pathLen, 8.0);
-        float bedH = terrainHeight(bedUV);
-        float truePath = max(0.0, wY - bedH) / max(0.38, -refr.y);
+        TomboloData substrate=evalTombolo(bedUV);
+        float bedH = substrate.h;
+        float truePath = max(.57*pathLen, (wY - bedH) / max(0.38, -refr.y));
 
         // Seamless shallow transmission: at depth -> 0, refracted wet sand/rock equals exact wet-side substrate col!
-        vec3 tr = exp(-truePath * vec3(0.52, 0.145, 0.088));
+        vec3 tr = exp(-truePath * vec3(1.25, .46, .36));
         float caust = sq(ridge2(bedUV * 0.45 + vec2(0.35 * sin(ph), 0.35 * cos(ph))));
-        vec3 refrBed = mix(vec3(0.14, 0.135, 0.125), vec3(0.78, 0.70, 0.52), td.sandMask) *
+        vec3 refrBed = mix(vec3(0.14, 0.135, 0.125), vec3(0.58, 0.50, 0.31), substrate.sandMask) *
                        (skyAmb * 0.85 + sunCol * max(0.18, sunDir.y) * vis) *
                        (0.86 + 0.28 * caust * exp(-0.24 * truePath));
+        float weed=band(.41,.64,fbm(bedUV*.21)+.36*(fbm(bedUV*.067)-.5))*band(1.,2.5,truePath);
+        refrBed*=1.-.68*weed;
         vec3 bedCol = mix(col, refrBed, band(0.0, 0.48, depth));
-        vec3 volShallow = vec3(0.018, 0.36, 0.38);
-        vec3 volMid     = vec3(0.010, 0.16, 0.28);
-        vec3 volDeep    = vec3(0.005, 0.036, 0.125);
+        vec3 volShallow = vec3(.004,.214,.19);
+        vec3 volMid     = vec3(.002,.073,.096);
+        vec3 volDeep    = vec3(0.003, 0.034, 0.069);
         vec3 waterVol   = mix(volShallow, volMid, band(1.0, 4.2, truePath));
         waterVol        = mix(waterVol, volDeep, band(3.8, 9.8, truePath));
-        vec3 underCol   = bedCol * tr + waterVol * (1.0 - tr);
+        vec3 underCol = bedCol*tr+waterVol*(1.-tr);
+        underCol*=mix(vec3(.52,.68,.79),vec3(1.),vis);
 
+        underCol*=.79+.46*max(0.,dot(wn,sunDir));
         vec3 reflDir = reflect(rd, wn);
-        vec3 reflSky = skyColor(reflDir, sunDir, sunCol);
+        vec3 reflSky = mix(vec3(.42,.58,.71),skyColor(reflDir,sunDir,sunCol),.32);
         float windGust = 0.78 + 0.22 * fbm2(q * vec2(0.025, 0.055) + vec2(0.2 * sin(ph), 0.0));
         // Ramp Fresnel smoothly over shallow film depth & pixel footprint (eliminates hard waterline cut!)
         float filmRamp = band(0.0, max(0.28, footprint * 1.05), depth);
-        float fres = (0.024 + 0.86 * pow(1.0 - sat(dot(-rd, wn)), 4.6)) * windGust * filmRamp;
-        vec3 wCol = mix(underCol, reflSky * (0.68 + 0.32 * vis), fres);
+        float fres = (0.032 + 0.86 * pow(1.0 - sat(dot(-rd, wn)), 4.6)) * windGust * filmRamp;
+        vec3 wCol = mix(underCol, reflSky * (0.45 + 0.42 * vis), fres);
         wCol += sunCol * pow(max(dot(reflDir, sunDir), 0.0), 320.0) * vis * 0.98 * filmRamp;
 
         // Scale-dependent, wave-energy-driven surf ONLY on active shoaling wave crests & breaking surges
@@ -760,17 +851,24 @@ void main() {
                           waveEnergy * td.sandMask * 0.78;
         float shoalCrest = band(0.28, 0.78, depth) * (1.0 - band(1.8, 4.2, depth)) *
                            pow(sat(wf.crestLine), 2.5) * band(0.34, 0.74, foamTex) * waveEnergy * 0.65;
-        float surfBand = wf.breaker * band(0.32, 0.70, foamTex + 0.28 * wf.crestLine) * waveEnergy;
+        float surfBand = wf.breaker * band(0.38, 0.85, foamTex + 0.28 * wf.crestLine) * waveEnergy;
         // Exposed seaward cliff surge patches only where incident swell directly strikes outer headlands
         float exposedSplash = (1.0 - td.sandMask) * band(0.55, 0.92, waveEnergy) *
                               band(0.10, 0.45, depth) * (1.0 - band(0.55, 1.85, depth)) *
                               band(0.50, 0.80, foamTex + 0.26 * wf.crestLine) * 0.58;
-        float foamMask = sat((swashLace + shoalCrest + surfBand * 1.05 + exposedSplash) * surfScale);
-        vec3 foamCol = vec3(0.90, 0.94, 0.96) * (skyAmb * 0.68 + sunCol * 0.42 * vis);
+        float wash=(1.-band(.035,.21,depth))*band(.0,.045,depth)*(.26+.73*wf.crestLine)*band(.32,.77,foamTex+.3*foamWeb+.23*wf.crestLine);
+        float lace=fbm(R2*q*vec2(2.6,1.3)+.63*wf.grad+.14*vec2(sin(ph),cos(ph)));
+        float packet=band(.22,.71,foamTex*.57+.43*lace+.25*(fbm2(q*.16)-.5));
+        float shoreBreak=band(.04,.18,depth)*band(1.24,.33,depth)*wf.crestLine;
+        float foamMask=sat((wash*.91+shoreBreak*packet*1.45+swashLace+shoalCrest+surfBand*(.42+2.65*packet)+exposedSplash)*surfScale);
+        float bubbles=fbm(q*4.9+wf.grad*2.7+.21*vec2(sin(ph),cos(ph)));
+        foamMask*=mix(1.,band(.18,.61,bubbles+.2*lace),band(.21,.04,footprint));
+        foamMask*=mix(.19,1.,band(.32,.66,lace+.17*foamWeb));
+        vec3 foamCol = vec3(1.05, 1.10, 1.13) * (skyAmb * 0.68 + sunCol * 0.42 * vis);
         wCol = mix(wCol, foamCol, foamMask);
 
         // Wavelength- & footprint-aware shallow edge coverage (eliminates hard land/water cut!)
-        float edgeCov = band(0.0, max(0.16, footprint * 0.85), depth);
+        float edgeCov = band(0.0, max(0.075, footprint * 0.56), depth);
         col = mix(col, wCol, edgeCov);
       }
 
@@ -787,6 +885,17 @@ void main() {
     col = mix(deep, fogCol, 1.0 - exp(-openT / HAZE));
   }
 
+  // Headlands beyond the local tracing range subtend a small grazing angle.
+  if(rd.y>-.14 && uDebug==0 && (!hit || (t>100. && ((eye+t*rd).y<datum+2. || rd.z>.1)))){
+    col=mix(col,skyColor(vec3(rd.x,.003,rd.z),sunDir,sunCol),band(-.14,-.028,rd.y)*band(.03,.0,rd.y)*(hit ? band(105.,270.,t):1.));
+    float a=dot(rd.xz,vec2(.78,-.61));
+    float peninsula=band(.17,.64,a)*band(.97,.61,a);
+    float outer=band(.09,.55,a)*(.035+.096*fbm(vec2(a*10.,81.)));
+    col=mix(col,vec3(.405,.502,.59),band(outer+.002,outer-.002,rd.y)*band(-.025,.001,rd.y)*band(.002,.014,outer)*(hit?band(300.,590.,t):1.)*.66);
+    float h=peninsula*(.028+.073*fbm(vec2(a*14.,31.))+.009*ridge2(vec2(a*96.,12.)));
+    float haze=band(-.034,.001,rd.y)*(hit ? band(350.,600.,t):1.);
+    col=mix(col,vec3(.24,.347,.43),band(h+.001,h-.001,rd.y)*haze*band(.0,.01,h)*.78);
+  }
   if (uDebug == 0) {
     col = aces(col * 1.10);
   }

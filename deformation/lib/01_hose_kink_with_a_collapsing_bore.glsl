@@ -7,204 +7,157 @@ uniform vec2 uResolution;
 uniform float uTime;
 out vec4 fragColor;
 const float PI=3.14159265;
-const float FAR=24.;
+// ACES fit by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+uniform int uCamMode;
+uniform int uLightMode;
+uniform float uOpen;
+float R,A,load,px;
 float sq(float x){return x*x;}
-mat2 spin(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
-
-float phaseNoise(vec3 p){
-    uvec3 k=uvec3(ivec3(floor(p)));
-    uint v=(k.x*2246822519u)^(k.y*3266489917u)^(k.z*668265263u);
+float hash(vec2 p){
+    uvec2 k=uvec2(ivec2(p));
+    uint v=(k.x*2246822519u)^(k.y*3266489917u);
     v=(v^(v>>13u))*2246822519u;
-    return float(v>>8u)/16777216.-.5;
+    return float(v>>8u)/16777216.;
 }
-float line(float x,float width){return 1.-smoothstep(width,width+.003,abs(x));}
-
-struct Finish {vec3 base;float metal;float rough;};
-struct View {vec3 eye;vec3 at;float focal;};
-View view(){return View(vec3(.37,3.74,2.95),vec3(-.10,.23,.27),3.78);}
-float bendR(){return .324-.071*sin(uTime);}
-float sweep(){return 2.05+.23*sin(uTime);}
+float grain(vec2 p){
+    vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+               mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y)-.5;
+}
+// Inverse sweep. Arc length and both straight lengths remain constant.
 vec3 section(vec3 p){
-    float R=bendR(),a=sweep();
-    vec2 v=spin(.18)*(p.xz-vec2(.49,-.34));
-    vec2 radial=vec2(sin(a),-cos(a));
-    vec2 finalTangent=vec2(cos(a),sin(a));
-    vec2 center=vec2(0,R);
-    float phi=clamp(atan(v.x,R-v.y),0.,a);
-    float s=phi*R;
-    vec2 n=vec2(sin(phi),-cos(phi));
-    vec2 path=center+R*n;
-    vec2 join=center+R*radial;
-    float after=max(dot(v-join,finalTangent),0.);
-    vec2 first=vec2(min(v.x,0.),0.);
-    vec2 last=join+after*finalTangent;
-    float nearest=dot(v-path,v-path);
-    if(dot(v-first,v-first)<nearest){
-        path=first;s=first.x;n=vec2(0,-1);nearest=dot(v-path,v-path);
-    }
-    if(dot(v-last,v-last)<nearest){
-        path=last;s=a*R+after;n=radial;
-    }
-    float lift=.173*exp(-sq((s-.5*a*R)/.49));
-    return vec3(s,length(v-path)*sign(dot(v-path,n)),p.y-.224-lift);
+    vec2 v=vec2(abs(p.x),R-p.z);
+    float a=min(A,atan(v.x+1.e-8,v.y));
+    vec2 n=vec2(sin(a),cos(a));
+    float s=a*R+max(0.,dot(v,vec2(n.y,-n.x)));
+    return vec3(sign(p.x)*s,dot(v,n)-R,p.y-.232);
 }
-vec2 tube(vec3 p){
+// Stadium perimeter 2*pi*r + 4*h. Both plies follow parallel offsets.
+vec4 profile(vec3 q){
+    float s=q.x;
+    float k=load*exp(-sq(s/.248));
+    float h=.167*k;
+    float y=q.z-.570796*h;
+    float x=q.y-.092*k;
+    float wrinkle=(.015*exp(-sq((abs(s)-.216)/.042))-.009*exp(-sq((abs(s)-.295)/.054)))
+                 *load*smoothstep(.0,.09,-x);
+    x+=wrinkle;
+    float z=y-clamp(y,-1.570796*h,1.570796*h);
+    return vec4(length(vec2(x,z))-.232+h,x,y,h);
+}
+vec3 field(vec3 p){
     vec3 q=section(p);
-    float centered=q.x-.50*bendR()*sweep();
-    float pinch=(.70+.18*sin(uTime))*exp(-sq(centered/.26));
-    float fold=.022*cos(centered*72.)*exp(-sq(centered/.28))*smoothstep(.02,.19,-q.y);
-    vec2 radii=vec2(.222*(1.-pinch),.219*(1.+.29*pinch));
-    vec2 inner=max(radii-vec2(.043,.044),vec2(.005));
-    float outside=(length(q.yz/radii)-1.)*min(radii.x,radii.y)+fold;
-    float lumen=(length(q.yz/inner)-1.)*min(inner.x,inner.y)+fold*.5;
-    float endcap=max(-1.86-q.x,q.x-(sweep()*bendR()+.86));
-    // A longitudinal cut removes the crown locally, leaving the bent wall
-    // and both plies visible on the same continuous piece of hose.
-    float window=min(q.z-.025+.16*q.y,.54-abs(centered));
-    float bound=max(max(outside,-lumen),max(window,endcap));
-    float mat=outside>=bound-.001?2.:(-lumen>=bound-.001?3.:4.);
-    return vec2(bound*.68,mat);
+    vec4 f=profile(q);
+    float wall=abs(f.x+.024)-.024;
+    float cap=max(-1.44-q.x,q.x-1.22);
+    float cut=min(f.z-.012+.06*f.w-uOpen*.42,.622-abs(q.x));
+    float edge=max(cut,cap);
+    vec2 b=vec2(wall,edge)+.003;
+    float d=min(max(b.x,b.y),0.)+length(max(b,0.))-.003;
+    return vec3(d,f.x,edge);
 }
-vec2 scene(vec3 p){return tube(p);}
-// Project the whole elbow onto the bench. The raised fold has a wider
-// penumbra than either straight length in contact with the surface.
-float groundShadow(vec3 p){
-    vec3 q=section(p-vec3(.12,0,-.094));
-    float c=q.x-.50*bendR()*sweep();
-    float height=.173*exp(-sq(c/.49));
-    q=section(p-vec3(.12+.53*height,0,-.094-.43*height));
-    float end=max(-1.86-q.x,q.x-(sweep()*bendR()+.86));
-    float width=.197*(1.-.52*exp(-sq(c/.26)));
-    float distanceToHose=max(abs(q.y)-width,end);
-    float penumbra=.065+.45*height;
-    return .25+.75*smoothstep(-penumbra,penumbra,distanceToHose);
-}
-vec3 floorColor(vec3 p){return vec3(.29,.31,.31)*(.99+.016*phaseNoise(p*240.));}
-Finish material(vec3 p,float id){
-    vec3 q=section(p);
-    float a=atan(q.z,q.y);
-    if(id==3.)return Finish(vec3(.026,.035,.035),.035,.43);
-    if(id==4.){
-        float cen=q.x-.50*bendR()*sweep();
-        float pin=(.70+.18*sin(uTime))*exp(-sq(cen/.26));
-        vec2 r=vec2(.222*(1.-pin),.219*(1.+.29*pin));
-        float radius=length(q.yz/max(r-.021,vec2(.006)));
-        vec3 wall=mix(vec3(.066,.069,.061),vec3(.295,.09,.042),smoothstep(.98,1.02,radius));
-        float cord=exp(-sq((radius-1.0)*23.))*(.58+.42*cos(q.x*285.+a*54.));
-        return Finish(mix(wall,vec3(.79,.60,.35),cord),0.,.55);
-    }
-    vec3 rubber=vec3(.287,.051,.026);
-    float tracer=line(abs(a-1.08)-.095,.038);
-    rubber=mix(rubber,vec3(.65,.47,.20),tracer);
-    float fabric=cos(q.x*150.+a*18.)*cos(q.x*150.-a*18.);
-    return Finish(rubber*(.97+.048*fabric),.085,.31);
-}
-vec3 sky(vec3 d,vec3 p,float rough){
-    vec3 c=mix(vec3(.045,.052,.066),vec3(.30,.36,.42),smoothstep(-.20,.8,d.y));
-    // Finite-distance strip and window banks give flat faces a changing reflection.
-    vec3 a=normalize(d+vec3(.07*p.x,.025*p.y,.08*p.z));
-    vec2 uv=a.xz/max(.15,a.y);
-    float blur=.085+rough*.89;
-    float panel=1.-smoothstep(-blur,blur,max(abs(uv.x+.55)-.63,abs(uv.y+.33)-.83));
-    float strip=1.-smoothstep(-blur,blur,max(abs(uv.x-1.32)-.17,abs(uv.y-.27)-1.55));
-    float flag=1.-smoothstep(-blur,blur,max(abs(uv.y-1.7)-.23,abs(uv.x)-1.75));
-    float above=smoothstep(.05,.25,a.y);
-    float azimuth=atan(a.z,a.x);
-    float vertical=exp(-sq((azimuth+.95)/(.095+rough*.54)))*
-                   smoothstep(-.65,-.15,a.y)*(1.-smoothstep(.39,.78,a.y));
-    float window=exp(-sq((azimuth-2.45)/(.20+rough*.6)))*
-                 smoothstep(-.26,-.03,a.y)*(1.-smoothstep(.48,.8,a.y));
-    c+=vec3(1.95,2.08,2.19)*vertical+vec3(1.36,1.14,.90)*window;
-    return c*(1.-.79*flag*above)+above*(vec3(1.85,1.78,1.67)*panel+vec3(1.47,1.77,2.16)*strip);
-}
-vec3 surfaceNormal(vec3 p){
-    const vec2 e=vec2(.0012,0);
-    return normalize(vec3(scene(p+e.xyy).x-scene(p-e.xyy).x,scene(p+e.yxy).x-scene(p-e.yxy).x,scene(p+e.yyx).x-scene(p-e.yyx).x));
-}
-vec2 trace(vec3 o,vec3 d,float limit){
-    float t=.002;
-    for(int j=0;j<190;j++){
-        vec2 m=scene(o+t*d);
-        if(m.x<.00066)return vec2(t,m.y);
-        t+=max(.00045,m.x*.85);
-        if(t>limit)break;
-    }
-    return vec2(limit,-1);
+float dist(vec3 p){return field(p).x;}
+vec3 normalAt(vec3 p){
+    vec2 k=vec2(1,-1);float e=.00048;
+    return normalize(k.xyy*dist(p+e*k.xyy)+k.yyx*dist(p+e*k.yyx)+
+                     k.yxy*dist(p+e*k.yxy)+k.xxx*dist(p+e*k.xxx));
 }
 float shadow(vec3 p,vec3 l){
-    float t=.018,visibility=1.;
-    for(int j=0;j<33;j++){
-        vec2 m=scene(p+l*t);
-        if(m.y==1.){
-            // The translucent penumbra changes continuously across the edge.
-            visibility=min(visibility,.69+.31*clamp(m.x*4.4/t,0.,1.));
-            t+=clamp(abs(m.x)*.79,.045,.25);
-        }else{
-            visibility=min(visibility,clamp(4.1*m.x/t,.055,1.));
-            if(visibility<.065)break;
-            t+=clamp(m.x*.85,.013,.23);
-        }
-        if(t>2.35)break;
+    float v=1.,t=.009;
+    for(int j=0;j<54;j++){
+        float d=dist(p+l*t);
+        v=min(v,4.2*d/t);
+        if(v<.015||p.y+l.y*t>.68)break;
+        t+=clamp(.69*d,.005,.14);
     }
-    return visibility;
+    return smoothstep(.0,1.,v);
 }
-float microfacet(vec3 n,vec3 eye,vec3 light,float roughness){
-    vec3 halfVector=normalize(eye+light);
-    float ndl=max(dot(n,light),0.),ndv=max(dot(n,eye),.01);
-    float nh=max(dot(n,halfVector),0.);
-    float width=max(.015,pow(roughness,4.));
-    float distribution=width/(PI*sq(nh*nh*(width-1.)+1.));
-    return min(3.,distribution*ndl/(4.*(ndl+.16)*(ndv+.16)));
-}
-vec3 opaque(vec3 p,vec3 n,vec3 rd,float id){
-    Finish m=material(p,id);
-    vec3 l=normalize(vec3(-2.6,4.6,2.2)-p*.24);
-    float shade=shadow(p+.003*n,l);
+vec3 shade(vec3 p,vec3 rd,bool floorHit){
+    vec3 l=normalize(vec3(-.52,1.,.18)-p*.23);
+    if(uLightMode==2)l=normalize(vec3(.93,.34,.25));
+    if(uLightMode==3)l=normalize(vec3(.32,.55,-1.));
+    vec3 n=floorHit?vec3(0,1,0):normalAt(p);
+    float sh=shadow(p+n*.003,l);
     float ao=1.;
-    for(int j=1;j<=3;j++){
-        float s=.038*float(j*j);
-        ao-=max(0.,s-scene(p+n*s).x)/s*(.15/float(j));
+    for(int i=1;i<=4;i++){
+        float t=.017*float(i*i);
+        ao-=.19*clamp(1.-min(p.y+n.y*t,dist(p+n*t))/t,0.,1.);
     }
-    vec3 reflection=reflect(rd,n);
-    vec3 env=sky(reflection,p,m.rough);
-    if(m.metal>.35) {
-        for(int j=1;j<4;j++){
-            float s=.08*float(j*j);
-            env*=mix(.72,1.,smoothstep(.003,.5,scene(p+n*.007+s*reflection).x/s));
-        }
+    if(floorHit){
+        vec2 uv=p.xz;
+        float patina=.18*grain(uv*6.)+.09*grain(uv*39.)+.13*grain(uv*310.);
+        float pool=exp(-.79*dot(uv-vec2(-.36,.17),uv-vec2(-.36,.17)));
+        return vec3(.054,.079,.093)*(.42+.82*pool+patina)*ao*ao*(.38+.62*sh);
     }
-    float cosI=clamp(-dot(rd,n),0.,1.);
-    vec3 F=mix(mix(vec3(.032),m.base,m.metal),vec3(.95),pow(1.-cosI,5.));
-    vec3 diffuse=m.base*(1.-.87*m.metal)*(.28+.17*max(n.y,0.)+.86*max(dot(n,l),0.)*shade);
-    vec3 softbox=vec3(.63,.59,.54)*microfacet(n,-rd,l,m.rough)*shade;
-    vec3 side=normalize(vec3(2.7,1.9,-.6)-.20*p);
-    softbox+=vec3(.24,.31,.38)*microfacet(n,-rd,side,m.rough);
-    return max(vec3(0),ao*(diffuse+F*(env*(.65+.35*shade)+softbox)));
+    vec3 q=section(p);
+    vec4 f=profile(q);
+    float s=q.x;
+    // Unroll each quadrant by its developed length to anchor the print.
+    float side=1.570796*f.w;
+    float arc=min(side,abs(f.z))+(.232-f.w)*atan(max(0.,abs(f.z)-side),abs(f.y)+1.e-8);
+    float a=sign(f.z)*(f.y<0.?PI-arc/.232:arc/.232);
+    vec2 uv=vec2(s,a*.232);
+    float speck=grain(uv*342.);
+    float drag=grain(uv*vec2(22,184));
+    float mottled=grain(uv*21.);
+    float face=smoothstep(-.002,.002,field(p).z-abs(f.x+.024)+.024);
+    float liner=1.-smoothstep(-.027,-.025,f.x);
+    vec3 rubber=vec3(.317,.031,.012);
+    float stripe=1.-smoothstep(.009,.009+px,abs(abs(uv.y-.321)-.023));
+    rubber=mix(rubber,vec3(.65,.40,.14),stripe*(.84+.29*speck+.16*drag));
+    vec3 base=mix(rubber,vec3(.026,.031,.036),liner);
+    // Two staggered braids are sheared by the section plane.
+    float along=abs(s)>.95?uv.y:s;
+    float depth=f.x+.023;
+    float pitch=abs(s)>.95?.0140163:.017;
+    float tow=mod(along+depth*.66+.001*speck,pitch)-.5*pitch;
+    float other=mod(along-depth*.66+.5*pitch+.001*drag,pitch)-.5*pitch;
+    float bundle=min(length(vec2(depth+.004,tow*.54)),length(vec2(depth-.004,other*.54)));
+    float thread=1.-smoothstep(.002,.0034+px*.72,bundle);
+    vec3 yarn=vec3(.54,.32,.125)*(.83+.57*speck+.32*drag+.19*sin(1230.*along));
+    base=mix(base,yarn,thread*face);
+    base*=1.+.13*mottled+.12*drag+.28*speck;
+    float weave=sin(243.*uv.x+45.*a)*sin(243.*uv.x-45.*a);
+    vec3 tangent=vec3(cos(clamp(s/R,-A,A)),0,sin(clamp(s/R,-A,A)));
+    n=normalize(n+((.077-.066*liner)*weave+.069*speck)*tangent+.09*drag*cross(n,tangent));
+    float nl=max(dot(n,l),0.);
+    vec3 r=reflect(rd,n);
+    float key=pow(max(dot(r,l),0.),13.);
+    float strip=exp(-sq((r.x-.45)/.29))*smoothstep(-.1,.65,r.y);
+    float rim=pow(max(dot(r,normalize(vec3(.48,.65,-.81))),0.),9.);
+    float fres=.035+.38*pow(clamp(1.+dot(rd,n),0.,1.),4.);
+    vec3 spec=vec3(1,.91,.79)*key*sh*2.3+vec3(.68,.84,1.)*(strip+2.*rim);
+    vec3 fill=vec3(.22,.26,.31)*(.68+.32*n.y);
+    float bounce=max(dot(n,normalize(vec3(.06,.18,1.))),0.);
+    fill+=vec3(.47,.43,.39)*bounce*(.23+.77*face);
+    return ao*ao*(base*(fill+1.09*nl*sh)+spec*fres*(1.-.63*face)*(1.+.34*drag+.21*speck))+.001;
 }
-
 vec3 render(vec2 offset){
-    View camera=view();
-    vec3 forward=normalize(camera.at-camera.eye);
-    vec3 right=normalize(cross(forward,vec3(0,1,0))),up=cross(right,forward);
-    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/max(1.,min(uResolution.y,uResolution.x*.75));
-    vec3 rd=normalize(camera.focal*forward+uv.x*right+uv.y*up);
-    float groundT=rd.y<-.002?min(FAR,-camera.eye.y/rd.y):FAR;
-    vec2 h=trace(camera.eye,rd,groundT);
-    vec3 p=camera.eye+rd*h.x;
-    if(h.y<0.){
-        if(groundT>=FAR)return floorColor(vec3(0,0,-12.))*.58;
-        vec3 light=normalize(vec3(-2.6,4.6,2.2)-.24*p);
-        float sh=groundShadow(p);
-        float illumination=.58+.49*exp(-.086*dot(p.xz-vec2(-.7,1.4),p.xz-vec2(-.7,1.4)));
-        return floorColor(p)*(.32+.68*sh)*illumination;
+    vec3 target=vec3(-.094,.21,.396);
+    vec3 eye=vec3(.52,3.65,2.58);
+    float focal=3.76;
+    if(uCamMode==1){target=vec3(0,.251,.079);eye=vec3(-.29,2.39,.91);focal=4.26;}
+    vec3 fw=normalize(target-eye),rt=normalize(cross(fw,vec3(0,1,0)));
+    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/min(uResolution.y,uResolution.x*.75);
+    vec3 rd=normalize(focal*fw+uv.x*rt+uv.y*cross(rt,fw));
+    float end=-eye.y/rd.y,t=(.68-eye.y)/rd.y;
+    bool hit=false;
+    for(int i=0;i<180;i++){
+        float d=dist(eye+t*rd);
+        if(d<.00022){hit=true;break;}
+        t+=.46*d;
+        if(t>end)break;
     }
-    vec3 n=surfaceNormal(p);
-
-    return opaque(p,n,rd,h.y);
+    return shade(eye+(hit?t:end)*rd,rd,!hit);
 }
 void main(){
-    vec3 a=render(vec2(-.24,.18)),b=render(vec2(.24,-.18));
-    vec3 linear=max(vec3(0),.5*(a+b));
-    vec3 c=pow(linear/(.90+.36*linear),vec3(.45455));
-    fragColor=vec4(clamp(c,0.,1.),1.);
+    float bend=.5-.5*cos(2.*PI*fract(uTime/3.));
+    A=.758+.446*bend;
+    R=.435/A;
+    load=.07+.93*smoothstep(.12,.995,bend);
+    px=(uCamMode==1?1.1:2.4)/uResolution.y;
+    vec3 c=.5*(render(vec2(-.22,.21))+render(vec2(.22,-.21)));
+    c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(clamp(c,0.,1.),vec3(.454545)),1.);
 }

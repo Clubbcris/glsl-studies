@@ -33,22 +33,22 @@ const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
 const float FAR   = 740.0;
-const float HAZE  = 660.0;
-const float CELL  = 2.05; // obliquely rotated saltbush cell size (m); crown radius < 0.31*CELL prevents clipping
+const float HAZE  = 933.0;
+const float CELL  = 2.05; // obliquely rotated saltbush cell size (m); rays test whole crowns beyond cell edges
 const float GILGAI_CELL = 9.2; // characteristic mound-to-pan gilgai spacing (m)
 
 const mat2 ROT_DDA     = mat2(0.8910, 0.4540, -0.4540, 0.8910);
 const mat2 ROT_DDA_INV = mat2(0.8910, -0.4540, 0.4540, 0.8910);
 
 // Built-in camera presets (Y offsets added to local terrain elevation)
-const vec3 EYE     = vec3(-1.9, 2.28, 24.0);
-const vec3 LOOK    = vec3(3.2, 1.32, -24.0);
-const vec3 CLOSE   = vec3(-0.6, 1.02, 16.4);
-const vec3 CLOOK   = vec3(1.5, 0.24, 8.0);
+const vec3 EYE     = vec3(-1.70, 1.32, 19.65);
+const vec3 LOOK    = vec3(2.8, -4.25, -24.0);
+const vec3 CLOSE   = vec3(-0.40, 1.06, 18.26);
+const vec3 CLOOK   = vec3(-4.75, -1.40, 11.1);
 const vec3 REVERSE = vec3(9.5, 3.6, -20.0);
 const vec3 RLOOK   = vec3(-1.5, 0.8, 20.0);
 
-const vec3 SUN_HERO = vec3(-0.80, 0.28, -0.52);
+const vec3 SUN_HERO = vec3(-0.88, 0.33, 0.19);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x)  { return x * x; }
@@ -103,7 +103,8 @@ float alluvialPlainMask(vec2 p) {
 // bandVal in [0, 1]: 0.0..0.32 = deeper bare cracking-clay pan, 0.32..0.66 = runoff shelf, 0.66..1.0 = raised puff mound.
 vec2 gilgaiField(vec2 p) {
   vec2 warp = vec2(fb2(p * 0.065 + vec2(2.3, -4.1)) - 0.5,
-                   fb2(p * 0.065 + vec2(-5.7, 3.8)) - 0.5) * 2.6;
+                   fb2(p * 0.065 + vec2(-5.7, 3.8)) - 0.5) * 4.5 + .8*vec2(fb2(p*.42),fb2(p*.52+5.));
+  warp*=mix(.57,1.,band(3.,9.,length(p-vec2(0.,14.))));
   vec2 q = (ROT_GIL * p + warp) / GILGAI_CELL;
   vec2 nCell = floor(q);
   vec2 f = q - nCell;
@@ -139,22 +140,31 @@ vec2 gilgaiField(vec2 p) {
   }
 
   float rPan = sqrt(md);
-  float cellDepth = 0.82 + 0.36 * hash12(bestId + vec2(27.3, 4.9));
-  float moundCrest = 1.0 - band(0.0, 0.26, dBorder);
+  // Lengthen pans along local drainage and let weak rims merge.
+  vec2 flow=normalize(vec2(.45,fb2(p*.027)*2.-1.));
+  float catchment=fb2(.055*p+27.);
+  rPan*=mix(.81,1.23,hash12(bestId+4.))*(1.09-.44*sq(dot(flow,mr)/max(.001,rPan)));
+  rPan=mix(rPan,sqrt(md),max(1.-band(.0,.16,dBorder),1.-band(3.8,8.,length(p-vec2(0.,14.)))));
+  float cellDepth = 0.64 + 0.76 * catchment;
+  float moundCrest=1.-band(.014,.29,dBorder);
+  // Round shared divides before the shelf slope is evaluated.
+  rPan-=.044*sq(1.-sat(dBorder/.102));
 
   // Foreground hero pan & mound framing anchor
-  float dHeroPan = length((p - vec2(0.0, 13.2)) * vec2(0.90, 1.08));
+  vec2 basin=p-vec2(.0,13.2);
+  basin.x+=.31*basin.y+.84*(fb2(p*.83)-.5);
+  float dHeroPan=length(basin*vec2(1.07,.88));
   float heroPanPull = exp(-sq(dHeroPan / 3.4));
   float dHeroMound = length((p - vec2(-4.8, 12.0)) * vec2(0.95, 0.85));
   float heroMoundPush = exp(-sq(dHeroMound / 3.2));
 
-  float bVal = sat(0.16 + 0.72 * band(0.16, 0.56, rPan) + 0.28 * moundCrest
-             + 0.14 * (fb2(p * 0.26 + vec2(6.1, -2.2)) - 0.5));
-  bVal = sat(bVal - 0.52 * heroPanPull + 0.38 * heroMoundPush);
+  float bVal = sat(0.16 + 0.72 * band(0.16, 0.56, rPan) + 0.34 * moundCrest*band(.18,.60,catchment)
+             + 0.23 * (fb2(p * 0.26 + vec2(6.1, -2.2)) - 0.5));
+  bVal = sat(bVal - 0.73 * heroPanPull + 0.34 * heroMoundPush + .10*heroMoundPush*(fb2(p*1.48)-.5));
 
-  float panFloor = -0.34 * cellDepth * (1.0 - band(0.14, 0.38, bVal));
-  float shelfRise = 0.24 * band(0.26, 0.68, bVal);
-  float puffDome  = 0.34 * band(0.60, 0.96, bVal) * (0.78 + 0.44 * fb2(p * 0.32 + vec2(-3.4, 5.1)));
+  float panFloor = -0.17 * cellDepth * (1.0 - band(0.14, 0.38, bVal));
+  float shelfRise = 0.15 * band(0.26, 0.68, bVal);
+  float puffDome  = 0.27 * band(0.60, 0.96, bVal) * (0.78 + 0.44 * fb2(p * 0.32 + vec2(-3.4, 5.1)));
   float relief = (panFloor + shelfRise + puffDome) * alluvialPlainMask(p);
   return vec2(bVal, relief);
 }
@@ -165,7 +175,7 @@ vec2 clayCrackField(vec2 p, float panWeight) {
 
   vec2 w1 = 0.08 * vec2(vnoise(p * 1.9 + vec2(3.1, -1.7)) - 0.5,
                         vnoise(p * 1.9 + vec2(-4.2, 5.3)) - 0.5);
-  vec2 q = (p + w1) / 0.46;
+  vec2 q = (p + .63*vec2(fb2(p*.68),fb2(p*.82+15.))+w1*1.56+.047*vec2(fb2(p*9.),fb2(p*12.+2.))+.014*vec2(vnoise(p*52.),vnoise(p*48.+21.))) / 0.337;
   vec2 nc = floor(q);
   vec2 f = q - nc;
 
@@ -195,12 +205,13 @@ vec2 clayCrackField(vec2 p, float panWeight) {
     }
   }
 
-  float crackW = mix(0.028, 0.068, panWeight);
-  float primaryCrack = 1.0 - band(0.008, crackW, dEdge);
-  float curlLip = exp(-sq((dEdge - crackW * 1.45) / 0.085)) * panWeight;
+  float crackW = (.017+.048*panWeight)*(.16+1.43*fb2(p*2.6));
+  float integrity=band(.19,.55,fb2(p*1.22)+.22*(fb2(p*14.)-.5));
+  float primaryCrack = (1.0 - band(.002, crackW, dEdge))*integrity;
+  float curlLip = exp(-sq((dEdge - crackW * 1.45) / 0.085)) * panWeight*integrity;
 
   // Secondary finer hairline crazing inside primary clay plates
-  vec2 q2 = (R2 * p) / 0.185;
+  vec2 q2 = (R2 * (p+.017*vec2(fb2(p*19.),fb2(p*23.)))) / .122+hash22(nc+bestG);
   vec2 nc2 = floor(q2);
   vec2 f2 = q2 - nc2;
   float md2 = 8.0, dEdge2 = 8.0;
@@ -227,7 +238,7 @@ vec2 clayCrackField(vec2 p, float panWeight) {
       }
     }
   }
-  float fineCrack = (1.0 - band(0.006, 0.036, dEdge2)) * 0.45 * panWeight;
+  float fineCrack = (1.0 - band(0.006, 0.036, dEdge2)) * 0.47 * panWeight*band(.37,.67,fb2(p*2.1))*band(.02,.12,dEdge);
   return vec2(sat(max(primaryCrack * panWeight, fineCrack)), curlLip);
 }
 
@@ -235,27 +246,47 @@ vec2 clayCrackField(vec2 p, float panWeight) {
 float macroHeight(vec2 p) {
   float plainUndul = 1.45 * fb3(p * 0.010 + vec2(1.7, -3.2)) + 0.48 * fb2(p * 0.030 + vec2(-4.5, 2.8));
 
-  float distRange = band(155.0, 385.0, length(p - vec2(0.0, 20.0))) * band(20.0, -140.0, p.y);
-  float rawMesa = fb3(p * 0.0046 + vec2(3.8, -6.2)) + 0.32 * ridge2(p * 0.0085 + vec2(-2.1, 4.4));
-  // Crisp stepped flat-topped caprock mesas + eroded fluted breakaway talus escarpments
-  float bench1 = 22.0 * band(0.30, 0.50, rawMesa);
-  float bench2 = 16.0 * band(0.56, 0.68, rawMesa);
-  float capRim = 5.0 * band(0.70, 0.76, rawMesa);
-  float flutes = 6.5 * ridge2(p * vec2(0.036, 0.018) + vec2(0.8 * fb2(p * 0.012), 0.0))
-               * band(0.24, 0.54, rawMesa) * (1.0 - band(0.58, 0.70, rawMesa));
-  return plainUndul + distRange * (bench1 + bench2 + capRim + flutes);
+  float d=length(p-vec2(0,20));
+  if(d<148.)return plainUndul;
+  float a=fb3(p*.011),b=fb3(p*.058);
+  // Jointed cap retreats into a tilted spur. Gullying follows the local fall line.
+  vec2 s=vec2(p.x+.32*p.y+139.,p.y+327.);
+  float edge=min(length(s*vec2(1.24,.9))-84.,length((s+vec2(112,45))*vec2(.66,1.))-91.);
+  float joint=fb3(p*.062)+.31*ridge2(p*.19);
+  float foot=-edge+52.*(a-.5)+8.*(joint-.64);
+  float channel=fb3(vec2(s.x*.070,s.y*.021)+.94*a+.53*b)+.24*ridge2(vec2(s.x*.37,s.y*.082));
+  float colluvium=band(-106.,6.,foot+(6.+9.*a)*(channel-.6));
+  float h=(13.+13.*a)*colluvium*colluvium+4.*band(-145.,-18.,foot);
+  h+=band(-60.,-10.,foot)*(1.6*(channel-.56)+1.1*(b-.5));
+  h+=band(-6.,.3,foot)*(5.+5.*a)+band(1.,5.,foot+2.*(channel-.5))*(4.+3.*a)
+      +band(7.,11.,foot+4.*(b-.5))*4.+4.*a;
+  h*=band(145.,258.,d);
+  float far=band(312.,565.,d)*(8.+59.*fb3(p*.006)+6.*b);
+  return plainUndul+band(148.,225.,d)*max(h,far);
+
 }
 
 float height(vec2 p) {
+  if(length(p-vec2(0.,20.))>=195.)return macroHeight(p);
   vec2 g = gilgaiField(p);
   float panW = (1.0 - band(0.20, 0.52, g.x)) * alluvialPlainMask(p);
   float crackH = 0.0;
   if (panW > 0.02 && length(p - vec2(0.0, 12.0)) < 55.0) {
     vec2 ck = clayCrackField(p, panW);
     // Smoothly beveled desiccation clefts (prevents macro heightfield stair-stepping while preserving depth)
-    crackH = -0.026 * ck.x + 0.008 * ck.y;
+    crackH = -0.006 * ck.x + 0.0029 * ck.y + (.009*(fb2(p*6.)-.5)+.002*(vnoise(p*57.)-.5))*panW;
+    crackH*=1.-band(32.,55.,length(p-vec2(0,12)));
   }
-  return macroHeight(p) + g.y + crackH;
+  float rubble=0.;
+  if(panW>.02 && dot(p,p)<1400.){
+    float spall=band(.54,.76,fb2(p*12.+4.));
+    crackH+=panW*spall*.004*band(.38,.72,vnoise(p*86.))*(1.-band(25.,37.,length(p)));
+  }
+  if(g.x>.24 && dot(p,p)<10000.){
+    float cov=band(.24,.76,g.x)*band(.22,.69,fb2(p*1.43));
+    rubble=(1.-band(60.,99.,length(p)))*cov*(.026*(fb2(p*5.8)-.48)+.012*band(.55,.86,vnoise(p*23.)));
+  }
+  return macroHeight(p) + g.y + crackH+rubble;
 }
 
 int ecoBand(float bVal) {
@@ -279,7 +310,7 @@ struct Saltbush {
 Saltbush getSaltbush(vec2 cellId) {
   Saltbush S;
   vec3 h = hash32(cellId + vec2(31.7, -19.2));
-  vec2 jitter = 0.32 + 0.36 * h.xy; // strictly inside [0.32, 0.68] -> clip-free margin >= 0.65 m
+  vec2 jitter = 0.206 + 0.588 * h.xy;
   S.rootXZ = ROT_DDA_INV * ((cellId + jitter) * CELL);
   S.seed = h.z;
   S.instId = hash12(cellId * 1.91 + vec2(73.4, -41.9));
@@ -297,14 +328,16 @@ Saltbush getSaltbush(vec2 cellId) {
   float occProb = (bVal < 0.25) ? 0.0
                 : (bVal < 0.32) ? 0.16
                 : (bVal < 0.66) ? mix(0.42, 0.68, (bVal - 0.32) / 0.34)
-                                : 0.78;
+                                : 0.53;
 
   // Keep foreground bare pan clear + prevent any shrub from clipping directly into the hero lens bottom edge
   if (length(S.rootXZ - vec2(0.0, 13.2)) < 2.4) occProb = 0.0;
   if (length(S.rootXZ - vec2(-2.2, 21.8)) < 2.6) occProb = 0.0;
 
+  float colony=fb2(S.rootXZ*.117+vec2(2.,7.));
+  occProb *=mix(.09,1.78,band(.31,.67,colony))*mix(.65,1.21,band(.2,.68,fb2(S.rootXZ*.049+8.)));
   float occHash = hash12(cellId * 1.43 + vec2(12.8, 67.1));
-  if (occHash > occProb) {
+  if (occProb <= 0.0 || occHash >= occProb) {
     S.vigor = 0.0; S.radius = 0.0; S.height = 0.0; S.pheno = 0;
     return S;
   }
@@ -315,7 +348,7 @@ Saltbush getSaltbush(vec2 cellId) {
   if (S.bandId == 2) {
     S.pheno = (phHash < 0.48) ? 0 : (phHash < 0.74) ? 1 : (phHash < 0.88) ? 2 : 3;
     S.radius = clamp(0.40 + 0.23 * S.vigor, 0.34, 0.63);
-    S.height = (S.pheno == 1) ? (0.44 + 0.30 * S.vigor) : (0.64 + 0.54 * S.vigor);
+    S.height = 0.68 * ((S.pheno == 1) ? (0.44 + 0.30 * S.vigor) : (0.64 + 0.54 * S.vigor));
   } else if (S.bandId == 1) {
     S.pheno = (phHash < 0.34) ? 1 : (phHash < 0.68) ? 2 : (phHash < 0.88) ? 0 : 3;
     S.radius = clamp(0.28 + 0.24 * S.vigor, 0.24, 0.54);
@@ -325,29 +358,46 @@ Saltbush getSaltbush(vec2 cellId) {
     S.radius = 0.18 + 0.10 * S.vigor;
     S.height = 0.16 + 0.12 * S.vigor;
   }
+  float maturity=.40+.74*band(.17,.82,.52*colony+.48*S.vigor);
+  S.radius*=maturity;
+  S.height*=maturity*(.64+.62*S.instId);
+  if(colony<.34 && S.seed<.63)S.pheno=3;
+  if(distance(S.rootXZ,vec2(-3.,15.))<1.22){
+    float age=band(14.6,15.95,S.rootXZ.y);
+    S.radius=mix(.40,.73,age); S.height=mix(.38,.89,age);
+    S.pheno=age>.5?0:1;
+  }
   return S;
 }
 
 float outbackWind(vec2 p, float phase) {
-  return 0.14 + 0.24 * sin(TAU * phase - p.x * 0.26 + p.y * 0.18)
-              + 0.10 * sin(2.0 * TAU * phase - p.x * 0.46 - p.y * 0.32);
+  return 0.10 + 0.31 * sin(TAU * phase - p.x * 0.26 + p.y * 0.18)
+              + 0.12 * sin(2.0 * TAU * phase - p.x * 0.46 - p.y * 0.32);
 }
 
 vec3 sky(vec3 v, vec3 sun, float neutralMix, float phase) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
 
-  vec3 zenith  = vec3(0.062, 0.195, 0.465);
+  vec3 zenith  = vec3(0.029, 0.185, 0.405);
   vec3 horizon = mix(vec3(0.78, 0.73, 0.65), vec3(0.94, 0.77, 0.55), pow(s, 2.2));
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.44));
+  vec3 c = mix(horizon, zenith, pow(sat(y*2.67), 0.44));
   c += vec3(0.48, 0.30, 0.13) * pow(s, 5.5) * (1.0 - 0.56 * sat(y));
 
-  vec2 q = v.xz / (y + 0.070);
-  q = R2 * q * vec2(0.42, 1.85) + vec2(14.0, 9.0) + vec2(0.03 * sin(TAU * phase), 0.02 * cos(TAU * phase));
-  float cl = 0.62 * fb3(q * 0.72) + 0.26 * fb3(q * 2.3 + vec2(2.4, -3.8)) + 0.12 * vnoise(q * 7.5);
-  float vapor = band(0.50, 0.74, cl) * band(0.02, 0.18, y);
-  vec3 cCol = mix(vec3(0.76, 0.72, 0.68), vec3(1.18, 1.04, 0.86), band(0.50, 0.74, cl) * (0.45 + 0.55 * pow(s, 2.0)));
-  c = mix(c, cCol, vapor * 0.62);
+  vec2 q=v.xz/(y+.086)*vec2(1.05,1.12);
+  q+=vec2(4.7,2.3);
+  // Two advected samples crossfade at matching phase endpoints.
+  vec2 drift=vec2(.072,-.016);
+  vec2 qa=q-drift*phase,qb=qa+drift;
+  float wt=band(.0,1.,phase);
+  float broad=mix(fb3(qa*.71),fb3(qb*.71),wt);
+  float fleecy=mix(fb3(qa*3.1+3.*broad)+.32*fb3(qa*9.),
+                    fb3(qb*3.1+3.*broad)+.32*fb3(qb*9.),wt);
+  float cl=.72*broad+.28*fleecy;
+  float edge=mix(fb3(qa*17.1+fleecy),fb3(qb*17.1+fleecy),wt);
+  cl+=.067*(edge-.5);
+  vec3 light=mix(vec3(.39,.46,.56),vec3(1.65,1.44,1.21),band(.44,.88,fleecy+.14*edge-.20*broad));
+  c=mix(c,light,band(.595,.704,cl)*band(.028,.15,y)*.86);
 
   if (neutralMix < 0.5) {
     c += vec3(0.58, 0.38, 0.16) * pow(s, 26.0) + vec3(3.0, 2.4, 1.6) * band(0.9995, 0.99994, s);
@@ -361,20 +411,20 @@ vec3 saltbushColor(int pheno, float seed, float outer, float openAmt) {
   if (pheno == 0) {
     // Silvery-glaucous Old-Man / Bladder Saltbush (Atriplex): cool sage-glaucous foliage clearly distinct from red clay
     vec3 core  = vec3(0.075, 0.125, 0.105);
-    vec3 leaf  = mix(vec3(0.24, 0.37, 0.31), vec3(0.38, 0.49, 0.43), seed);
+    vec3 leaf  = mix(vec3(0.138, 0.218, 0.157), vec3(0.26, 0.388, 0.337), seed);
     vec3 fruit = mix(vec3(0.50, 0.46, 0.32), vec3(0.54, 0.42, 0.25), openAmt);
     vec3 top   = mix(leaf, fruit, band(0.58, 0.94, seed) * 0.34 * outer);
-    return mix(core, top, band(0.14, 0.84, outer));
+    return mix(core, mix(top,vec3(.43,.325,.15),.52*openAmt), band(0.14, 0.84, outer));
   } else if (pheno == 1) {
     // Frosty Pearl Bluebush (Maireana sedifolia): luminous cool silver-blue-cyan knotted velvet tufts
     vec3 core = vec3(0.085, 0.145, 0.165);
-    vec3 blue = mix(vec3(0.28, 0.44, 0.47), vec3(0.45, 0.59, 0.61), seed);
+    vec3 blue = mix(vec3(0.18, 0.27, 0.24), vec3(0.31, 0.42, 0.385), seed);
     return mix(core, blue, band(0.12, 0.84, outer));
   } else if (pheno == 2) {
     // Seasonal Ruby / Copperburr Saltbush: rich olive-sage foliage with warm bronze-olive tips (clearly separate from ochre clay!)
     vec3 olive  = mix(vec3(0.095, 0.175, 0.075), vec3(0.20, 0.30, 0.12), seed);
     vec3 bronze = mix(vec3(0.34, 0.28, 0.10), vec3(0.46, 0.30, 0.12), sat(seed + 0.35 * openAmt));
-    return mix(olive, bronze, sat(0.22 + 0.44 * openAmt + 0.28 * outer));
+    return mix(olive, bronze, sat(0.22 + 0.64 * openAmt + 0.28 * outer));
   } else {
     // Senescent gnarled saltbush: weathered bleached-silver twigs with sparse cool grey-sage surviving tufts
     vec3 wood = mix(vec3(0.26, 0.24, 0.21), vec3(0.44, 0.42, 0.38), seed);
@@ -388,14 +438,14 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float openAmt, float litter
   vec2 q = p.xz;
   float plainM = alluvialPlainMask(q);
   vec2 g = gilgaiField(q);
-  float bVal = g.x;
+  float bVal = sat(g.x+.41*(fb2(q*3.8)-.5)+.16*(vnoise(q*31.)-.5));
 
   float panW   = (1.0 - band(0.24, 0.56, bVal)) * plainM;
   float shelfW = band(0.24, 0.44, bVal) * (1.0 - band(0.56, 0.76, bVal)) * plainM;
   float moundW = band(0.58, 0.82, bVal) * plainM;
 
-  float mFade = 1.0 - band(0.03, 0.36, px);
-  vec2 ck = clayCrackField(q, panW + 0.32 * shelfW);
+  float mFade = 1.0 - band(0.009, 0.064, px);
+  vec2 ck = clayCrackField(q, panW + 0.32 * shelfW)*(1.-band(.014,.058,px));
   crackVis = ck.x;
 
   float fine  = fb3(q * 1.45 + vec2(4.2, -3.1));
@@ -403,10 +453,14 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float openAmt, float litter
   float grit  = vnoise(q * 28.0 + vec2(6.4, -3.9));
 
   // Band 0: Bare cracking clay pan (sun-baked cool grey-taupe mineral smectite crust, dark shadowed desiccation clefts)
-  vec3 panCrust  = mix(vec3(0.46, 0.41, 0.35), vec3(0.64, 0.59, 0.52), 0.35 + 0.65 * fine);
+  vec3 panCrust  = mix(vec3(0.27, 0.16, 0.11), vec3(0.55, 0.43, 0.34), 0.02 + 0.57 * fine+.31*crumb+.24*(grit-.3));
   vec3 crackDark = vec3(0.042, 0.030, 0.024);
-  vec3 panCol    = mix(panCrust, crackDark, ck.x * 0.94);
-  panCol         = mix(panCol, vec3(0.75, 0.71, 0.64), ck.y * 0.30);
+  float stain=band(.31,.68,fb2(q*.84+7.)+.18*(crumb-.5));
+  float flakes=band(.54,.76,fb2(q*12.+4.))*band(.38,.72,vnoise(q*86.));
+  panCrust*=.72+.33*stain+.31*flakes*mFade;
+  panCrust+=vec3(.095,.102,.098)*band(.52,.82,grit)*stain*mFade;
+  vec3 panCol    = mix(panCrust, crackDark, ck.x * 0.76);
+  panCol         = mix(panCol, vec3(0.75, 0.71, 0.64), ck.y * 0.085);
 
   // Band 1: Runoff shelf (warm iron-ochre clay with pale calcic sheet-wash streaks & finer crazing)
   float washStreaks = ridge2(ROT_GIL * q * vec2(1.8, 0.65) + vec2(1.4 * fb2(q * 0.6), 0.0));
@@ -447,8 +501,11 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float openAmt, float litter
   float mesaMask = (1.0 - plainM) * band(1.8, 8.5, p.y);
   float mesaStrata = ridge2(vec2(q.x * 0.025, p.y * 0.58 + 0.45 * fb2(q * 0.035)));
   float mesaVarnish = ridge2(vec2(q.x * 0.065 + q.y * 0.03, p.y * 0.08));
-  vec3 mesaRed = mix(vec3(0.34, 0.12, 0.06), vec3(0.62, 0.27, 0.12), mesaStrata);
-  mesaRed *= (0.76 + 0.32 * mesaVarnish);
+  vec3 mesaRed = mix(vec3(0.34, 0.12, 0.06), vec3(0.505, 0.215, 0.105), mesaStrata);
+  float bedding=p.y+.017*q.x+1.22*fb2(q*.042);
+  float cap=fb3(vec2(.12*q.x+.06*q.y,bedding*1.2));
+  mesaRed *= (.43+.34*mesaVarnish+.66*cap);
+  mesaRed=mix(mesaRed,vec3(.67,.34,.18),.47*band(.66,.86,cap));
   vec3 talusOchre = mix(vec3(0.42, 0.20, 0.10), vec3(0.56, 0.30, 0.15), fine);
   vec3 rangeCol = mix(talusOchre, mesaRed, band(0.42, 0.84, mesaMask));
   clayCol = mix(clayCol, rangeCol, (1.0 - plainM) * 0.94);
@@ -458,14 +515,20 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float openAmt, float litter
   if (mFade > 0.02 && (panW + 0.32 * shelfW) > 0.05) {
     float cx = clayCrackField(q + vec2(epsC, 0.0), panW + 0.32 * shelfW).x - ck.x;
     float cz = clayCrackField(q + vec2(0.0, epsC), panW + 0.32 * shelfW).x - ck.x;
-    N = normalize(N + vec3(cx, 0.0, cz) * (5.2 * mFade));
+    N = normalize(N + vec3(cx, 0.0, cz) * (0.10 * mFade));
   }
   float c1 = vnoise(q * 18.0) - 0.5;
   float c2 = vnoise(q * 18.0 + vec2(5.1, -3.7)) - 0.5;
-  N = normalize(N + vec3(c1, 0.0, c2) * (0.42 * moundW + 0.18 * shelfW) * mFade);
+  N = normalize(N + vec3(c1, 0.0, c2) * (0.16 * moundW + 0.14 * shelfW+.075*panW) * mFade);
 
-  albedo = clayCol;
-  rough = mix(0.68, 0.92, moundW);
+  float clasts=band(.48,.8,bVal)*band(.53,.79,vnoise(q*23.))*band(.22,.69,fb2(q*1.43));
+  clayCol=mix(clayCol,mix(vec3(.14,.057,.044),vec3(.64,.44,.22),crumb),clasts);
+  float grain=fb2(q*112.);
+  float weather=band(.24,.68,bVal)*band(.20,.76,fb2(q*2.6));
+  float att=1.-band(.004,.032,px);
+  N=normalize(N+vec3(grain-.5,0,vnoise(q*83.)-.5)*(.19+.53*weather)*att);
+  albedo = clayCol*(1.+(grain-.5)*(.33+.58*weather)*att);
+  rough = mix(0.95, 0.96, moundW);
   rough = mix(rough, 0.96, ck.x);
 }
 
@@ -514,7 +577,7 @@ bool rayStem(vec3 ro, vec3 rd, vec3 a, vec3 b, float r0, float r1, float lo, flo
 }
 
 // Explicit gnarled dryland saltbush & bluebush intersection:
-// Crooked pale-grey woody basal trunks + 5-6 irregular offset knobby foliage branch-tip pads
+// Crooked pale-grey woody basal trunks + crooked bearing limbs with fine lateral sprays
 // with crisp scurfy micro-silhouette breakup and real sky gaps (never smooth fuzzy balls!).
 bool intersectSaltbush(vec3 ro, vec3 rd, vec3 rootPos, Saltbush S, float wind, float openAmt,
                        float tNear, float tFar, bool refMode, float lodW,
@@ -526,142 +589,118 @@ bool intersectSaltbush(vec3 ro, vec3 rd, vec3 rootPos, Saltbush S, float wind, f
   hitWood = false;
   cov = 0.0;
 
-  // 1. Flared gnarled root-collar crown & crooked woody stems rooted deeply (-0.08 m) into the gilgai clay
-  bool stemFound = false;
-  if (lodW < 0.85 && S.bandId >= 1 && S.pheno != 1) {
-    // Gnarled basal woody root-stock collar emerging directly out of the shelf/mound soil
-    float collarR = (S.bandId == 2) ? 0.052 : 0.036;
-    vec3 collarA = rootPos + vec3(0.0, -0.09, 0.0);
-    vec3 collarB = rootPos + vec3(S.lean.x * 0.06, S.height * 0.16, S.lean.y * 0.06);
-    if (rayStem(ro, rd, collarA, collarB, collarR, collarR * 0.62, tNear, tFar, hitT, hitN)) {
-      stemFound = true;
-    }
-
-    int nStems = (S.pheno == 3) ? 5 : (S.bandId == 2 ? 4 : 3);
-    for (int k = 0; k < 5; k++) {
-      if (k >= nStems) break;
-      float K = float(k);
-      float phi = S.seed * TAU * 3.0 + K * 1.95 + 0.65 * hash12(vec2(S.instId * 29.0, K));
-      vec2 dir = vec2(cos(phi), sin(phi));
-      float hScale = (S.pheno == 3) ? (0.68 + 0.24 * hash12(vec2(K, S.seed * 11.0)))
-                                    : (0.48 + 0.22 * hash12(vec2(K, S.seed * 17.0)));
-      // Exposed woody root-flare buttress anchoring into the gilgai clay
-      vec3 rootButt = rootPos + vec3(dir.x * (0.08 + 0.07 * S.vigor), -0.05, dir.y * (0.08 + 0.07 * S.vigor));
-      vec3 baseP = collarB * 0.75 + rootPos * 0.25 + vec3(dir.x * 0.03, 0.0, dir.y * 0.03);
-      vec3 midP  = rootPos + vec3(dir.x * S.radius * 0.36 + S.lean.x * S.height * 0.18,
-                                  S.height * hScale * 0.52,
-                                  dir.y * S.radius * 0.36 + S.lean.y * S.height * 0.18);
-      vec3 tipP  = rootPos + vec3(dir.x * S.radius * 0.74 + S.lean.x * S.height * 0.42 + dir.y * 0.12 * S.radius,
-                                  S.height * hScale,
-                                  dir.y * S.radius * 0.74 + S.lean.y * S.height * 0.42 - dir.x * 0.12 * S.radius);
-      float rBase = (S.bandId == 2) ? 0.027 : 0.019;
-      if (rayStem(ro, rd, rootButt, baseP, rBase * 1.15, rBase * 0.85, tNear, tFar, hitT, hitN)) stemFound = true;
-      if (rayStem(ro, rd, baseP, midP, rBase, rBase * 0.66, tNear, tFar, hitT, hitN)) stemFound = true;
-      if (rayStem(ro, rd, midP, tipP, rBase * 0.64, rBase * 0.25, tNear, tFar, hitT, hitN)) stemFound = true;
-    }
-    if (stemFound) {
-      hitWood = true;
-      // Darken woody bark near the root collar for grounded soil contact
-      vec3 wp = ro + rd * hitT;
-      float rootDark = 0.55 + 0.45 * band(0.0, 0.22, wp.y - rootPos.y);
-      hitCol = mix(vec3(0.22, 0.19, 0.16), vec3(0.40, 0.37, 0.33), S.seed) * rootDark;
-      hitOcc = 0.45 + 0.35 * rootDark;
-      cov = 1.0;
-    }
+  // Connected crown hierarchy. Each shoot fans out from a bearing limb.
+  bool found=false;
+  vec3 root=rootPos-vec3(0,.012,0);
+  float H=S.height,R=S.radius;
+  vec3 wood=vec3(.098,.067,.047)*(.76+.51*S.seed);
+  vec3 drift=vec3(1.,.0,-.43)*wind*H*.24;
+  float pixel=max(.0006,(tNear+S.radius)*(uCamMode==1?.79:.98)/uResolution.y);
+  if(rayStem(ro,rd,rootPos-vec3(0,.08,0),rootPos+vec3(0,.041,0),R*.038,R*.038,tNear,tFar,hitT,hitN)){
+    hitCol=wood; hitOcc=.5; hitWood=true;found=true; cov=1.;
   }
-
-  // 2. Knobby irregular multi-cluster scurfy chenopod foliage pads (lower basal skirt + airy upper sprays)
-  float span = min(tFar, hitT) - tNear;
-  if (span <= 0.004) return stemFound;
-
-  int nSteps = refMode ? 18 : 13;
-  float ds = span / float(nSteps);
-  float trans = 1.0;
-  float wSum = 0.0, tAcc = 0.0, oAcc = 0.0;
-  vec3 nAcc = vec3(0.0), cAcc = vec3(0.0);
-
-  int nPads = (S.pheno == 3) ? 4 : (S.pheno == 1) ? 7 : 8;
-  float padBaseLift = (S.pheno == 1) ? 0.02 : (S.pheno == 2) ? 0.07 : 0.15;
-
-  for (int k = 0; k < 18; k++) {
-    if (k >= nSteps) break;
-    float tk = tNear + (float(k) + 0.38) * ds;
-    vec3 p = ro + rd * tk;
-    vec3 rel = p - rootPos;
-    float hNorm = rel.y / max(S.height, 0.08);
-    if (hNorm < padBaseLift * 0.35 || hNorm > 1.12) continue;
-
-    vec2 sway = vec2(0.84, -0.54) * (wind * 0.24 * S.height * sq(sat(hNorm)));
-    vec3 qLoc = vec3(rel.x - S.lean.x * rel.y * 0.45 - sway.x,
-                     rel.y,
-                     rel.z - S.lean.y * rel.y * 0.45 - sway.y);
-
-    float maxPad = -1.0;
-    vec3 bestPadN = vec3(0.0, 1.0, 0.0);
-    float padOuter = 0.5;
-    for (int m = 0; m < 8; m++) {
-      if (m >= nPads) break;
-      float M = float(m);
-      float aPad = S.instId * TAU * 3.0 + M * 2.39996 + 0.52 * hash12(vec2(S.seed * 17.0, M));
-      float rFrac = (m == 0 && S.pheno != 3) ? 0.14 : (0.34 + 0.42 * hash12(vec2(M, S.instId * 41.0)));
-      float yFrac = mix(padBaseLift + 0.18, 0.86, hash12(vec2(S.seed * 31.0 + M * 3.7, S.instId * 13.0)));
-      vec3 padC = vec3(cos(aPad) * S.radius * rFrac, S.height * yFrac, sin(aPad) * S.radius * rFrac);
-      // Asymmetric flattened wind-pruned dryland leaf sprays (never uniform round balls!)
-      float rx = S.radius * (0.28 + 0.16 * hash12(vec2(M * 5.1, S.seed * 23.0)));
-      float ry = S.height * (0.20 + 0.10 * hash12(vec2(S.instId * 19.0, M * 2.9)));
-      vec3 padR = vec3(rx, ry, rx * (0.85 + 0.30 * hash12(vec2(M * 3.3, S.seed * 41.0))));
-      if (S.pheno == 1) padR.xz *= 1.18;
-
-      vec3 dP = (qLoc - padC) / padR;
-      float occ = 1.0 - dot(dP, dP);
-      if (occ > maxPad) {
-        maxPad = occ;
-        bestPadN = dP / padR;
-        padOuter = sat(0.45 * length(qLoc.xz) / max(S.radius, 0.1) + 0.55 * hNorm);
+  for(int j=0;j<14;j++){
+    float k=float(j);
+    vec3 h=hash32(vec2(S.instId*64.,k+31.));
+    float a=S.seed*TAU+k*2.39996+.91*h.x;
+    vec3 dir=vec3(cos(a),0,sin(a));
+    float damage=band(.34,.76,fb2(S.rootXZ*.29+dir.xz*.65));
+    float exposure=dot(dir.xz,vec2(.92,-.39));
+    float spread=(.15+.62*h.y)*(.62+.48*damage)*(1.+.23*exposure);
+    float lift=(.37+.47*h.z)*(1.19-.60*spread)*(.57+.61*damage)*(1.-.24*exposure);
+    vec3 knee=root+dir*R*spread*(.31+.45*h.x)+vec3(-dir.z,0,dir.x)*(.22*h.z-.11)*R+vec3(0,H*(.14+.22*h.z),0)+.09*drift;
+    vec3 tip=rootPos+dir*R*spread+vec3(S.lean.x*.23,lift,S.lean.y*.23)*H+drift*lift*lift;
+    if(tNear<(refMode?44.:28.)){
+      // The woody leader bows from an upright butt into the exposed fork.
+      vec3 butt=root+vec3(.045*dir.x*R,H*(.14+.062*h.y),.045*dir.z*R);
+      vec3 last=root;
+      bool woodHit=false;
+      for(int seg=1;seg<=6;seg++){
+        float t=float(seg)/6.;
+        vec3 joint=mix(mix(root,butt,t),mix(knee,tip,t),t);
+        joint+=vec3(dir.z,0.,-dir.x)*R*(h.z-.5)*sin(TAU*t)*.073;
+        float thick=R*mix(.017,.005,t);
+        vec3 lap=normalize(joint-last)*thick*.42;
+        if(rayStem(ro,rd,last-lap,joint+lap,thick,thick,tNear,tFar,hitT,hitN))woodHit=true;
+        last=joint;
+      }
+      if(woodHit){
+        hitCol=wood*(.61+.43*h.z); hitOcc=.49; hitWood=true; found=true; cov=1.;
       }
     }
-    if (maxPad < -0.30) continue;
-
-    // Ultra-crisp multi-frequency scurfy chenopod leaf-sprig texture & lacy sky-gap cutout
-    float lf1 = vnoise(qLoc.xz * 26.0 + vec2(S.instId * 19.0, qLoc.y * 24.0));
-    float lf2 = vnoise(qLoc.xy * 54.0 + vec2(qLoc.z * 48.0, S.seed * 31.0));
-    float lf3 = vnoise(vec2(atan(qLoc.z, qLoc.x + 1e-4) * 11.0 + S.seed * 17.0, hNorm * 16.0));
-    float leafField = 0.40 * lf1 + 0.38 * lf2 + 0.22 * lf3;
-    float thresh = mix(0.55, 0.38, lodW);
-    float shell = maxPad + 1.12 * (leafField - thresh);
-
-    if (shell > 0.05) {
-      float sigma = mix(28.0, 6.8, lodW) * shell / max(S.radius, 0.24);
-      float dAlpha = 1.0 - exp(-sigma * ds);
-      float w = trans * dAlpha;
-
-      vec3 microN = vec3(vnoise(p.xz * 44.0) - 0.5, 0.45 * (lf2 - 0.5), vnoise(p.xz * 44.0 + 8.3) - 0.5);
-      vec3 nL = normalize(normalize(bestPadN + vec3(0.0, 0.35, 0.0)) + 1.48 * microN);
-
-      vec3 cL = saltbushColor(S.pheno, S.seed, padOuter, openAmt) * (0.52 + 0.90 * leafField);
-
-      tAcc += w * tk; nAcc += w * nL; cAcc += w * cL; oAcc += w * sat(0.18 + 0.82 * padOuter);
-      wSum += w;
-      trans *= (1.0 - dAlpha);
-      if (trans < 0.04) break;
+    if((S.pheno==3 && h.x<.68)||damage<.07)continue;
+    vec3 rel=tip-ro;
+    vec3 off=rel-rd*dot(rd,rel);
+    if(dot(off,off)>sq(.57*max(R,H)))continue;
+    int n=tNear<23.?15:9;
+    for(int m=0;m<15;m++){
+      if(m>=n)break;
+      vec3 b=hash32(vec2(S.seed*47.+k*1.7,float(m)+9.));
+      vec3 end=mix(tip,knee,.39*b.z*b.z)+vec3((b.x-.5)*R*.58,(b.y-.48)*H*.48,(b.z-.5)*R*.58)
+          +drift*(b.y-.42)*.43;
+      float fork=(3.+floor(3.*b.x))/6.;
+      vec3 butt=root+vec3(.045*dir.x*R,H*(.14+.062*h.y),.045*dir.z*R);
+      vec3 base=mix(mix(root,butt,fork),mix(knee,tip,fork),fork)
+               +vec3(dir.z,0.,-dir.x)*R*(h.z-.5)*sin(TAU*fork)*.073;
+      if(tNear<12. && rayStem(ro,rd,base,end,.003,.003,tNear,tFar,hitT,hitN)){
+         hitCol=wood; hitOcc=.71;hitWood=true;found=true;cov=1.;
+      }
+      float size=(.06+.09*b.x)*(n==9?1.22:1.);
+      vec3 rad=vec3(R,H*.88,R)*size;
+      float lo,hi;
+      if(!rayEllipsoid(ro,rd,end,tNear<(refMode?36.:21.)?rad*1.40+.079:rad,lo,hi)||lo>=hitT||hi<tNear)continue;
+      vec3 local=ro+rd*lo-end;
+      float leaf=.55;
+      float alpha=.94;
+      if(tNear<(refMode?36.:21.)){
+        // Small groups of flattened, ascending leaf blades on each spray.
+        bool blade=false;
+        float nearest=hitT;
+        for(int l=0;l<24;l++){
+          vec3 h3=hash32(vec2(b.y*74.+float(l),b.z*68.+12.));
+          float node=(float(l)+h3.z)/24.;
+          vec3 shoot=normalize(end-base+vec3(0,.016,0));
+          float angle=float(l)*2.40+TAU*b.x+2.7*h3.y;
+          vec3 axis=normalize(.46*shoot+vec3(cos(angle),h3.y-.37,sin(angle))+
+                              vec3(0,.39*node,0)+drift*.72);
+          float len=min(.030,rad.x*.44+.006)*(.60+.64*h3.x)*(.78+.40*node);
+          vec3 c=mix(end,base,(.22+.36*b.y)*node)+axis*len*.83;
+          vec3 diff=c-ro;
+          float along=dot(diff,rd);
+          vec3 lateral=diff-rd*along;
+          float width=len*(.21+.23*h3.z)+pixel*.32;
+          vec3 face=normalize(cross(axis,vec3(-sin(angle),h3.x-.52,cos(angle))));
+          float kappa=1.-sq(width/len);
+          float flatness=sq(width/(.35*width+.64*pixel));
+          vec3 metric=rd-kappa*dot(axis,rd)*axis+flatness*dot(face,rd)*face;
+          float denom=dot(metric,rd);
+          float dt=dot(lateral,metric)/denom;
+          vec3 q=rd*dt-lateral;
+          float d=sqrt(max(0.,dot(q,q)-kappa*sq(dot(q,axis))+flatness*sq(dot(q,face))));
+          if(d>width+.51*pixel)continue;
+          dt-=sqrt(max(0.,width*width-d*d)/denom);
+          if(along+dt>nearest || along+dt<tNear)continue;
+          if(blade && d>width+.18*pixel)continue;
+          nearest=along+dt;blade=true;
+          alpha=1.-band(width-.85*pixel,width+.85*pixel,d);
+          q=rd*dt-lateral;
+          hitN=normalize(.36*axis+(q-kappa*dot(q,axis)*axis+flatness*dot(face,q)*face)/width+vec3(0,.48,0));
+          leaf=.22+.52*h3.z+.37*b.y-.21*node;
+        }
+        if(!blade)continue;
+        lo=nearest;
+      }else {
+         leaf=fb2((local.xy+local.z*.63)*34.+b.xy*13.);
+         if(leaf<.30)continue;
+         hitN=normalize(local/(rad*rad)*rad.x+vec3(b.z-.5,leaf-.25,b.y-.5)*2.4);
+      }
+      hitT=lo;hitWood=false;found=true;
+      hitOcc=.24+.73*sat(lift+b.y*.28+.2*dot(dir,normalize(SUN_HERO)));
+      hitCol=saltbushColor(S.pheno,S.seed,hitOcc,openAmt)*(.48+.62*leaf);
+      cov=.54+.46*alpha;
     }
   }
-
-  float leafCov = sat(1.0 - trans);
-  if (leafCov > 0.26 && wSum > 1e-4) {
-    float leafT = tAcc / wSum;
-    if (!stemFound || leafT < hitT) {
-      hitT = leafT;
-      hitN = normalize(nAcc);
-      hitCol = cAcc / wSum;
-      hitOcc = oAcc / wSum;
-      hitWood = false;
-      // Crisp alpha cutout near camera, coverage-preserving partial opacity at distance
-      cov = (lodW < 0.30) ? smoothstep(0.26, 0.52, leafCov) : leafCov;
-      return true;
-    }
-  }
-  return stemFound;
+  return found;
 }
 
 struct BushHit {
@@ -704,14 +743,14 @@ BushHit traceSaltbush(vec3 ro, vec3 rd, float maxT, float phase, float openAmt, 
   int maxCells = refMode ? 76 : 60;
 
   for (int stepIdx = 0; stepIdx < 76; stepIdx++) {
-    if (stepIdx >= maxCells || tCell >= min(tLim, B.t)) break;
+    if (stepIdx >= maxCells || tCell >= min(tLim, B.t)+.72) break;
 
     Saltbush S = getSaltbush(cell);
     if (S.vigor > 0.001) {
       float rootY = height(S.rootXZ);
       vec3 rootPos = vec3(S.rootXZ.x, rootY, S.rootXZ.y);
       vec3 domC = rootPos + vec3(S.lean.x * S.height * 0.25, 0.50 * S.height, S.lean.y * S.height * 0.25);
-      vec3 domR = vec3(S.radius * 1.15, S.height * 0.62, S.radius * 1.15);
+      vec3 domR = vec3(S.radius * 1.6, S.height * 1.03, S.radius * 1.6);
 
       float e0, e1;
       if (rayEllipsoid(ro, rd, domC, domR, e0, e1)) {
@@ -755,13 +794,13 @@ vec3 saltbushShadowAndContact(vec3 p, vec3 sun) {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       Saltbush S = getSaltbush(baseCell + vec2(float(i), float(j)));
-      if (S.vigor <= 0.001) continue;
+      if (S.vigor <= 0.001 || distance(S.rootXZ,p.xz)>2.46) continue;
       vec2 rel = p.xz - S.rootXZ;
       float r2 = dot(rel, rel);
       // Tight dark root-collar shadow + broader drip-line contact AO
       float tightRoot = exp(-r2 / (0.14 * S.radius * S.radius + 0.01));
       float dripAO    = exp(-r2 / (0.72 * S.radius * S.radius + 0.03));
-      contact = min(contact, 1.0 - 0.52 * tightRoot - 0.32 * dripAO);
+      contact = min(contact, 1.0 - 0.45 * tightRoot - 0.38 * dripAO);
       // Organic wind-trapped dry saltbush leaf-litter & twig apron around root base
       float apronNoise = 0.65 + 0.70 * vnoise(p.xz * 7.5 + S.rootXZ);
       litter = max(litter, exp(-r2 / (0.85 * S.radius * S.radius + 0.04)) * apronNoise);
@@ -769,11 +808,35 @@ vec3 saltbushShadowAndContact(vec3 p, vec3 sun) {
       float rootY = height(S.rootXZ);
       vec3 domC = vec3(S.rootXZ.x + S.lean.x * S.height * 0.25, rootY + 0.50 * S.height,
                        S.rootXZ.y + S.lean.y * S.height * 0.25);
-      vec3 domR = vec3(S.radius * 0.96, S.height * 0.52, S.radius * 0.96);
+      vec3 domR = vec3(S.radius * 1.42, S.height * 1.1, S.radius * 1.42);
       float e0, e1;
+      domC.xz+=vec2(1.,-.43)*outbackWind(S.rootXZ,fract(uTime/3.))*S.height*.105;
       if (rayEllipsoid(p + vec3(0.0, 0.03, 0.0), sun, domC, domR, e0, e1)) {
         float chord = max(0.0, e1 - max(0.02, e0));
-        sh *= exp(-chord * (S.pheno == 3 ? 0.90 : 1.50));
+        if(length(p.xz)<38.){
+          chord=0.;
+          vec3 rootPos=vec3(S.rootXZ.x,rootY,S.rootXZ.y);
+          float R=S.radius,H=S.height;
+          vec3 drift=vec3(1.,0.,-.43)*outbackWind(S.rootXZ,fract(uTime/3.))*H*.24;
+          for(int l=0;l<14;l++){
+            float k=float(l);
+            vec3 h=hash32(vec2(S.instId*64.,k+31.));
+            float a=S.seed*TAU+k*2.39996+.91*h.x;
+            vec3 dir=vec3(cos(a),0,sin(a));
+            float damage=band(.34,.76,fb2(S.rootXZ*.29+dir.xz*.65));
+            if((S.pheno==3 && h.x<.68)||damage<.07)continue;
+            float exposure=dot(dir.xz,vec2(.92,-.39));
+            float spread=(.15+.62*h.y)*(.62+.48*damage)*(1.+.23*exposure);
+            float lift=(.37+.47*h.z)*(1.19-.60*spread)*(.57+.61*damage)*(1.-.24*exposure);
+            vec3 tip=rootPos+dir*R*spread+vec3(S.lean.x*.23,lift,S.lean.y*.23)*H+drift*lift*lift;
+            vec3 diff=mix(tip,rootPos,.064)-p;
+            float depth=dot(diff,sun);
+            float miss=length(diff-sun*max(0.,depth));
+            chord+=.32*(1.-band(.13*R,.48*R,miss))*band(0.,.12,depth);
+          }
+        }
+        float porosity=fb2(p.xz*11.+sun.xz*p.y*15.);
+        sh *= exp(-(1.-band(1.94,2.44,length(rel)))*chord * (S.pheno == 3 ? 1.1 : 3.9)*band(.13,.61,porosity));
       }
     }
   }
@@ -821,7 +884,7 @@ void main() {
   eye += uSlide * right;
 
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(1.0, uResolution.y);
-  float fovScale = (camSel == 1) ? 0.44 : 0.52;
+  float fovScale = (camSel == 1) ? 0.392 : 0.455;
   vec3 v = normalize(f + fovScale * (uv.x * right + uv.y * up));
 
   vec3 sun = normalize(SUN_HERO);
@@ -834,32 +897,33 @@ void main() {
               : lightMode == 2   ? vec3(2.48, 1.54, 0.84)
               : lightMode == 3   ? vec3(2.26, 1.70, 1.16)
               : uLight == 1      ? vec3(1.92, 1.88, 1.78)
-                                 : vec3(2.30, 1.78, 1.22);
+                                 : vec3(2.57, 2.02, 1.45);
   vec3 skyAmb = neutral          ? vec3(0.32)
               : lightMode == 2   ? vec3(0.18, 0.27, 0.44)
-                                 : vec3(0.24, 0.34, 0.48);
+                                 : vec3(0.22, 0.33, 0.51);
   vec3 bounceCol = neutral ? vec3(0.20) : vec3(0.32, 0.19, 0.10);
 
   float t = 0.0, lo = 0.0;
   bool hit = false;
-  float ceiling = 56.0;
+  float ceiling = 84.0;
   if (eye.y > ceiling) {
     t = v.y < 0.0 ? (eye.y - ceiling) / -v.y : FAR + 1.0;
   }
 
-  int maxSteps = uReference ? 740 : 560;
-  float stepMul = uReference ? 0.48 : 0.86;
-  for (int i = 0; i < 740; i++) {
+  int maxSteps = uReference ? 940 : 790;
+  float stepMul = uReference ? 0.54 : 0.96;
+  for (int i = 0; i < 940; i++) {
     if (i >= maxSteps || t > FAR) break;
     vec3 p = eye + t * v;
     if (p.y > ceiling + 0.05 && v.y >= 0.0) { t = FAR + 1.0; break; }
     float gap = p.y - height(p.xz);
+    if(t>105. && t<143. && gap>.15){lo=t;t+=min(1.4,gap*.9);continue;}
     if (gap <= 0.0) { hit = true; break; }
     lo = t;
-    float hitEps = max(0.004, t * 0.0010);
-    float minStep = max(0.42 * hitEps, t * 0.0052 * band(50.0, 130.0, t) * band(0.06, 0.28, gap));
+    float hitEps = max(0.002, t * 0.0010);
+    float minStep = max(0.46 * hitEps, t * 0.0052 * band(50.0, 130.0, t) * band(0.06, 0.28, gap));
     float bound = gap / (0.20 + max(0.0, -v.y) + (uReference ? 2.1 : 1.45) * length(v.xz));
-    t += max(minStep, min(bound * stepMul, max(0.34, t * 0.048)));
+    t += max(minStep, min(bound * stepMul*(t>148. && gap<12.?.42:1.), max(0.72, t * 0.038)));
   }
 
   vec3 color = sky(v, sun, neutral ? 1.0 : 0.0, phase);
@@ -875,7 +939,7 @@ void main() {
     vec3 p = eye + t * v;
     vec2 q = p.xz;
     float footprint = max(0.0005, t / max(1.0, uResolution.y));
-    float e = max(0.012, footprint * 0.72);
+    float e = max(0.007, footprint * 1.35);
     float hx = height(q + vec2(e, 0.0)) - height(q - vec2(e, 0.0));
     float hz = height(q + vec2(0.0, e)) - height(q - vec2(0.0, e));
     vec3 normal = normalize(vec3(-hx, 2.0 * e, -hz));
@@ -887,8 +951,8 @@ void main() {
     terrainMaterial(p, normal, footprint, openAmt, sc.z, albedo, rough, crackVis);
 
     float vis = 1.0;
-    float reach = 0.06;
-    vec3 shOrg = p + normal * 0.03;
+    float reach = max(.06,footprint*1.45);
+    vec3 shOrg = p + normal * max(.03,.95*footprint)+vec3(0,footprint*.54,0);
     for (int i = 0; i < 36; i++) {
       vec3 a = shOrg + sun * reach;
       float g = a.y - height(a.xz);
@@ -901,9 +965,9 @@ void main() {
     float contactAO = sc.y;
 
     float nd = max(dot(normal, sun), 0.0);
-    float crackAO = (1.0 - 0.68 * crackVis) * contactAO;
+    float crackAO = (1.0 - 0.38 * crackVis) * contactAO;
     vec3 illum = (skyAmb * (0.46 + 0.54 * normal.y) + bounceCol * (0.50 - 0.50 * normal.y)) * crackAO
-               + sunCol * nd * vis * (1.0 - 0.48 * crackVis);
+               + sunCol * nd * vis * (1.0 - 0.22 * crackVis);
     vec3 groundCol = albedo * illum;
 
     vec3 hV = normalize(sun - v);
@@ -911,8 +975,8 @@ void main() {
     float specGain = mix(0.24, 0.05, rough);
     groundCol += sunCol * pow(max(dot(normal, hV), 0.0), specPow) * vis * band(0.0, 0.12, nd) * specGain;
 
-    float haze = 1.0 - exp(-t / HAZE);
-    vec3 fogCol = mix(vec3(0.75, 0.65, 0.55), sky(vec3(v.x, 0.03, v.z), sun, neutral ? 1.0 : 0.0, phase) * 0.88, 0.60);
+    float haze = 1.0 - exp(-t / HAZE-.21*band(26.,115.,t)-.20*band(88.,392.,t)-.52*band(335.,600.,t));
+    vec3 fogCol = mix(vec3(.438,.525,.68), sky(vec3(v.x, 0.03, v.z), sun, neutral ? 1.0 : 0.0, phase) * 0.78, 0.27);
     if (neutral) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
     color = mix(groundCol, fogCol, haze);
 
@@ -947,7 +1011,7 @@ void main() {
   BushHit B = traceSaltbush(eye, v, terrainT, phase, openAmt, uReference);
   if (B.hit) {
     vec3 pos = eye + v * B.t;
-    float wrapDiff = sat((dot(B.normal, sun) + 0.42) / 1.42);
+    float wrapDiff = sat((dot(B.normal, sun) + 0.32) / 1.32);
 
     float sh = 1.0;
     for (int j = 1; j <= 5; j++) {
@@ -958,18 +1022,18 @@ void main() {
     sh *= mix(0.60, 1.0, B.occl);
 
     float rimFres = pow(max(1.0 - max(dot(B.normal, -v), 0.0), 1e-6), 2.8);
-    float velvet = B.isWood ? 0.0 : (rimFres * (B.pheno <= 1 ? 0.30 : 0.16) * (0.35 + 0.65 * sh));
+    float velvet = B.isWood ? 0.0 : (rimFres * (B.pheno <= 1 ? 0.065 : 0.038) * (0.35 + 0.65 * sh));
     vec3 velvetTint = neutral ? vec3(0.65) : vec3(0.76, 0.84, 0.82);
 
     float backLit = pow(max(sat(dot(v, sun) * 0.55 + 0.45), 1e-6), 3.2);
-    float sssGain = (lightMode == 3) ? 1.10 : 0.44;
+    float sssGain = (lightMode == 3) ? 0.68 : 0.16;
     vec3 sss = B.albedo * (neutral ? vec3(0.40) : vec3(1.18, 1.12, 0.76)) * backLit * (0.30 + 0.70 * sh) * sssGain * (B.isWood ? 0.0 : 1.0);
 
     vec3 amb = skyAmb * (0.50 + 0.50 * B.normal.y) * B.occl + bounceCol * (0.50 - 0.50 * B.normal.y) * 0.85;
-    vec3 bushCol = B.albedo * (amb + sunCol * sh * (0.12 + 0.88 * wrapDiff) * B.occl) + velvetTint * velvet * sunCol * 0.42 + sss;
+    vec3 bushCol = B.albedo * (amb + sunCol * sh * (0.105 + 0.895 * wrapDiff) * B.occl) + velvetTint * velvet * sunCol * 0.42 + sss;
 
-    float haze = 1.0 - exp(-B.t / HAZE);
-    vec3 fogCol = mix(vec3(0.75, 0.65, 0.55), sky(vec3(v.x, 0.03, v.z), sun, neutral ? 1.0 : 0.0, phase) * 0.88, 0.60);
+    float haze = 1.0 - exp(-B.t / HAZE-.21*band(26.,115.,B.t));
+    vec3 fogCol = mix(vec3(.438,.525,.68), sky(vec3(v.x, 0.03, v.z), sun, neutral ? 1.0 : 0.0, phase) * 0.78, 0.27);
     if (neutral) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
     bushCol = mix(bushCol, fogCol, haze);
 

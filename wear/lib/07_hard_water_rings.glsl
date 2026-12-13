@@ -5,6 +5,9 @@
 precision highp float;
 precision highp int;
 uniform vec2 uResolution;
+uniform float uTime;
+uniform int uCamMode;
+uniform int uLightMode;
 out vec4 fragColor;
 
 float hash(vec2 p) {
@@ -36,66 +39,105 @@ float sq(float x) { return x*x; }
 
 float gauss(float x) { return exp(-sq(x)); }
 
-vec3 heightNormal(float height) {
-    return normalize(vec3(-dFdx(height),-dFdy(height),pixel()));
-}
-
-vec3 studio(vec3 n,float rough) {
-    vec3 r=reflect(vec3(0.,0.,-1.),n);
-    float strip=gauss((r.x+.48*r.y+.32)/(.08+.42*rough));
-    float window=smoothstep(-.18-rough,.05+rough,r.y+.43*r.x);
-    float warm=gauss((r.y+.2*r.x+.40)/(.12+.26*rough));
-    return vec3(.14,.17,.21)+window*vec3(.52,.58,.64)+strip*vec3(.85,.91,.97)+warm*vec3(.57,.37,.19);
-}
-
-float stain(vec2 q,float key) {
+float px;
+float sat(float v){return clamp(v,0.,1.);}
+float edge(float x,float w){return smoothstep(-w,w,x);}
+// Deposited mass, surface height, and dilute wash
+vec3 drop(vec2 p,vec2 center,float radius,float seed,float load){
+    vec2 q=(p-center)/radius;
     float r=length(q);
-    float aa=max(length(fwidth(q)),.001);
-    if(r>1.19) return 0.;
-    float a=atan(q.y,q.x+.00001);
-    float coarse=fbm(q*4.+key), fine=noise(q*143.+key);
-    float d=r-1.+.12*(coarse-.5)+.019*cos(3.*a+key);
-    float settled=.5+.5*cos(a-2.17+key);
-    float width=.019+.058*settled;
-    float border=gauss(d/(width+aa*.4))*(.40+.53*settled);
-    float terrace=0.;
-    for(int i=1;i<=4;i++){
-        float k=float(i);
-        float distance=d+k*(.046+.012*sin(a*2.+key))+.019*(coarse-.5)*k;
-        float patchiness=smoothstep(.34+.033*k,.64,coarse+.12*sin(a+2.*k));
-        terrace+=gauss(distance/(.006+.39*aa))*patchiness*.35;
-    }
-    // Discrete precipitates concentrate against the inner edge; the center retains a veil.
-    float inner=1.-smoothstep(-.04,.0,d);
-    float crystals=smoothstep(.56,.85,noise(rotate(.58)*q*87.+key)+.18*(coarse-.5));
-    crystals*=smoothstep(.21,.71,fine)*(.34+.66*coarse);
-    float rafts=crystals*inner*(.14+.41*gauss((r-.83)/.22))*(.5+.5*fine);
-    return clamp((border+terrace)*(.65+.36*fine)+rafts+.056*inner,0.,1.);
+    if(r>1.19+px/radius)return vec3(0);
+    vec2 dir=q/max(.001,r);
+    vec2 uv=p+seed;
+    float grain=(.54*noise(rotate(.63)*uv*314.)+.46*noise(rotate(-.31)*uv*517.));
+    float flock=fbm(rotate(.48)*uv*31.);
+    float anchor=fbm(q*3.2+seed);
+    float grit=fbm(rotate(-.81)*uv*98.);
+    float d=radius*(1.-r+.085*(anchor-.5)+.026*dir.x*dir.y)
+        +min(radius*.023,.008)*(flock-.5)+.003*(grit-.5)+.0013*(grain-.5);
+    float wet=edge(d,.75*px);
+    if(wet<=0.)return vec3(0);
+    float pool=sat(.48+dot(dir,vec2(.34,-.32))+.64*(anchor-.5));
+    float w=radius*(.006+.083*pool)*(.17+1.62*flock)+.0018;
+    float ridge=exp(-max(d,0.)/w);
+    float cliff=smoothstep(.31,.61,ridge+.59*(flock-.5)+.39*(grain-.5)+.62*(grit-.5));
+    float rim=cliff*(.13+1.01*pool)+.18*ridge;
+    float line=gauss(d/(.0015+.65*px))*.44;
+    float step1=radius*(.042+.088*pool+.032*(anchor-.5));
+    float step2=step1+radius*(.018+.124*(1.-anchor));
+    float ledge=gauss((d-step1)/(.002+.003*flock+px*.44))*smoothstep(.26,.61,flock)
+              +.64*gauss((d-step2)/(.0015+.002*pool+px*.44))*smoothstep(.42,.6,anchor);
+    float veil=(.026+.15*gauss(d/(.31*radius)))*flock;
+    float islands=.42*flock+.32*grit+.26*grain;
+    float cluster=smoothstep(.607,.728,islands+.076*ridge+.061*ledge-.048*sat(d/radius*2.)+.052*(anchor-.5));
+    float porous=smoothstep(.245,.53,.51*grain+.49*grit);
+    rim*=.16+.84*porous;
+    float mass=load*wet*((line+rim+.69*ledge*(.27+.92*porous)*smoothstep(.19,.54,grit))*(.18+.78*grain+.6*grit)+cluster*.73);
+    return vec3(mass,wet*load*(cliff*.19+rim*.49+ledge*.23+cluster*.51)*(.2+grain+.55*grit),veil*wet*load);
 }
-vec3 study(vec2 p) {
-    vec2 q=rotate(.18)*p;
-    float curve=length((q-vec2(-1.51,1.23))*vec2(.78,1.));
-    float glaze=.079*gauss((curve-2.29)/.12);
-    vec3 n=heightNormal(glaze+.0015*fbm(q*26.));
-    float reflection=gauss((q.x+.36*q.y+.57)/.42);
-    vec3 col=vec3(.043,.115,.165)+vec3(.069,.104,.127)*reflection+.055*studio(n,.28);
-    col+=.014*(noise(q*280.)-.5);
-    float film=0.;
-    // A splash comprises a main stain, two neighbouring drops, and directionally scattered satellites.
-    film=max(film,stain((rotate(-.13)*(q-vec2(-.33,.07)))/vec2(.58,.53),2.));
-    film=max(film,.86*stain((q-vec2(.63,-.27))/vec2(.32,.30),7.));
-    film=max(film,.75*stain((q-vec2(-.95,.68))/vec2(.31,.28),4.));
-    for(int i=0;i<15;i++){
-        vec2 id=vec2(float(i),6.);
-        float lane=hash(id),size=.028+.139*sq(hash(id+8.));
-        vec2 center=vec2(-1.43+lane*2.95,.64-.59*lane+.46*(hash(id+4.)-.5));
-        film=max(film,stain((q-center)/vec2(size,size*.89),float(i)+11.)*.80);
-    }
-    vec3 deposit=mix(vec3(.70,.71,.668),vec3(.95,.92,.79),fbm(q*82.));
-    return mix(col,deposit,film);
+vec3 scaleLayer(vec2 p){
+    vec3 h=drop(p,vec2(-.32,.03),.695,2.,1.);
+    h+=drop(p,vec2(.76,-.52),.36,7.,.77);
+    h+=drop(p,vec2(-1.09,.95),.39,4.,.61);
+    h+=drop(p,vec2(.57,.51),.175,8.,.94);
+    // Trailing splashes from separate wettings
+    h+=drop(p,vec2(.34,.82),.076,11.,.46);
+    h+=drop(p,vec2(.236,.763),.019,14.,.74);
+    h+=drop(p,vec2(.262,.352),.078,13.,.47);
+    h+=drop(p,vec2(.876,.185),.102,18.,.59);
+    h+=drop(p,vec2(1.06,.144),.041,19.,.76);
+    h+=drop(p,vec2(-.89,-.68),.092,16.,.5);
+    h+=drop(p,vec2(-1.07,-.722),.033,21.,.45);
+    h+=drop(p,vec2(-.816,-.856),.022,22.,.68);
+    h+=drop(p,vec2(-.595,-.787),.014,23.,.72);
+    h+=drop(p,vec2(.081,.135),.028,25.,.48);
+    h+=drop(p,vec2(.484,-.013),.018,27.,.58);
+    h+=drop(p,vec2(-.721,.833),.121,29.,.69);
+    h+=drop(p,vec2(-.56,.982),.032,30.,.6);
+    return h;
 }
-
-void main() {
-    vec2 position=(2.0*gl_FragCoord.xy-uResolution)/max(1.0,min(uResolution.x,uResolution.y));
-    fragColor=vec4(clamp(study(position),0.0,1.0),1.0);
+// Narkowicz ACES fit, see THIRD_PARTY_NOTICES.md
+vec3 expose(vec3 c){
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.4545));
+}
+void main(){
+    float phase=6.28318530718*fract(uTime/3.);
+    px=pixel()*(uCamMode==1?.387:1.);
+    vec2 frame=(gl_FragCoord.xy-.5*uResolution)*px;
+    vec2 p=frame*vec2(1.,1.22)+(uCamMode==1?vec2(.245,-.265):vec2(0));
+    vec3 h=scaleLayer(p);
+    float s=sin(phase), c=cos(phase);
+    vec3 L=normalize(vec3(.92*c-.23,.96+.6*s,.72+.38*c));
+    if(uLightMode==2)L=normalize(vec3(-1.,.32,.13));
+    if(uLightMode==3)L=normalize(vec3(.21,1.,.28));
+    float radial=length(p+vec2(1.38,1.63));
+    float lip=.024*gauss((radial-3.23)/.135);
+    vec2 slope=vec2(noise(rotate(.77)*p*57.),noise(rotate(-.39)*p*61.))-.5;
+    slope+=1.6*(vec2(fbm(p*12.),fbm(p*14.+9.))-.5);
+    vec3 normal=normalize(vec3(-dFdx(lip)/px,-dFdy(lip)/(px*1.22),1.)+vec3(.015*slope,0.));
+    float e=max(px*.63,.00078);
+    vec2 ex=vec2(e,0.);
+    vec2 dh=vec2(scaleLayer(p+ex).y-scaleLayer(p-ex).y,
+                 scaleLayer(p+ex.yx).y-scaleLayer(p-ex.yx).y);
+    vec3 crystal=normalize(vec3(-dh,2.*e/.0031));
+    float occlusion=scaleLayer(p+L.xy*.0034).y;
+    vec2 R=p-normal.xy*4.;
+    float u=R.x-.48*R.y-.94*c;
+    if(uLightMode==2)u=R.x+.29*R.y+1.32;
+    if(uLightMode==3)u=R.y-1.12;
+    float light=gauss((u+.3)/.61)*.067+.16*gauss(u/.17)+.067*gauss((u-.24)/.045);
+    light*=gauss((R.y-.68-.4*s)/1.13);
+    float side=gauss((R.y+.44*R.x+1.11)/.14);
+    float mottling=fbm(p*5.);
+    vec3 glaze=vec3(.005,.021,.046)*(.58+.83*mottling+.17*normal.y);
+    glaze+=vec3(.68,.86,1.)*light+vec3(1.,.66,.35)*side*.024;
+    glaze*=1.-.53*sat(occlusion-h.y);
+    float ndl=max(0.,dot(crystal,L));
+    float sparkle=pow(max(0.,dot(crystal,normalize(L+vec3(0.,-.58,.82)))),48.);
+    vec3 chalk=mix(vec3(.56,.45,.32),vec3(.92,.91,.83),fbm(p*66.));
+    chalk*=vec3(.155,.187,.235)+vec3(1.,.94,.83)*ndl*.99*(1.-.61*sat(occlusion-h.y));
+    chalk+=.36*sparkle;
+    vec3 result=expose(mix(glaze,chalk,1.-exp(-1.41*h.x-h.z)));
+    if(uLightMode==1)result=vec3(dot(result,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(result,1.);
 }

@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-42-snag-cross-card-burn
 // Study 42: Post-Fire Snag Woodland on Ash Terraces — World-Anchored Crossed Alpha-Tested Silhouette Planes
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT): https://www.shadertoy.com/view/4djSRW
 // ACES fitted transform by Stephen Hill, Baking Lab (MIT): https://github.com/TheRealMJP/BakingLab
@@ -37,14 +38,14 @@ const float HAZE = 320.0;
 const float CELL = 5.6;
 const float STEM_REF_DIST = 20.5;
 
-const vec3 EYE = vec3(-1.1, 2.20, -4.6);
-const vec3 LOOK = vec3(2.6, 2.55, 28.0);
-const vec3 CLOSE_EYE = vec3(-0.3, 1.55, 2.9);
-const vec3 CLOSE_LOOK = vec3(-4.3, 2.05, 9.6);
+const vec3 EYE = vec3(.46, 2.06, -5.7);
+const vec3 LOOK = vec3(-.36, 5.22, 28.0);
+const vec3 CLOSE_EYE = vec3(-2.95, 1.64, 6.22);
+const vec3 CLOSE_LOOK = vec3(-3.96, .45, 9.6);
 const vec3 REV_EYE = vec3(6.2, 4.2, 49.0);
 const vec3 REV_LOOK = vec3(-1.5, 2.6, 10.0);
 
-const vec3 SUN_HERO = vec3(-0.76, 0.28, 0.59);
+const vec3 SUN_HERO = vec3(0.008, 0.306, 0.95);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
@@ -98,6 +99,20 @@ float gullyCenterX(float z) {
   return 2.5 + 7.2 * sin(z * 0.038 + 0.3) + 3.2 * sin(z * 0.085 - 1.0);
 }
 
+// Eroded clasts in a shear along the drainage, compact support within a cell
+float clast(vec2 q){
+  vec2 id=floor(q);
+  vec2 r=hash22(id+3.7);
+  vec2 d=fract(q)-.5-.32*(r-.5);
+  d.y+=d.x*(r.x-.5)*.55;
+  float edge=max(abs(d.x),max(abs(d.y)*1.18,abs(d.y*.83+d.x*.74)));
+  return max(0.,min(.35-edge,.125+dot(d,r-.45)*.33))*(.3+r.y);
+}
+float rubble(vec2 q){
+  float m=band(.37,.71,fbm(q*.72+12.));
+  vec2 p=ROT2*q;
+  return m*(clast(p*1.05)*1.13+clast(q*2.5)*.55+clast(p*5.)*.18);
+}
 float height(vec2 p) {
   float gx = p.x - gullyCenterX(p.y);
   float draw = 2.4 * (1.0 - exp(-sq(gx) * 0.0085));
@@ -112,7 +127,7 @@ float height(vec2 p) {
   float rills = -0.36 * sq(sat(rillField - 0.50) / 0.50) * band(0.0, 18.0, abs(gx) + 6.0);
 
   // Dry crusty ash micro-relief, pumice rubble & charred root mounds around foreground snags
-  float hummock = 0.24 * fbm(p * 0.30) + 0.08 * ridge2(p * 1.35) + 0.028 * ridge2(p * 4.2);
+  float hummock = 0.24 * fbm(p * 0.30) + 0.046 * ridge2(p * 1.35) + 0.012 * ridge2(p * 4.2);
   vec2 dL = p - vec2(-4.4, 9.6), dR = p - vec2(5.4, 13.8);
   float rootMound = 0.28 * exp(-dot(dL, dL) * 0.65) + 0.22 * exp(-dot(dR, dR) * 0.72);
 
@@ -120,11 +135,19 @@ float height(vec2 p) {
   float farZone = band(105.0, 245.0, p.y) + band(65.0, 175.0, abs(gx)) * 0.65;
   float mountains = 0.0;
   if (farZone > 0.001) {
-    float ridgeH = 58.0 * sq(fbm(p * 0.0058 + vec2(4.1, 1.8)))
-                 + 36.0 * ridge2(p * vec2(0.011, 0.0082) + 2.5);
-    mountains = sat(farZone) * (12.0 + ridgeH);
+    float ridgeH = 22.*exp(-sq((p.y-148.)/22.)-sq((p.x-68.)/58.))*(.46+.62*ridge2(p*.038))+ 58.0 * sq(fbm(p * 0.0058 + vec2(4.1, 1.8)))
+                 + 24.0 * ridge2(p * vec2(0.011, 0.0082) + 2.5);
+    float shoulder=exp(-sq((p.x+151.)/65.)-sq((p.y-216.)/51.));
+    mountains = sat(farZone) * (12.0 + ridgeH+shoulder*(26.+20.*ridge2(p*.021)+9.*ridge2(p*.072)));
   }
-  return tiered + rills + hummock + rootMound + mountains;
+  float bed=exp(-sq((gx+.65*fbm(p*.65))*1.21));
+  float scatter=0.;
+  if(dot(p,p)<1225.)scatter=rubble(p)*(1.-band(18.,35.,length(p)));
+  if(dot(p,p)<330.){
+    float mantle=band(.35,.64,fbm(p*1.4+3.3))*(1.-band(11.,18.,length(p)));
+    scatter+=mantle*(clast(p*9.1)*.173+clast(ROT2*p*16.)*.084);
+  }
+  return scatter-.29*bed + tiered + rills + hummock + rootMound + mountains;
 }
 
 // Dry volcanic wood-ash crust, charred duff cinder, scorched mineral risers & crisp rill pioneer shoots
@@ -148,8 +171,7 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, float tauPhase, out float 
   float ashPool = sat((hollowPool * 0.85 + (1.0 - band(0.15, 0.55, abs(treadPos - 0.5))) * 0.32) * flatMask);
   ashPool *= band(0.32, 0.72, fMid + 0.30 * ashPool);
 
-  float ashRipples = 0.5 + 0.5 * sin(q.x * 6.5 + q.y * 2.4 + 3.6 * fMid);
-  vec3 paleAsh = mix(vec3(0.38, 0.36, 0.34), vec3(0.66, 0.63, 0.58), 0.45 * fFine + 0.30 * ashRipples + 0.25 * cinderGrit);
+  vec3 paleAsh = mix(vec3(.21,.182,.15),vec3(.47,.412,.33),.5*fFine+.5*cinderGrit);
   // Subtle dry mud-ash desiccation micro-cracks & fine charcoal flake litter
   float desiccation = band(0.84, 0.96, crackLine) * fineFade;
   float charFlake = band(0.62, 0.84, vnoise(q * 24.0 + 1.4) * vnoise(q * 54.0 - 3.7)) * fineFade;
@@ -162,14 +184,9 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, float tauPhase, out float 
   vec3 col = mix(charcoal, paleAsh, ashPool * 0.86);
   col = mix(col, scorchOchre, steepRiser * (0.68 + 0.32 * fMid));
 
-  // Crisp, tightly clustered first-year pioneer shoots (emerald bracken & crimson fireweed inside damp rills only)
-  vec2 windQ = q + 0.03 * vec2(sin(tauPhase + q.x * 0.9), cos(tauPhase + q.y * 0.8));
-  float dampRill = band(11.0, 2.0, abs(gx)) * flatMask * band(0.62, 0.82, fbm(windQ * 0.55 + 9.2));
-  float microTuft = band(0.58, 0.84, vnoise(windQ * 9.5) * vnoise(windQ * 21.0 + 2.3)) * fineFade;
-  float bloom = band(0.68, 0.86, vnoise(windQ * 14.0 + 4.3));
-  vec3 shootCol = mix(vec3(0.09, 0.19, 0.065), vec3(0.48, 0.12, 0.19), bloom);
-  col = mix(col, shootCol, dampRill * microTuft * 0.85);
-
+  float stone=band(.012,.07,rubble(q))*(1.-band(18.,35.,length(q)));
+  col=mix(col,vec3(.126,.109,.10)*(.5+fFine),stone);
+  col*=.61+.65*cinderGrit;
   ashMaskOut = ashPool;
   rough = mix(0.88, 0.98, ashPool);
   return col;
@@ -179,27 +196,46 @@ vec3 terrainMaterial(vec3 p, vec3 N, float footprint, float tauPhase, out float 
 vec3 skyColor(vec3 v, vec3 sun, float tauPhase, int lightMode) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = lightMode == 3 ? vec3(0.09, 0.14, 0.26) : vec3(0.10, 0.19, 0.37);
-  vec3 horizon = lightMode == 3 ? vec3(0.92, 0.62, 0.36) : vec3(0.79, 0.70, 0.61);
+  vec3 zenith = lightMode == 3 ? vec3(0.09, 0.14, 0.26) : vec3(0.029, 0.095, 0.19);
+  vec3 horizon = lightMode == 3 ? vec3(0.92, 0.62, 0.36) : vec3(.89,.74,.59);
   if (lightMode == 2) {
     zenith = vec3(0.08, 0.13, 0.26);
     horizon = vec3(0.88, 0.60, 0.38);
   }
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.46));
-  c += vec3(0.76, 0.42, 0.16) * pow(s, 4.5) * (1.0 - 0.50 * sat(y));
+  vec3 c = mix(horizon, zenith, band(0.095,.52,y));
+  c += vec3(1.57, .63, .22) * pow(s, 17.) * (1.0 - 0.50 * sat(y));
 
   vec2 q = v.xz / (y + 0.08);
-  vec2 drift = vec2(0.06 * sin(tauPhase), 0.035 * cos(tauPhase));
-  vec2 cq = ROT2 * q * vec2(0.58, 1.32) + vec2(22.0, 9.0) + drift;
-  float cloud = 0.58 * fbm(cq * 0.65) + 0.28 * fbm(cq * 2.0 + 4.1) + 0.14 * vnoise(cq * 6.2);
+  vec2 drift = vec2(0.009 * sin(tauPhase), 0.006 * cos(tauPhase));
+  vec2 cq = ROT2 * q * vec2(1.6, 3.8) + vec2(22.0, 9.0) + drift;
+  cq+=.47*(fbm(cq*1.28+3.)-.5);
+  float cloud = 0.58 * fbm(cq * 0.65) + 0.24 * fbm(cq * 2.0 + 4.1);
+  for(int i=0;i<2;i++){
+    float age=fract(tauPhase/TAU+float(i)*.5);
+    vec2 cloudUV=cq-vec2(.069,.017)*age;
+    cloud+=sq(sin(PI*age))*(.13*fbm(cloudUV*6.2)+.05*fbm(cloudUV*16.));
+  }
   float cLit = 0.58 * fbm((cq + sun.xz * 0.11) * 0.65) + 0.28 * fbm((cq + sun.xz * 0.11) * 2.0 + 4.1);
   float veil = band(0.46, 0.74, cloud) * band(0.015, 0.19, y);
   float lit = sat(0.48 + 1.7 * (cloud - cLit) + 0.38 * s * s);
-  vec3 cDark = lightMode == 3 ? vec3(0.52, 0.40, 0.36) : vec3(0.42, 0.44, 0.52);
+  vec3 cDark = lightMode == 3 ? vec3(0.52, 0.40, 0.36) : vec3(0.16, 0.18, 0.24);
   vec3 cLight = lightMode == 3 ? vec3(1.22, 0.84, 0.48) : vec3(1.16, 0.98, 0.78);
-  c = mix(c, mix(cDark, cLight, lit), veil * 0.72);
+  c = mix(c, mix(cDark, cLight, lit), veil * 0.94);
 
-  c += vec3(0.48, 0.28, 0.12) * pow(s, 26.0) + vec3(1.85, 1.40, 0.90) * band(0.99945, 0.99992, s);
+  // Ragged base of an elevated smoke bank lit through a saddle.
+  vec2 bank=v.xz/(y+.045)*vec2(2.7,5.4);
+  float bankD=0.;
+  for(int j=0;j<2;j++){
+    float age=fract(tauPhase/TAU+float(j)*.5);
+    vec2 field=bank-vec2(.169,.019)*age;
+    field+=1.45*fbm(field*.52);
+    bankD+=sq(sin(PI*age))*(.68*fbm(field)+.32*fbm(field*3.8));
+  }
+  float thickness=band(.29,.62,y+.48*(bankD-.48)-.1*v.x);
+  vec3 base=mix(vec3(.088,.142,.206),vec3(.49,.46,.43),band(.24,.79,bankD));
+  base+=vec3(.75,.38,.15)*pow(s,16.)*(1.-thickness);
+  c=mix(c,base,.93*thickness);
+  c += vec3(0.48, 0.28, 0.12) * pow(s, 26.0) + vec3(1.85, 1.40, 0.90) * band(0.99992, 0.99997, s);
   if (lightMode == 1) {
     float g = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = vec3(g);
@@ -224,7 +260,7 @@ bool getSnag(vec2 id, out SnagSpec sp) {
   vec2 rand = hash22(id + vec2(11.7, 29.3));
   float seed = hash12(id + vec2(63.1, 19.7));
   float kindR = hash12(id + vec2(37.4, 83.9));
-  vec2 root = (id + 0.14 + 0.72 * rand) * CELL;
+  vec2 root = (id + 0.09 + 0.82 * rand) * CELL;
 
   // Deterministic foreground hero snags framing the ash draw with diverse silhouettes
   bool isHeroLeft = (abs(id.x + 1.0) < 0.2 && abs(id.y - 1.0) < 0.2);
@@ -234,7 +270,7 @@ bool getSnag(vec2 id, out SnagSpec sp) {
   if (isHeroLeft) {
     root = vec2(-4.4, 9.6);
     seed = 0.86;
-    rand = vec2(0.41, 0.62);
+    rand = vec2(0.72, 0.75);
     kindR = 0.52; // Forked double-leader hero snag!
   } else if (isHeroRight) {
     root = vec2(5.4, 13.8);
@@ -253,7 +289,10 @@ bool getSnag(vec2 id, out SnagSpec sp) {
     kindR = 0.48; // Forked mid-field cross-card snag!
   }
 
-  if (length(root - EYE.xz) < 5.6 || length(root - REV_EYE.xz) < 5.6 || length(root - CLOSE_EYE.xz) < 3.6)
+  if(root.y<10.&&root.x < -6.&&root.y>0.)return false;
+  if (!isHeroLeft && !isHeroStump && !isHeroRight && root.y<36. && root.y>0. &&
+      abs((root.x-EYE.x)/(root.y-EYE.z)+.22)<.34) return false;
+  if (length(root - EYE.xz) < 5.6 || length(root - REV_EYE.xz) < 5.6 || length(root - CLOSE_EYE.xz) < 1.6)
     return false;
   if (root.y < -18.0 || root.y > 152.0 || abs(root.x) > 88.0)
     return false;
@@ -266,14 +305,25 @@ bool getSnag(vec2 id, out SnagSpec sp) {
     return false;
 
   int kind = kindR < 0.38 ? 0 : (kindR < 0.62 ? 1 : (kindR < 0.82 ? 2 : 3));
+  float damage=band(.31,.72,fbm(root*.083-3.8));
+  if(!isHeroLeft&&!isHeroRight&&!isHeroStump&&damage>.61&&kindR<.33)kind=2;
   float baseY = height(root);
   float h;
   if (kind == 0) h = 8.2 + 7.4 * seed;
   else if (kind == 1) h = 7.4 + 6.2 * seed;
   else if (kind == 2) h = 3.8 + 3.4 * seed;
   else h = 1.4 + 1.8 * seed;
-  if (isHeroLeft) h = 10.4;
-  if (isHeroRight) h = 9.8;
+  h*=.86+.27*rand.x-.19*damage;
+  if (isHeroLeft) h = 8.6;
+  if (isHeroRight) h = 4.35;
+  // Windfall patch on the exposed right spur.
+  float scorch=band(3.,13.,root.x)*band(.28,.68,fbm(root*.056+38.));
+  if(!isHeroLeft&&!isHeroRight&&!isHeroStump){
+    h*=1.08-.53*scorch+.22*(standN-.5);
+    if(root.x>4. && root.x<10. && root.y<34.)h*=.55+.31*rand.y;
+    if(scorch>.62&&rand.y<.45)kind=2;
+    if(scorch>.52&&rand.x<.22)return false;
+  }
   if (isHeroStump) h = 2.15;
 
   float trunkR = (0.12 + 0.18 * seed) * clamp(h / 9.2, 0.62, 1.32);
@@ -286,14 +336,14 @@ bool getSnag(vec2 id, out SnagSpec sp) {
   sp.trunkR = trunkR;
   sp.yaw = rand.y * PI;
   // Pronounced natural fire-undermined lean (breaks vertical telephone-pole uniformity!)
-  float leanMag = kind == 3 ? 0.22 : (0.55 + 1.65 * sq(hash12(id + vec2(5.3, 41.2))));
+  float leanMag = kind == 3 ? 0.22 : (0.24 + 1.38 * sq(hash12(id + vec2(5.3, 41.2))));
   float leanAng = hash12(id + vec2(19.7, 7.1)) * TAU;
-  sp.lean = vec2(cos(leanAng), sin(leanAng)) * leanMag;
-  if (isHeroLeft) sp.lean = vec2(0.85, 0.22);
-  if (isHeroRight) sp.lean = vec2(-0.95, 0.35);
+  sp.lean = vec2(cos(leanAng), sin(leanAng)) * leanMag+vec2(scorch*.88,-.24*scorch);
+  if (isHeroLeft) sp.lean = vec2(-1.32, 0.22);
+  if (isHeroRight) sp.lean = vec2(1.63, -0.39);
 
   float fringe = band(14.0, 34.0, gx) * hash12(id + vec2(14.2, 77.5));
-  sp.severity = sat(0.20 + 0.50 * rand.x + 0.42 * fringe);
+  sp.severity = sat(0.17 + 0.54 * rand.x-.21*damage-.24*scorch + 0.42 * fringe);
   sp.kind = kind;
   sp.seed = seed;
   return true;
@@ -301,7 +351,7 @@ bool getSnag(vec2 id, out SnagSpec sp) {
 
 // Organic curved trunk bend at normalized height v in [0, 1]
 float trunkCrook(float v, float seed, float planeBias) {
-  return 0.22 * sin(v * 4.4 + seed * TAU + planeBias) * v + 0.08 * sin(v * 9.8 + seed * 17.0) * v;
+  return 0.043 * sin(v * 4.4 + seed * TAU + planeBias) * v + 0.019 * sin(v * 9.8 + seed * 17.0) * v;
 }
 
 struct SnagHit {
@@ -343,11 +393,11 @@ void evalSnagCard(float u, float v, int pIdx, float forkProj, SnagSpec sp, float
   float rStem = sp.trunkR * rootFlare * topTaper * (0.88 + 0.22 * vnoise(vec2(v * 13.0, pSeed * 9.0)));
   // Diagonal jagged lightning/wind splinter break at top
   float diagTilt = (hash12(vec2(pSeed * 11.0, 5.2)) - 0.5) * 0.9;
-  float capCut = (v - breakH) * h + u * diagTilt - 0.32 * (vnoise(vec2(u * 14.0, pSeed * 13.0)) - 0.35);
+  float capCut = (v - breakH) * h + u * diagTilt - 0.47 * (vnoise(vec2(u * 14.0, pSeed * 13.0)) - 0.35);
   float dStem = max(abs(u - cx) - rStem, capCut);
 
   // 3D-consistent forked double-leader secondary crown stem (sp.kind == 1): projected cleanly onto each plane!
-  if (sp.kind == 1 && abs(forkProj) > 0.22) {
+  if (sp.kind == 1 && abs(forkProj) > 0.82) {
     float forkV = 0.44 + 0.14 * sp.seed;
     if (v > forkV - 0.03) {
       float fv = sat((v - forkV) / max(0.90 - forkV, 0.2));
@@ -364,23 +414,23 @@ void evalSnagCard(float u, float v, int pIdx, float forkProj, SnagSpec sp, float
   float branchHeightV = v;
 
   // 2. Curved swept-down fire-hardened skeletal limbs (omitted on low burned stumps!)
-  float sway = 0.045 * sin(tauPhase + sp.root.x * 0.23 + sp.root.z * 0.19 + float(pIdx) * 1.7);
+  float sway = 0.001 * sin(tauPhase + sp.root.x * 0.23 + sp.root.z * 0.19 + float(pIdx) * 1.7);
   int numLimbs = sp.kind == 3 ? 2 : (sp.kind == 2 ? 5 : 10);
   for (int i = 0; i < 10; i++) {
     if (i >= numLimbs) break;
     float fi = float(i);
-    float bV = 0.18 + 0.74 * (fi + 0.45 * hash12(vec2(pSeed * 23.0, fi))) / float(numLimbs);
+    float bV = 0.18 + 0.74 * (fi + 0.97 * hash12(vec2(pSeed * 23.0, fi))) / float(numLimbs);
     if (bV > breakH - 0.04) continue;
-    float side = (mod(fi + float(pIdx), 2.0) < 0.5) ? 1.0 : -1.0;
+    float side = (hash12(vec2(fi+1.3,pSeed*42.)) < 0.5) ? 1.0 : -1.0;
     float bHash = hash12(vec2(fi * 3.7 + pSeed * 41.0, sp.seed * 17.0));
-    if (bHash < 0.24) continue;
+    if (bHash < .56-.38*sp.severity+.16*(1.-bV)) continue;
 
     // Wildly varied broken branch lengths (stubs vs sweeping boughs)
-    float broken = bHash > 0.65 ? 1.0 : (0.35 + 0.65 * bHash);
+    float broken = mix(.15,.99,hash12(vec2(fi+22.,sp.seed*13.)))*(.76+.38*sp.severity);
     float bLen = sp.width * (0.98 - 0.58 * bV) * broken;
     // Conifer boughs sweep down then curl slightly up at dead snapped tips!
-    float sweepDown = -bLen * (0.26 - 0.20 * bV) - 0.14 * bLen * (bHash - 0.5);
-    float tipCurl = bLen * (0.14 + 0.18 * bV);
+    float sweepDown = -bLen * (0.42 - 0.76 * hash12(vec2(fi+2.,pSeed*64.))) - 0.14 * bLen * (bHash - 0.5);
+    float tipCurl = bLen * (-.41 + .97*hash12(vec2(fi,pSeed+7.)));
     vec2 p0 = vec2(trunkCrook(bV, sp.seed, float(pIdx) * 1.1), bV * h);
     vec2 pMid = p0 + vec2(side * bLen * 0.56, sweepDown);
     vec2 p1 = pMid + vec2(side * bLen * 0.44 + sway * bV, tipCurl + 0.04 * sway * side);
@@ -429,7 +479,7 @@ void evalSnagCard(float u, float v, int pIdx, float forkProj, SnagSpec sp, float
     }
   }
 
-  alpha = smoothstep(aa, -aa, dBest);
+  alpha = 1.0-smoothstep(-aa,aa,dBest);
   if (alpha < 0.02) return;
 
   cylU = clamp(uLocal, -1.0, 1.0);
@@ -505,7 +555,7 @@ void intersectSnagCrossCards(vec3 o, vec3 v, SnagSpec sp, float tauPhase, float 
   if (tP[ord[0]] > tP[ord[1]]) { int tmp = ord[0]; ord[0] = ord[1]; ord[1] = tmp; }
 
   // Consistent 3D fork direction shared across all 3 crossed planes (prevents contradicting ghost double-poles!)
-  float fAng3D = sp.yaw + 1.05;
+  float fAng3D = sp.yaw + 1.05 + PI;
   vec3 forkDir3D = vec3(cos(fAng3D), 0.0, sin(fAng3D));
 
   for (int s = 0; s < 3; s++) {
@@ -574,11 +624,22 @@ void intersectCharredLimb3D(vec3 o, vec3 v, vec3 a, vec3 b, float r0, float r1, 
   float A = dot(dx, dx) - k * k * dy * dy;
   float B = dot(ox, dx) - k * dy * r;
   float C = dot(ox, ox) - r * r;
+  // Recenter at closest approach before discriminant evaluation on thin twigs.
+  float shift=-dot(ox,dx)/max(1.e-7,dot(dx,dx));
+  vec3 off=ox+shift*dx;
+  float rr=r+shift*k*dy;
+  B=dot(off,dx)-k*dy*rr;
+  C=dot(off,off)-rr*rr;
   float disc = B * B - A * C;
   if (disc <= 0.0 || abs(A) < 1e-6) return;
-  float t = (-B - sqrt(disc)) / A;
+  float t = shift+(-B - sqrt(disc)) / A;
+  if(r0>.12&&t>.05&&t<best.t){
+    vec3 rel=ox+dx*t;
+    float bark=fbm((o+t*v).xz*23.+(o.y+t*v.y)*vec2(.56,1.32));
+    t+=clamp((bark-.51)*r0*.128/max(.34,-dot(rel,dx)/r0),-.038,.038);
+  }
   float y = oy + dy * t;
-  if (t <= 0.05 || t >= best.t || y < -0.04 || y > L + 0.04) return;
+  if (t <= 0.05 || t >= best.t || y < -min(.04,r0*.62) || y > L + min(.04,r1*.5)) return;
 
   vec3 radial = normalize(ox + dx * t);
   // Longitudinal alligator-checked charred wood grain (avoids periodic circumferential zebra rings on logs!)
@@ -588,7 +649,7 @@ void intersectCharredLimb3D(vec3 o, vec3 v, vec3 a, vec3 b, float r0, float r1, 
   float uFrac = sat(y / L);
   float vH = mix(vBase, vTop, uFrac);
 
-  vec2 bUV = vec2(ang * 4.8 + seed * 11.0, y * 1.45);
+  vec2 bUV = vec2(ang * clamp(r0*14.,.53,5.2) + seed * 11.0 + .68*fbm(vec2(ang*5.,y*1.6)), y * 2.26);
   float furrowLong = 0.55 * vnoise(vec2(bUV.x * 3.4, bUV.y * 1.2)) + 0.45 * vnoise(vec2(bUV.x * 8.2, bUV.y * 3.0));
   float crossCheck = 0.60 * vnoise(vec2(bUV.x * 2.2, bUV.y * 6.5)) + 0.40 * vnoise(vec2(bUV.x * 5.0, bUV.y * 14.0));
   float alligator = sat(min(furrowLong * 1.25, 0.35 + 0.95 * crossCheck));
@@ -597,7 +658,7 @@ void intersectCharredLimb3D(vec3 o, vec3 v, vec3 a, vec3 b, float r0, float r1, 
   vec3 tang = normalize(cross(axis, radial));
   float dAng = vnoise(vec2(bUV.x * 3.8 + 0.11, bUV.y * 1.5)) - vnoise(vec2(bUV.x * 3.8 - 0.11, bUV.y * 1.5));
   float dY = vnoise(vec2(bUV.x * 3.8, bUV.y * 4.2 + 0.12)) - vnoise(vec2(bUV.x * 3.8, bUV.y * 4.2 - 0.12));
-  vec3 surfN = normalize(radial - k * axis + tang * dAng * 3.0 + axis * dY * 1.4);
+  vec3 surfN = normalize(radial - k * axis + tang * dAng * 1.3 + axis * dY * .58);
 
   float charMask = sat(1.16 - vH * 0.72 + (0.5 - severity) * 0.50);
   vec3 charCol = mix(vec3(0.022, 0.021, 0.021), vec3(0.092, 0.084, 0.076), alligator);
@@ -607,7 +668,53 @@ void intersectCharredLimb3D(vec3 o, vec3 v, vec3 a, vec3 b, float r0, float r1, 
   best.hit = true;
   best.t = t;
   best.norm = surfN;
-  best.albedo = col;
+  vec2 plates=bUV*vec2(1.55,4.);
+  vec3 hp=o+v*t;
+  float scaleChar=fbm(hp.xz*21.+hp.y*vec2(5.,-7.));
+  plates+=vec2(.62,.94)*(scaleChar-.5);
+  plates.x+=.32*vnoise(plates*2.1);
+  plates.y+=.4*vnoise(plates*.43)+.6*floor(plates.x);
+  vec2 seam=abs(fract(plates)-.5);
+  float checks=band(.35,.498,max(seam.x,seam.y))*band(.24,.63,vnoise(plates*.85));
+  float fissure=band(.38,.49,alligator)*(1.-checks*.79);
+  surfN=normalize(surfN+tang*.26*checks);
+  best.norm=surfN;
+  float grain=vnoise(bUV*vec2(15.,7.));
+  col*=.48+.76*grain+.39*scaleChar;
+  float peel=band(.63,.72,scaleChar+.18*split);
+  col=mix(col,vec3(.23,.107,.056)*(.47+grain),peel*.52);
+  float scab=band(.52,.72,vnoise(bUV*vec2(.7,2.3)));
+  best.albedo = mix(col,vec3(.19,.104,.059),scab*split)*(.24+.76*fissure);
+  if(vTop<=.081){
+    float burn=band(.18,.57,scaleChar);
+    best.albedo=mix(vec3(.019,.016,.014),best.albedo,.23+.53*burn);
+    best.albedo*=.73+.5*vnoise(hp.xz*67.+hp.y*24.);
+  }
+  // Thermal checking follows the grain, with secondary transverse fractures.
+  if(r0>.036 && t<23.){
+    vec2 st=vec2(ang*r0*21.,y*6.5);
+    st+=vec2(.5,.83)*(fbm(st*.77)-.5);
+    vec2 D=vec2(8.);vec2 axisChip=vec2(0.);
+    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+      vec2 id=floor(st)+vec2(i,j);
+      vec2 off=st-id-.5-.87*(hash22(id+seed)-.5);
+      float dd=dot(off,off);
+      if(dd<D.x){D.y=D.x;D.x=dd;axisChip=off;}
+      else D.y=min(D.y,dd);
+    }
+    float edge=sqrt(D.y)-sqrt(D.x);
+    float soot=band(.32,.54,scaleChar+.14*alligator);
+    float joint=1.-band(.013,.104,edge);
+    float fleck=fbm(st*vec2(4.7,8.));
+    vec3 coal=mix(vec3(.022,.023,.026),vec3(.145,.134,.126),band(.21,.81,fleck));
+    float close=1.-band(4.,20.,t);
+    float scar=band(.56,.73,fbm(vec2(ang*3.2+seed,y*.74))+.11*split);
+    float fibres=vnoise(vec2(ang*r0*153.+scaleChar*2.,y*8.));
+    best.albedo=mix(best.albedo,coal,.18+.43*soot)*(.98-.71*joint*close);
+    best.albedo=mix(best.albedo,vec3(.28,.149,.072)*(.4+.88*fibres)*(.55+.5*alligator),scar*.47);
+    best.albedo*=.7+.44*furrowLong+.36*fibres;
+    best.norm=normalize(surfN+(axisChip.x*tang+axisChip.y*axis*.56)*(.24+1.28*joint*close)+axis*(fleck-.5)*.52);
+  }
   best.ao = (0.42 + 0.58 * alligator) * mix(0.50, 0.96, vH);
   best.matId = 1;
   best.is3D = true;
@@ -636,48 +743,102 @@ void intersectSnag3D(vec3 o, vec3 v, SnagSpec sp, float tauPhase, inout SnagHit 
   vec3 p3 = mix(sp.root, topW, breakH);
 
   // Flared root buttresses gripping the ash terrace for solid terrain contact
-  for (int r = 0; r < 3; r++) {
-    float rAng = sp.yaw + float(r) * 2.094 + 0.4;
-    vec3 rStart = sp.root + vec3(0.0, 0.45, 0.0);
-    vec2 rEndXZ = sp.root.xz + vec2(cos(rAng), sin(rAng)) * (sp.trunkR * 3.8);
-    vec3 rEnd = vec3(rEndXZ.x, height(rEndXZ) - 0.12, rEndXZ.y);
-    intersectCharredLimb3D(o, v, rStart, rEnd, sp.trunkR * 0.62, sp.trunkR * 0.18, 0.0, 0.08, sp.seed + float(r), sp.severity, best);
+  for(int r=0;r<7;r++){
+    float j=float(r),k=hash12(vec2(j,sp.seed*29.));
+    float a=sp.yaw+j*.898+.55*k;
+    vec2 d=vec2(cos(a),sin(a)),side=vec2(-d.y,d.x);
+    float R=sp.trunkR;
+    vec3 start=mix(p0,p1,min(.9,(.46+R*(.84+1.9*k))/length(p1-p0)));
+    start.xz-=d*R*.35;
+    vec2 q=sp.root.xz+d*R*(1.34+k);
+    vec3 ankle=vec3(q.x,height(q)+R*.015,q.y);
+    q+=R*(d*(1.2+2.5*k)+side*(k-.48)*2.);
+    vec3 toe=vec3(q.x,height(q)-R*.47,q.y);
+    // Root flare curves outward near grade. Smaller lateral spurs dive
+    // under the crust at independently sampled heights.
+    vec3 heel=mix(start,ankle,.58)-vec3(d.x,.23,d.y)*R*.39;
+    vec3 elbow=mix(ankle,toe,.25);
+    elbow.y=min(height(elbow.xz)-.02,mix(ankle.y,toe.y,.11));
+    intersectCharredLimb3D(o,v,start,heel,R*(.26+.32*k),R*.46,0.,.025,sp.seed+j,.1,best);
+    intersectCharredLimb3D(o,v,heel,elbow,R*.46,R*.31,.025,.065,sp.seed+j,.1,best);
+    intersectCharredLimb3D(o,v,elbow,toe,R*.32,R*.075,.065,.08,sp.seed+j,.1,best);
+    vec2 sideXZ=elbow.xz+R*(side*1.6+d);
+    vec3 spur=vec3(sideXZ.x,height(sideXZ)-.07,sideXZ.y);
+    intersectCharredLimb3D(o,v,mix(heel,elbow,.76),spur,R*.23,R*.06,.025,.07,k,.15,best);
   }
 
   // 3-segment crooked charred stem
-  float topR = sp.kind == 3 ? sp.trunkR * 0.72 : sp.trunkR * 0.16;
-  intersectCharredLimb3D(o, v, p0, p1, sp.trunkR * 1.48, sp.trunkR * 0.88, 0.0, 0.32, sp.seed, sp.severity, best);
+  float topR = sp.trunkR*(sp.kind==3?.59:(sp.kind==2?.4:.125));
+  for(int j=0;j<9;j++){
+    float a=float(j)*2.4;
+    float u=hash12(vec2(a,sp.seed*85.));
+    vec3 d=vec3(cos(a),0.,sin(a))*topR;
+    vec3 splinter=p3+d*.68+vec3(0.,topR*(.15+2.24*u),0.);
+    intersectCharredLimb3D(o,v,p3+d*.58-vec3(0.,topR*.85,0.),splinter,topR*.36,.004,.75,.88,u,.93,best);
+  }
+  intersectCharredLimb3D(o, v, p0, p1, sp.trunkR * 1.61, sp.trunkR * 0.88, 0.0, 0.32, sp.seed, sp.severity, best);
   intersectCharredLimb3D(o, v, p1, p2, sp.trunkR * 0.88, mix(sp.trunkR * 0.56, topR, 0.35), 0.32, 0.66, sp.seed, sp.severity, best);
   intersectCharredLimb3D(o, v, p2, p3, mix(sp.trunkR * 0.56, topR, 0.35), topR, 0.66, breakH, sp.seed, sp.severity, best);
 
   // Forked double-leader crown stem (sp.kind == 1)
   if (sp.kind == 1) {
-    float fAng = sp.yaw + 1.05;
+    float fAng = sp.yaw + 1.05 + PI;
     vec3 fBase = mix(p1, p2, 0.38);
-    vec3 fTop = fBase + vec3(cos(fAng) * sp.width * 0.48, sp.h * 0.44, sin(fAng) * sp.width * 0.48);
-    intersectCharredLimb3D(o, v, fBase, fTop, sp.trunkR * 0.52, sp.trunkR * 0.14, 0.45, 0.88, sp.seed + 4.2, sp.severity, best);
+    vec3 outDir=vec3(cos(fAng),0.,sin(fAng));
+    vec3 knee=fBase+outDir*sp.width*.32+vec3(0.,sp.h*.151,0.);
+    vec3 fTop=knee+outDir*sp.width*.38+vec3(.15,sp.h*.121,-.48);
+    vec3 split=mix(knee,fTop,.53)+vec3(-.24,.17,.15);
+    vec3 crotch=mix(fBase,knee,.48)-outDir*.095;
+    intersectCharredLimb3D(o,v,fBase,crotch,sp.trunkR*.67,sp.trunkR*.49,.45,.52,sp.seed,sp.severity,best);
+    intersectCharredLimb3D(o,v,crotch,knee,sp.trunkR*.49,sp.trunkR*.4,.52,.58,sp.seed,sp.severity,best);
+    intersectCharredLimb3D(o,v,knee,split,sp.trunkR*.41,sp.trunkR*.31,.58,.7,sp.seed,sp.severity,best);
+    intersectCharredLimb3D(o,v,split,fTop,sp.trunkR*.31,sp.trunkR*.16,.7,.79,sp.seed,sp.severity,best);
+    for(int j=0;j<5;j++){
+      float a=float(j),h=hash12(vec2(a,sp.seed*45.));
+      vec3 b=a<3.?mix(knee,split,.15+a*.37):mix(split,fTop,.26+(a-3.)*.46);
+      vec3 d=vec3(cos(a*2.+.44),h-.46,sin(a*2.))*sp.width*(.12+.48*h);
+      if(h>.19){
+        vec3 hook=b+d+vec3(.22+.46*h,.63*h,-.24);
+        intersectCharredLimb3D(o,v,b+d,hook,.017,.004,.76,.81,h,.4,best);
+        intersectCharredLimb3D(o,v,mix(b,b+d,.75),hook-vec3(.12,.34,.21),.012,.003,.76,.8,h,.4,best);
+      }
+      intersectCharredLimb3D(o,v,b,b+d,.044,.011,.63,.78,h,.4,best);
+    }
   }
 
   // Swept-down curved skeletal 3D primary limbs
-  float sway = 0.045 * sin(tauPhase + sp.root.x * 0.23 + sp.root.z * 0.19);
-  int numLimbs = sp.kind == 3 ? 2 : (sp.kind == 2 ? 5 : 9);
-  for (int i = 0; i < 9; i++) {
+  float sway = 0.001 * sin(tauPhase + sp.root.x * 0.23 + sp.root.z * 0.19);
+  int numLimbs = sp.kind == 3 ? 1 : (sp.kind == 2 ? 6 : 15);
+  for (int i = 0; i < 15; i++) {
     if (i >= numLimbs) break;
     float fi = float(i);
-    float bV = 0.20 + 0.68 * (fi + 0.35) / float(numLimbs);
+    float bV = 0.20 + 0.68 * (fi + hash12(vec2(fi,sp.seed))) / float(numLimbs);
     if (bV > breakH - 0.04) continue;
     float bHash = hash12(vec2(fi * 4.3 + sp.seed * 31.0, sp.seed * 13.0));
-    if (bHash < 0.20) continue;
-    float ang = sp.yaw + fi * 2.18 + sp.seed * TAU;
+    if (bHash < 0.20 || (sp.seed==.86 && bV>.4 && bV<.55)) continue;
+    float ang = sp.yaw + fi * 2.38 + 1.36*bHash + sp.seed * TAU;
     float broken = bHash > 0.65 ? 1.0 : (0.38 + 0.62 * bHash);
     float bLen = sp.width * (0.98 - 0.56 * bV) * broken;
+    if(sp.root.x>4.)bLen*=.33+.84*hash12(vec2(fi,sp.seed*3.));
+    if(sp.kind==3)continue;
     vec3 horiz = vec3(cos(ang), 0.0, sin(ang));
     vec3 baseP = bV < 0.32 ? mix(p0, p1, bV / 0.32) : (bV < 0.66 ? mix(p1, p2, (bV - 0.32) / 0.34) : mix(p2, p3, (bV - 0.66) / max(breakH - 0.66, 0.1)));
-    vec3 midP = baseP + horiz * (bLen * 0.56) + vec3(0.0, -bLen * (0.24 - 0.18 * bV), 0.0);
-    vec3 tipP = midP + horiz * (bLen * 0.44) + vec3(sway * bV, bLen * (0.12 + 0.16 * bV), sway * 0.6 * bV);
+    vec3 midP = baseP + horiz * (bLen * 0.56) + vec3(0.0, -bLen * (0.49 - 0.82 * hash12(vec2(bHash,fi))), 0.0);
+    vec3 tipP = midP + horiz * (bLen * 0.44) + vec3(sway * bV, bLen * (-0.16 + 0.57 * bHash), sway * 0.6 * bV);
+    for(int j=0;j<4;j++){
+      float h=hash12(vec2(float(j)+fi*8.,sp.seed*32.));
+      if(h<.36)continue;
+      vec3 node=mix(midP,tipP,.24*float(j));
+      vec3 d=(horiz*.235+vec3(-horiz.z,.87,horiz.x)*(h-.61)*1.13)*bLen;
+      vec3 joint=node+.49*d+vec3(horiz.z,.06,-horiz.x)*(.62-h)*bLen*.29;
+      intersectCharredLimb3D(o,v,node,joint,.021,.013,bV,bV+.035,h,.3,best);
+      intersectCharredLimb3D(o,v,joint,node+d,.013,.005,bV+.035,bV+.06,h,.3,best);
+    }
     float rBase = sp.trunkR * 0.30 * (1.0 - 0.42 * bV);
-    intersectCharredLimb3D(o, v, baseP, midP, rBase, rBase * 0.50, bV, bV + 0.05, sp.seed + fi, sp.severity, best);
-    intersectCharredLimb3D(o, v, midP, tipP, rBase * 0.50, max(0.015, rBase * 0.15), bV + 0.05, bV + 0.10, sp.seed + fi, sp.severity, best);
+    vec3 knuckle=mix(baseP,midP,.49)+bLen*vec3(horiz.z*.045,(bHash-.63)*.21,-horiz.x*.045);
+    intersectCharredLimb3D(o,v,baseP,knuckle,rBase*1.08,rBase*.72,bV,bV+.023,sp.seed+fi,sp.severity,best);
+    intersectCharredLimb3D(o, v, knuckle, midP, rBase*.72, rBase * 0.50, bV+.023, bV + 0.05, sp.seed + fi, sp.severity, best);
+    intersectCharredLimb3D(o, v, midP, tipP, rBase * 0.50, max(0.008, rBase * 0.15), bV + 0.05, bV + 0.10, sp.seed + fi, sp.severity, best);
   }
 }
 
@@ -690,6 +851,20 @@ void intersectFallenLogs(vec3 o, vec3 v, inout SnagHit best) {
   intersectCharredLimb3D(o, v, pA1, pM1, 0.21, 0.17, 0.04, 0.10, 7.3, 0.18, best);
   intersectCharredLimb3D(o, v, pM1, pB1, 0.17, 0.11, 0.10, 0.16, 7.9, 0.20, best);
 
+  // Fractured butt and two sheared branch sockets on the fallen bole.
+  if(length(cross(pA1-o,v))<1.){
+    vec3 axial=normalize(pM1-pA1);
+    vec3 lateral=normalize(cross(axial,vec3(0.,1.,0.)));
+    for(int j=0;j<11;j++){
+      float f=float(j),r=hash12(vec2(f,89.));
+      vec3 a=pA1+.15*(lateral*cos(f*2.4)+vec3(0.,sin(f*2.4),0.));
+      intersectCharredLimb3D(o,v,a+axial*.19,a-axial*(.05+.34*r),.067,.008,.03,.09,f,.31,best);
+    }
+  }
+  vec3 stub=mix(pA1,pM1,.45);
+  intersectCharredLimb3D(o,v,stub,stub+vec3(-.24,.38,.04),.093,.042,.06,.17,6.3,.27,best);
+  stub=mix(pM1,pB1,.29);
+  intersectCharredLimb3D(o,v,stub,stub+vec3(.19,.25,-.17),.067,.027,.13,.21,3.5,.19,best);
   vec2 a2 = vec2(-6.8, 12.6), b2 = vec2(-2.4, 15.2);
   vec3 pA2 = vec3(a2.x, height(a2) + 0.08, a2.y);
   vec3 pB2 = vec3(b2.x, height(b2) + 0.06, b2.y);
@@ -714,10 +889,10 @@ void visitCell(vec3 o, vec3 v, vec2 id, float tauPhase, float pxScale, bool forc
 
   float y0 = o.y + v.y * tStart;
   float y1 = o.y + v.y * tEnd;
-  if (min(y0, y1) > sp.root.y + sp.h + 0.5 || max(y0, y1) < sp.root.y - 0.5) return;
+  if (min(y0, y1) > sp.root.y + sp.h + 0.5 || max(y0, y1) < sp.root.y - 2.1) return;
 
   float camDist = length(sp.root - o);
-  bool use3D = !shadowOnly && !forceCards && (camDist < STEM_REF_DIST || (force3D && camDist < 72.0));
+  bool use3D = (!shadowOnly||camDist<10.) && !forceCards && (camDist < STEM_REF_DIST || (force3D && camDist < 72.0));
   if (use3D) {
     intersectSnag3D(o, v, sp, tauPhase, best);
   } else {
@@ -738,7 +913,7 @@ SnagHit traceSnags(vec3 o, vec3 v, float limit, float tauPhase, float pxScale, b
   best.grazing = 1.0;
   best.cardEdge = 0.0;
 
-  if (!shadowOnly) {
+  {
     intersectFallenLogs(o, v, best);
   }
 
@@ -802,7 +977,54 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
 
-void main() {
+// Surviving rhizomes on the cooler margins of the wash
+void sedges(vec3 o,vec3 v,vec2 q,float phase,inout SnagHit hit){
+  vec2 cell=floor(q*2.87);
+  for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
+    vec2 id=cell+vec2(i,j);
+    vec2 r=hash22(id+29.);
+    vec2 xz=(id+r)/2.87;
+    float g=abs(xz.x-gullyCenterX(xz.y));
+    float wet=band(.49,.667,fbm(xz*vec2(1.6,.76)+7.3)+.18*(1.-band(.62,2.8,g))-.067*band(4.,9.,g));
+    wet*=1.-band(.035,.105,rubble(xz));
+    if(wet<.19||g<.43||r.x<.12)continue;
+    float patchAge=fbm(xz*1.13+2.);
+    float size=(.10+.25*sq(r.y)+.143*patchAge)*wet;
+    float t=dot(xz-o.xz,v.xz)/max(.001,dot(v.xz,v.xz));
+    if(t<0.||t>hit.t+size||length(o.xz+t*v.xz-xz)>size)continue;
+    vec3 a=vec3(xz.x,height(xz)-.044,xz.y);
+    float gust=sin(phase-1.62*xz.x+.7*xz.y)+.26*sin(2.*phase-2.*xz.x);
+    for(int k=0;k<21;k++){
+      if(float(k)>5.+16.*r.x)break;
+      float f=float(k);
+      vec2 z=hash22(id+f*13.);
+      float ang=z.x*TAU;
+      vec3 d=vec3(cos(ang),0.,sin(ang));
+      float h=size*(.53+.61*hash12(z*58.));
+      vec3 base=a+d*size*.09;
+      base.y-=size*.056;
+      float fan=.09+.74*sq(r.x)+.23*(1.-wet);
+      vec3 b=base+d*h*fan+vec3(.067*gust,.66+.22*r.y,0.)*h;
+      vec3 c=b+h*(d*(.12+.49*z.x)+vec3(.13+.14*gust,.85*z.y-.38-.36*fan,.05));
+      float old=hit.t;
+      vec3 bend=mix(b,(base+c)*.5,.38);
+      vec3 lower=mix(base,bend,.55)-d*h*.042;
+      vec3 upper=mix(bend,c,.31)+vec3(0.,h*.052,0.)-d*h*.023;
+      vec3 mid=mix(bend,c,.64)+vec3(0.,h*.046,0.);
+      intersectCharredLimb3D(o,v,base,lower,.006,.005,.0,.3,z.x,.5,hit);
+      intersectCharredLimb3D(o,v,lower,bend,.005,.004,.3,.6,z.x,.5,hit);
+      intersectCharredLimb3D(o,v,bend,upper,.004,.0035,.6,.7,z.x,.5,hit);
+      intersectCharredLimb3D(o,v,upper,mid,.0035,.0025,.7,.85,z.x,.5,hit);
+      intersectCharredLimb3D(o,v,mid,c,.0025,.0008,.6,1.,z.x,.5,hit);
+      if(hit.t<old){
+        hit.albedo=mix(vec3(.083,.164,.037),vec3(.31,.173,.058),sat(.35*z.y+.79*patchAge-.39*wet));
+        hit.matId=3;
+        hit.ao=.21+.88*sat((o.y+v.y*hit.t-a.y)/size);
+      }
+    }
+  }
+}
+vec3 shade(vec2 offset) {
   float phase = fract(uTime / 3.0);
   float tauPhase = TAU * phase;
 
@@ -828,8 +1050,8 @@ void main() {
   vec3 up = cross(fwd, right);
   eye += uSlide * right;
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
-  float fovScale = useClose ? 0.42 : 0.52;
+  vec2 uv = (2.0 * (gl_FragCoord.xy+offset) - uResolution) / uResolution.y;
+  float fovScale = useClose ? 0.405 : 0.49;
   vec3 v = normalize(fwd + fovScale * (uv.x * right + uv.y * up));
   float pxScale = fovScale / max(uResolution.y, 1.0);
 
@@ -839,8 +1061,8 @@ void main() {
   if (uLightMode == 3) sun = normalize(vec3(0.18, 0.18, 0.96));
   if (uLightMode == 1) sun = normalize(vec3(-0.62, 0.52, 0.58));
 
-  vec3 sunCol = vec3(2.26, 1.56, 0.96);
-  vec3 skyAmb = vec3(0.27, 0.36, 0.52);
+  vec3 sunCol = vec3(3.15, 1.82, .89);
+  vec3 skyAmb = vec3(0.29, 0.40, 0.57);
   vec3 bounceCol = vec3(0.24, 0.20, 0.17);
   if (uLight == 1) {
     sunCol = vec3(1.68, 1.62, 1.54);
@@ -903,7 +1125,7 @@ void main() {
   if (hitTerrain) {
     vec2 q = terrainP.xz;
     float footprint = max(0.002, t * pxScale);
-    float e = max(0.015, footprint * 0.85);
+    float e = max(0.005, footprint * 0.85);
     vec2 dx = vec2(e, 0.0);
     float hx = height(q + dx) - height(q - dx);
     float hz = height(q + dx.yx) - height(q - dx.yx);
@@ -911,22 +1133,40 @@ void main() {
 
     float rough, ashMask;
     vec3 albedo = terrainMaterial(terrainP, terrainN, footprint, tauPhase, rough, ashMask);
-    float rootChar = snagRootBurnRing(q);
-    albedo = mix(albedo, vec3(0.038, 0.034, 0.032), rootChar * 0.82);
+    float rootChar = snagRootBurnRing(q)*(.68+.38*fbm(q*4.));
+    if(t<17.){
+      vec2 id=floor(q*2.87);
+      vec2 r=hash22(id+29.);
+      vec2 xz=(id+r)/2.87;
+      float g=abs(xz.x-gullyCenterX(xz.y));
+      float wet=band(.49,.667,fbm(xz*vec2(1.6,.76)+7.3)+.18*(1.-band(.62,2.8,g))-.067*band(4.,9.,g))*(1.-band(.035,.105,rubble(xz)));
+      if(wet>.19&&g>.43&&r.x>.12){
+        vec2 d=q-xz;
+        albedo*=1.-.75*wet*exp(-104.*dot(d,d));
+      }
+    }
+    albedo = mix(albedo, vec3(0.048, 0.041, 0.038), rootChar * 0.68);
+    if(t<13.){
+      float chip=clast(q*9.1)+clast(ROT2*q*16.);
+      float crumb=band(.042,.16,chip)*band(.31,.58,fbm(q*1.4+3.3));
+      albedo=mix(albedo,vec3(.19,.157,.123)*(.34+fbm(q*32.)),crumb);
+      albedo*=.68+.74*vnoise(q*115.);
+    }
+    albedo*=1.+.76*(vnoise(q*68.)-.5)*(1.-band(.002,.009,footprint));
 
     // Crisp dry granular volcanic cinder & ash-crust micro-bump (zero glossy clay look!)
-    float bFade = 1.0 - band(0.035, 0.34, footprint);
+    float bFade = 1.0 - band(0.014, 0.08, footprint);
     vec2 bp1 = q * 4.5;
     vec2 bp2 = q * 18.0;
     vec3 bump1 = vec3(fbm(bp1 + vec2(0.12, 0.0)) - fbm(bp1 - vec2(0.12, 0.0)), 0.0,
                       fbm(bp1 + vec2(0.0, 0.12)) - fbm(bp1 - vec2(0.0, 0.12)));
     vec3 bump2 = vec3(vnoise(bp2 + vec2(0.25, 0.0)) - vnoise(bp2 - vec2(0.25, 0.0)), 0.0,
                       vnoise(bp2 + vec2(0.0, 0.25)) - vnoise(bp2 - vec2(0.0, 0.25)));
-    terrainN = normalize(terrainN + bFade * (0.28 * bump1 + 0.18 * bump2));
+    terrainN = normalize(terrainN + bFade * (0.22 * bump1 + 0.23 * bump2));
 
     // Terrain self-shadow
     float vis = 1.0;
-    float rT = 0.18;
+    float rT = 0.046;
     for (int i = 0; i < 36; i++) {
       vec3 a = terrainP + sun * rT;
       float g = a.y - height(a.xz);
@@ -935,7 +1175,7 @@ void main() {
       rT += clamp(g * 0.55, rT * 0.14 + 0.08, rT * 0.30 + 0.45);
     }
     if (vis > 0.02 && t < 150.0) {
-      SnagHit sh = traceSnags(terrainP + terrainN * 0.10, sun, 44.0, tauPhase, pxScale, false, false, true);
+      SnagHit sh = traceSnags(terrainP + terrainN * 0.032, sun, 44.0, tauPhase, pxScale, false, false, true);
       if (sh.hit) vis *= 0.22;
     }
 
@@ -945,9 +1185,9 @@ void main() {
                  sunCol * ndl * vis;
     color = albedo * illum;
 
-    float haze = 1.0 - exp(-t / HAZE);
+    float haze = 1.0 - exp(-sq(t / 272.0)-t*.00145);
     float drawMist = (1.0 - exp(-t / 135.0)) * exp(-max(0.0, terrainP.y - 2.0) * 0.16) * 0.24;
-    vec3 fogCol = mix(vec3(0.56, 0.53, 0.52), skyColor(vec3(v.x, 0.05, v.z), sun, tauPhase, uLightMode) * 0.88, 0.58);
+    vec3 fogCol = mix(vec3(.195,.29,.411),vec3(1.05,.55,.27),pow(max(dot(v,sun),0.),19.));
     if (uLightMode == 1) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
     color = mix(color, fogCol, sat(haze + drawMist));
 
@@ -983,11 +1223,12 @@ void main() {
 
   // 2. Ray-Snag Intersection (Near 3D Charred Stems/Logs + Mid/Far World-Anchored Cross-Cards)
   SnagHit sh = traceSnags(eye, v, hitTerrain ? t : FAR, tauPhase, pxScale, force3D, forceCards, false);
+  if(hitTerrain&&t<17.&&uDebug==0)sedges(eye,v,terrainP.xz,tauPhase,sh);
   if (sh.hit) {
     vec3 hitPos = eye + v * sh.t;
     float ndl = max(dot(sh.norm, sun), 0.0);
-    float rim = pow(1.0 - abs(dot(sh.norm, v)), 2.8) * (0.45 + 0.55 * max(dot(v, sun), 0.0));
-    float charSpec = pow(max(dot(sh.norm, normalize(sun - v)), 0.0), 16.0) * (sh.matId == 1 ? 0.14 : 0.04);
+    float rim = pow(sat(1.0 - abs(dot(sh.norm, v))), 2.8) * (0.45 + 0.55 * max(dot(v, sun), 0.0));
+    float charSpec = (sh.is3D?.31:.025)*pow(max(dot(sh.norm, normalize(sun - v)), 0.0), 16.0) * (sh.matId == 1 ? 0.14 : 0.04);
 
     float shadow = 1.0;
     for (int j = 1; j <= 5; j++) {
@@ -1005,11 +1246,13 @@ void main() {
 
     vec3 amb = skyAmb * (0.52 + 0.48 * sh.norm.y) * sh.ao + bounceCol * (0.50 - 0.36 * sh.norm.y) * 0.85;
     vec3 snagCol = sh.albedo * (amb + shadow * sunCol * (0.14 + 0.86 * ndl))
-                   + shadow * sunCol * (charSpec + rim * (sh.matId == 1 ? 0.26 : 0.34)) * sh.ao;
+                   + shadow * sunCol * (charSpec + rim * .035) * sh.ao;
 
-    float haze = 1.0 - exp(-sh.t / HAZE);
-    vec3 fogCol = mix(vec3(0.56, 0.53, 0.52), skyColor(vec3(v.x, 0.05, v.z), sun, tauPhase, uLightMode) * 0.88, 0.58);
+    if(sh.matId==3)snagCol=sh.albedo*sh.ao*(skyAmb+sunCol*(.06+.39*shadow)*(.45+.55*abs(dot(sh.norm,sun))));
+    float haze = 1.0 - exp(-sq(sh.t / 251.0)-sh.t*.00072);
+    vec3 fogCol = mix(vec3(.195,.29,.411),vec3(1.05,.55,.27),pow(max(dot(v,sun),0.),19.));
     if (uLightMode == 1) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
+    if(!sh.is3D)snagCol=mix(snagCol,vec3(.042,.039,.037),band(24.,96.,sh.t)*.87);
     color = mix(snagCol, fogCol, haze);
 
     if (uDebug == 1) {
@@ -1029,24 +1272,28 @@ void main() {
     }
   }
 
-  // Subtle sunlit drifting ash wisps in the valley (exact 3.0s loop)
-  if (uDebug == 0) {
-    float maxD = sh.hit ? sh.t : (hitTerrain ? t : 65.0);
-    float wisp = 0.0;
-    for (int k = 0; k < 3; k++) {
-      float dSlice = 9.0 + float(k) * 14.0;
-      if (dSlice < maxD) {
-        vec3 wp = eye + v * dSlice;
-        float hAbove = wp.y - height(wp.xz);
-        if (hAbove > 0.2 && hAbove < 12.0) {
-          vec2 driftW = vec2(0.85 * sin(tauPhase + float(k) * 2.1), 0.55 * cos(tauPhase + float(k) * 1.4));
-          float nW = fbm(wp.xz * 0.24 + driftW + vec2(wp.y * 0.35, float(k) * 7.3));
-          wisp += band(0.58, 0.85, nW) * exp(-hAbove * 0.22) * 0.055;
-        }
+  // Ash sheets advected downwind. Two overlapping lifetimes per layer
+  // let each parcel expire below visibility before its position resets.
+  if(uDebug==0){
+    float endD=sh.hit?sh.t:(hitTerrain?t:90.);
+    for(int k=0;k<8;k++){
+      float idx=float(k);
+      float dist=5.+idx*2.8+.29*idx*idx;
+      if(dist>endD) break;
+      vec3 p=eye+v*dist;
+      float y=p.y-height(p.xz);
+      if(y<0.||y>6.)continue;
+      float rho=0.;
+      for(int j=0;j<2;j++){
+        float age=fract(phase+.5*float(j)+idx*.213);
+        vec2 q=vec2(p.x*.51+p.z*.14-2.35*age,p.y*1.35+p.z*.17-age*.29);
+        float dust=fbm(q+idx*3.72+fbm(q*1.6)*.69);
+        rho+=sq(sin(PI*age))*band(.41,.79,dust);
       }
+      rho*=band(0.,.38,y)*exp(-y*.76)*band(0.,1.,endD-dist);
+      vec3 light=mix(vec3(.18,.22,.30),vec3(1.42,.76,.32),pow(max(0.,dot(sun,v)),6.));
+      color=mix(color,light,rho*.189);
     }
-    vec3 wispCol = uLightMode == 1 ? vec3(0.65) : mix(vec3(0.75, 0.72, 0.68), sunCol * 0.58, pow(max(dot(v, sun), 0.0), 2.5));
-    color += wispCol * wisp;
   }
 
   if (splitOpen && abs(gl_FragCoord.x - uResolution.x * 0.5) < 1.5) {
@@ -1061,5 +1308,14 @@ void main() {
     float g = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = vec3(g);
   }
-  fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+  return clamp(color,0.,1.);
+}
+
+void main(){
+  vec3 c=vec3(0.);
+  for(int n=0;n<3;n++){
+    vec2 off=n==0?vec2(-.32,-.24):(n==1?vec2(.34,-.11):vec2(-.02,.35));
+    c+=shade(off);
+  }
+  fragColor=vec4(c/3.,1.);
 }

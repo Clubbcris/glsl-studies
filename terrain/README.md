@@ -1,6 +1,22 @@
 # Terrain studies
 
-Each numbered file in [lib](lib) is a complete GLSL ES 3.00 fragment shader. See the [terrain gallery](../README.md#procedural-terrain-studies) for previews.
+[All collections](../README.md#collections) · [Library](lib/) · [Technical guide](README.md#technical-guide)
+
+Studies **01–09** · [10–18](gallery-02.md) · [19–27](gallery-03.md) · [28–36](gallery-04.md) · [37–45](gallery-05.md) · [46–54](gallery-06.md) · [55–63](gallery-07.md) · [64–67](gallery-08.md)
+
+| [Glaciated alpine valley](lib/01_glacial_trough.glsl) | [Wind-shaped dune sea](lib/02_dune_sea.glsl) | [Layered sandstone canyon](lib/03_bedded_canyon.glsl) |
+| :---: | :---: | :---: |
+| [![Glaciated alpine valley animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-01.webp)](lib/01_glacial_trough.glsl) | [![Wind-shaped dune sea animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-02.webp)](lib/02_dune_sea.glsl) | [![Layered sandstone canyon animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-03.webp)](lib/03_bedded_canyon.glsl) |
+| [Clay badlands](lib/04_clay_badlands.glsl) | [Volcanic basalt coast](lib/05_basalt_headland.glsl) | [Tropical tower karst](lib/06_tower_karst.glsl) |
+| [![Clay badlands animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-04.webp)](lib/04_clay_badlands.glsl) | [![Volcanic basalt coast animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-05.webp)](lib/05_basalt_headland.glsl) | [![Tropical tower karst animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-06.webp)](lib/06_tower_karst.glsl) |
+| [Braided glacial outwash](lib/07_braided_outwash.glsl) | [Tidal salt marsh](lib/08_tidal_marsh.glsl) | [Deglaciated granite slab and tarn](lib/09_granite_tarn.glsl) |
+| [![Braided glacial outwash animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-07.webp)](lib/07_braided_outwash.glsl) | [![Tidal salt marsh animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-08.webp)](lib/08_tidal_marsh.glsl) | [![Deglaciated granite slab and tarn animation](https://github.com/gokayfem/glsl-studies/releases/download/animated-previews-v1/terrain-09.webp)](lib/09_granite_tarn.glsl) |
+
+Studies **01–09** · [10–18](gallery-02.md) · [19–27](gallery-03.md) · [28–36](gallery-04.md) · [37–45](gallery-05.md) · [46–54](gallery-06.md) · [55–63](gallery-07.md) · [64–67](gallery-08.md)
+
+## Technical guide
+
+Each numbered file in [lib](lib) is a complete GLSL ES 3.00 fragment shader. See the [terrain gallery](../terrain/README.md) for previews.
 
 Draw a full-screen triangle in WebGL2 and set `uResolution` to the drawing-buffer size. Start with the remaining uniforms at zero. The shader supplies its reference camera and lighting.
 

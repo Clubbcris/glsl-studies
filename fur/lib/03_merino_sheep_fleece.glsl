@@ -4,6 +4,8 @@
 // Filmic curve by Krzysztof Narkowicz (CC0 or MIT).
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
+precision highp int;
+uniform int uCamMode;
 
 // =============================================================================
 // 03 · merinoSheepFleece — Merino sheep (Ovis aries) mid-side wool fleece
@@ -31,14 +33,6 @@ precision highp float;
 //     procedural field inside irregular polygonal Voronoi staple volumes, plus
 //     a fine crimped flyaway halo at staple tips; exact micron-scale threads
 //     are filtered into macro staple crimp bands and micro-fibre relief.
-//
-// Geometry & coverage method:
-//   - Continuous 3D ray-stepped volumetric fleece over an exact curved base
-//     SDF (`furBaseSDF`). Staples are defined by domain-warped 3D Voronoi cells
-//     evaluated in seam-free 3D surface coordinates, with irregular polygonal
-//     fissures, per-staple height/tilt compression, blocky weathered tips, and
-//     internal coherent crimp waves along the staple shaft (no repeated noodle
-//     tiling).
 //
 // Explicit entry points:
 //   FurSpec furSpecDefault()
@@ -125,436 +119,149 @@ vec3 hash33(vec3 q) {
     q += dot(q, q.yxz + 33.33);
     return fract((q.xxy + q.yxx) * q.zyx);
 }
-float vnoise3(vec3 p) {
-    vec3 i = floor(p), f = p - i;
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), f.x),
-                   mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), f.x), f.y),
-               mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x),
-                   mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+// Four lattice corners per lane group
+vec4 bits4(uvec4 x){
+    x ^= x>>16u; x*=0x7feb352du; x^=x>>15u; x*=0x846ca68bu; x^=x>>16u;
+    return vec4(x)*(1./4294967296.);
 }
-float fbm3(vec3 p) {
-    float a = 0.5, s = 0.0;
-    for (int i = 0; i < 4; i++) {
-        s += a * vnoise3(p);
-        p = p * 2.03 + vec3(3.1, 1.7, 5.3);
-        a *= 0.5;
+float vnoise3(vec3 p){
+    uvec3 q=uvec3(ivec3(floor(p)));
+    uint a=q.x+q.y*179u+q.z*32633u;
+    uvec4 b=a+uvec4(0,1,179,180);
+    vec3 f=fract(p); f=f*f*(3.-2.*f);
+    vec4 v=mix(bits4(b),bits4(b+32633u),f.z);
+    vec2 w=mix(v.xy,v.zw,f.y);
+    return mix(w.x,w.y,f.x);
+}
+const vec3 scale=vec3(.67,.47,.48);
+float furBaseSDF(vec3 p,FurSpec s){return .52*(length(p/scale)-1.);}
+float furOuterBound(vec3 p,FurSpec s){return furBaseSDF(p,s)-1.58*s.furHeight;}
+vec3 baseNormal(vec3 p,FurSpec s){return normalize(p/(scale*scale)+1e-9);}
+vec3 furFlowDir(vec3 p,vec3 n,FurSpec s){
+    vec3 g=vec3(.27,-.9,.08);
+    return g-n*dot(g,n);
+}
+vec3 voronoiStaple(vec3 x,float jitter,out vec3 rnd,out vec3 toC){
+    vec3 q=floor(x), f=x-q;
+    float a=9.,b=9.;rnd=vec3(0);toC=vec3(0);
+    for(int i=-1;i<=1;i++)
+    for(int j=-1;j<=1;j++)
+    for(int k=-1;k<=1;k++){
+        vec3 d=vec3(i,j,k);
+        vec3 r=hash33(q+d);
+        vec3 v=d+.5+jitter*(r-.5)-f;
+        float t=dot(v,v);
+        b=min(b,max(a,t));
+        if(t<a){a=t;rnd=r;toC=v;}
     }
-    return s;
+    return vec3(sqrt(b)-sqrt(a),sqrt(a),rnd.x);
 }
-
-// Exact-border 3D Voronoi (3x3x3 inner search, fast and seam-free on curved surfaces)
-// Returns (edgeDist, F1, cellId) and outputs cellRnd3
-vec3 voronoiStaple(vec3 x, float jitter, out vec3 cellRnd, out vec3 toCenter) {
-    vec3 n = floor(x), f = x - n;
-    vec3 mg = vec3(0.0), mr = vec3(0.0);
-    float md = 8.0;
-    for (int k = -1; k <= 1; k++)
-    for (int j = -1; j <= 1; j++)
-    for (int i = -1; i <= 1; i++) {
-        vec3 g = vec3(float(i), float(j), float(k));
-        vec3 r = g + 0.5 + jitter * (hash33(n + g) - 0.5) - f;
-        float d = dot(r, r);
-        if (d < md) { md = d; mr = r; mg = g; }
+// Inverse growth map. All scales share one drooping, corkscrewing follicle path.
+float lock(vec3 p, FurSpec s, bool fine,out vec3 T,out vec3 dye,out int id){
+    vec3 n=baseNormal(p,s);
+    float h=furBaseSDF(p,s), z=h/s.furHeight;
+    vec3 flow=furFlowDir(p,n,s);
+    vec3 root=normalize(p/scale)*scale-h*(.31+.22*z)*flow;
+    vec3 q=root+mod(s.seed,173.)*.49;
+    float phase=z*s.crimpFreq+5.*vnoise3(q*11.)+1.15*vnoise3(q*37.);
+    vec3 side=cross(flow,n);
+    vec3 path=q+.00315*(flow*sin(phase)+side*.62*cos(phase));
+    vec3 bend=sin(q.yzx*17.+sin(q.zxy*24.))*.019+sin(path.zxy*82.)*.004;
+    vec3 rnd,v;
+    vec3 cell=voronoiStaple((path+bend)*s.stapleFreq*1.62,.87,rnd,v);
+    float broad=vnoise3(q*6.);
+    float cluster=vnoise3(path*39.+bend*12.);
+    float tuft=vnoise3(path*105.+sin(path.yzx*74.));
+    float gap=(.05+.17*rnd.y+.24*s.partAmount)*(.65+.7*broad);
+    float edge=smoothstep(0.,gap,cell.x+.06*(tuft-.5));
+    float top=.91+.24*(rnd.z-.5)+.43*(broad-.5)+.28*(cluster-.5)+.14*(tuft-.5)
+        -.16*cell.y-(1.-edge)*(.23+.15*s.partAmount);
+    T=normalize(n+flow*(.56-.94*cos(phase))+side*.6*sin(phase));
+    id=int(255.*rnd.x);
+    dye=mix(vec3(.94,.85,.69),vec3(.55,.41,.28),smoothstep(.67,1.1,z)*(.48+.42*rnd.x));
+    if(s.colorMode==2||uDebugMode==2)dye=.1+.85*rnd;
+    if(!fine)return top-z;
+    // Narrow bundles transported in root space, curl loosens towards the tips.
+    vec3 strand=path+.0011*sin(phase*1.44+q.zxy*153.+sin(q*81.));
+    float fibre=vnoise3(strand*436.);
+    float lint=vnoise3(strand*1570.);
+    float thread=smoothstep(.54,.78,lint+.21*(fibre-.5));
+    float relief=.12*(fibre-.5)+.04*(lint-.5);
+    float d=min(1.21,top+relief)-z;
+    float loose=smoothstep(-.19,.03,d)*thread;
+    dye*=.69+.69*thread+.29*fibre;
+    return max(1.-smoothstep(.08,.32,z),smoothstep(-.033,.04,d)*(.18+.65*fibre)+.47*loose);
+}
+vec4 furSample(vec3 p,vec3 n,float h,float hNorm,FurSpec s,out vec3 tangent,out vec3 albedo,out float rough,out int compId){
+    rough=s.beta;
+    float d=lock(p,s,true,tangent,albedo,compId);
+    return vec4(albedo,d*s.density);
+}
+vec3 furShadeFibre(vec3 T,vec3 N,vec3 L,vec3 V,vec3 albedo,float rough,float shadow,float scatter,int compId){
+    float side=sqrt(max(0.,1.-dot(L,T)*dot(L,T)));
+    float lobe=dot(T,L+V)/rough;
+    return shadow*(albedo*(.4+.6*side)+.19*exp(-lobe*lobe)) + scatter*albedo;
+}
+float field(vec3 p,FurSpec s){
+    vec3 t,c;int id;
+    return lock(p,s,false,t,c,id)*s.furHeight;
+}
+vec3 studioBackdrop(vec3 ro,vec3 rd,FurSpec s){
+    if(uBgColor.x>=0.&&length(uBgColor)>0.)return uBgColor;
+    return vec3(.013,.022,.031)*(1.+.68*sin(5.*rd.y-2.*rd.x+1.4));
+}
+vec3 furRender(vec3 ro,vec3 rd,FurSpec s){
+    vec3 bg=studioBackdrop(ro,rd,s);
+    vec3 o=ro/scale,d=rd/scale;
+    float R=1.+1.58*s.furHeight/.52;
+    float a=dot(d,d),b=dot(o,d),det=b*b-a*(dot(o,o)-R*R);
+    if(det<=0.)return bg;
+    float t=max(0.,(-b-sqrt(det))/a),end=(-b+sqrt(det))/a;
+    float tr=1.,depth=0.;vec3 dye=vec3(0),T=dye;
+    int count=0;
+    for(int i=0;i<820;i++){
+        if(t>end||tr<.015)break;
+        vec3 p=ro+rd*t;
+        float h=furBaseSDF(p,s);
+        if(h>1.41*s.furHeight){t+=max(.002,(h-1.34*s.furHeight)*.72);continue;}
+        vec3 tangent,col;float rough;int id;
+        float den=furSample(p,baseNormal(p,s),h,h/s.furHeight,s,tangent,col,rough,id).a;
+        float dt=(uCamMode==1?.00034:.00082)*max(1.,s.furHeight/.145);
+        float w=tr*(1.-exp(-den*dt*650.));
+        dye+=col*w;T+=tangent*w;depth+=t*w;tr-=w;
+        t+=dt;count++;
     }
-    float me = 8.0;
-    for (int k = -1; k <= 1; k++)
-    for (int j = -1; j <= 1; j++)
-    for (int i = -1; i <= 1; i++) {
-        if (i == 0 && j == 0 && k == 0) continue;
-        vec3 g = mg + vec3(float(i), float(j), float(k));
-        vec3 r = g + 0.5 + jitter * (hash33(n + g) - 0.5) - f;
-        vec3 dr = r - mr;
-        float dr2 = dot(dr, dr);
-        if (dr2 > 1e-5) {
-            me = min(me, 0.5 * (dot(r, r) - md) * inversesqrt(dr2));
-        }
+    if(tr>.9999)return bg;
+    float alpha=1.-tr;
+    vec3 p=ro+rd*(depth/alpha),n=baseNormal(p,s);
+    T=normalize(T+1e-9);dye/=alpha;
+    if(uDebugMode==1)return .5+.5*T;
+    if(uDebugMode==2)return dye;
+    if(uDebugMode==3)return vec3(float(count)/820.);
+    float phi=2.*PI*fract(uTime/3.);
+    vec3 L=normalize(vec3(1.24*cos(phi),.86+.12*sin(phi),.23+.49*sin(phi)));
+    if(s.lightMode==2)L=normalize(vec3(-1,.17,.02));
+    if(s.lightMode==3)L=normalize(vec3(.35,.57,-1.));
+    float oc=0.;
+    for(int i=1;i<=12;i++){
+        float r=.002*float(i*i);
+        oc+=smoothstep(-.008-r*.22,.007+r*.22,field(p+r*L,s))*(i<3?.57:.83);
     }
-    cellRnd = hash33(n + mg + 17.3);
-    toCenter = mr;
-    return vec3(me, sqrt(md), hash13(n + mg));
+    float h=furBaseSDF(p,s)/s.furHeight;
+    float air=smoothstep(.57,1.17,h);
+    vec2 e=vec2(.006,-.006);
+    vec3 grad=e.xxx*field(p+e.xxx,s)+e.xyy*field(p+e.xyy,s)
+             +e.yyx*field(p+e.yyx,s)+e.yxy*field(p+e.yxy,s);
+    vec3 N=normalize(n*.45-normalize(grad+1.e-9));
+    float vis=exp(-.75*oc)*smoothstep(-.44,.77,dot(n,L))*(.44+.56*max(dot(N,L),0.));
+    vec3 c=furShadeFibre(T,N,L,-rd,dye,s.beta,vis*.85,0.,0);
+    float fill=smoothstep(-.55,.84,dot(N,normalize(vec3(.55,.69,.37))));
+    c+=dye*(.018+.09*air*fill);
+    c+=dye*(.015+.081*air)*mix(vec3(.55,.47,.45),vec3(.82,.93,1.12),.5+.5*n.y);
+    float rim=pow(max(0.,1.+dot(rd,n)),4.)*air;
+    c+=vec3(1.,.76,.45)*rim*(.08+.63*max(0.,dot(n,normalize(vec3(.7,.62,-.5)))));
+    return mix(bg,c,alpha);
 }
-
-// ------------------------------------------------------------------ anatomical base form
-// Rounded sheep mid-side / shoulder cushion (slightly fuller than zebra flank)
-float furBaseSDF(vec3 p, FurSpec s) {
-    vec3 r = vec3(0.66, 0.52, 0.48);
-    vec3 qn = p / r;
-    float k0 = length(qn);
-    float k1 = length(qn / r);
-    float dEll = k0 * (k0 - 1.0) / max(k1, 1e-4);
-    // Subtle organic body contour undulation
-    float bodyRoll = 0.010 * (vnoise3(p * 2.5 + s.seed) - 0.5);
-    return dEll + bodyRoll;
-}
-
-float furOuterBound(vec3 p, FurSpec s) {
-    return furBaseSDF(p, s) - s.furHeight * 1.32;
-}
-
-vec3 baseNormal(vec3 p, FurSpec s) {
-    vec2 e = vec2(2.0e-3, -2.0e-3);
-    return normalize(
-        e.xyy * furBaseSDF(p + e.xyy, s) +
-        e.yyx * furBaseSDF(p + e.yyx, s) +
-        e.yxy * furBaseSDF(p + e.yxy, s) +
-        e.xxx * furBaseSDF(p + e.xxx, s)
-    );
-}
-
-// ------------------------------------------------------------------ regional flow field
-// Merino wool grows mostly outward with gentle gravitational slump downward (-Y)
-// and slight caudal drift (+X), plus per-staple compression lean.
-vec3 furFlowDir(vec3 p, vec3 n, FurSpec s) {
-    vec3 grav = vec3(0.18, -0.92, -0.05);
-    vec3 t = grav - n * dot(grav, n);
-    float tl = length(t);
-    if (tl < 1e-4) t = normalize(cross(n, vec3(0.0, 0.0, 1.0)));
-    else t /= tl;
-    return t;
-}
-
-// ------------------------------------------------------------------ procedural merino fleece sample
-vec4 furSample(vec3 p, vec3 n, float h, float hNorm, FurSpec s,
-               out vec3 tangent, out vec3 albedo, out float rough, out int compId) {
-    vec3 flow = furFlowDir(p, n, s);
-    vec3 bitan = normalize(cross(n, flow));
-
-    // Project onto skin surface so staples stay anchored to their skin follicles
-    // with gentle gravitational slump along height
-    float slump = h * (0.28 + 0.22 * hNorm);
-    vec3 pRoot = p - n * h - flow * slump;
-
-    // Domain warp in 3D surface space breaks Voronoi regularity into organic,
-    // irregular polygonal wool staples (prevents repeating grid or noodle look)
-    vec3 warp1 = vec3(
-        fbm3(pRoot * 3.1 + vec3(s.seed, 1.2, 4.5)) - 0.5,
-        fbm3(pRoot * 3.1 + vec3(5.3, s.seed, 2.1)) - 0.5,
-        fbm3(pRoot * 3.1 + vec3(2.7, 6.4, s.seed)) - 0.5
-    );
-    vec3 stapleCoord = (pRoot + warp1 * 0.14) * s.stapleFreq;
-
-    // Slight compression bend of each staple near the tips
-    vec3 cRnd, toC;
-    vec3 vor = voronoiStaple(stapleCoord, 0.88, cRnd, toC);
-    float edgeDist = vor.x;   // 0 at staple boundary fissure, ~0.45 at staple core
-    float f1       = vor.y;
-    float stapleId = vor.z;
-
-    // Sub-staple secondary clustering (creates irregular compound locks inside major staples)
-    vec3 subRnd, subToC;
-    vec3 subVor = voronoiStaple(stapleCoord * 2.15 + vec3(7.1, 3.3, 11.4), 0.85, subRnd, subToC);
-
-    // Per-staple irregular height & blocky domed tip profile with granular wool-tuft relief
-    float stapleTop = 0.66 + 0.24 * cRnd.x + 0.08 * (subRnd.x - 0.5);
-    float crownDome = mix(0.72, 1.00, smoothstep(0.0, 0.24, edgeDist));
-
-    // Natural parting fissures between staples: wider near the tips and under parting mode
-    float gapWidth = mix(0.010, 0.070 + 0.085 * s.partAmount, smoothstep(0.18, 0.88, hNorm));
-    float subGap = mix(0.0, 0.048 + 0.03 * s.partAmount, smoothstep(0.42, 0.90, hNorm));
-
-    // Irregular wavy boundary edges (crimp interlocking across staple walls)
-    float edgeNoise = (vnoise3(p * 24.0 + vec3(stapleId * 13.0)) - 0.5) * 0.085
-                    + (vnoise3(p * 54.0 + vec3(stapleId * 7.0)) - 0.5) * 0.038;
-    float stapleMask = smoothstep(gapWidth - 0.035, gapWidth + 0.075, edgeDist + edgeNoise);
-    float subMask = mix(0.68, 1.0, smoothstep(subGap - 0.015, subGap + 0.045, subVor.x));
-
-    // Coherent helical crimp waves inside each wool staple (Goldsworthy & Lang 1954)
-    float crimpPhase = stapleId * 27.3 + cRnd.y * 6.2831;
-    vec3 crimpAxis1 = normalize(flow * cos(cRnd.z * 6.2831) + bitan * sin(cRnd.z * 6.2831));
-    vec3 crimpAxis2 = normalize(cross(n, crimpAxis1));
-
-    float crimpWave = sin(hNorm * s.crimpFreq + crimpPhase);
-    float crimpWave2 = cos(hNorm * s.crimpFreq * 0.97 + crimpPhase + 1.3);
-
-    // Fine fibre strands oscillating along the staple crimp wave
-    vec3 pCrimped = pRoot + crimpAxis1 * (crimpWave * 0.010) + crimpAxis2 * (crimpWave2 * 0.0065);
-    float fineFibres = vnoise3(pCrimped * 78.0 + vec3(0.0, hNorm * 16.0, 0.0));
-    float tipCurl    = vnoise3(pRoot * 34.0 + warp1 * 3.5);
-    float tipMicro   = vnoise3(p * 95.0 + crimpAxis1 * crimpWave * 1.6);
-    float microFuzz  = vnoise3(p * 145.0 + vec3(stapleId * 9.0));
-    float crownFibre = 0.45 * tipCurl + 0.35 * tipMicro + 0.20 * microFuzz;
-
-    // Granular woolly top surface: sub-tufts & crimped micro-tips break up any smooth blockiness
-    float localTop = stapleTop * crownDome
-                   + (tipCurl - 0.5) * 0.13
-                   + (tipMicro - 0.5) * 0.075
-                   + (fineFibres - 0.5) * 0.045;
-
-    // Core wool body inside the staple
-    float heightMask = smoothstep(localTop + 0.04, localTop - 0.065, hNorm);
-    float coreWool = stapleMask * subMask * heightMask;
-
-    // Crimped surface texture modulation: distinct horizontal crimp waves on staple walls
-    // and fibrous curly micro-tufts across the weathered wool crown
-    float wallZone = smoothstep(0.26, 0.03, edgeDist) * smoothstep(0.12, 0.88, hNorm);
-    float crimpRidge = 0.5 + 0.5 * sin(hNorm * s.crimpFreq + crimpPhase + (fineFibres - 0.5) * 2.8);
-    float texMod = mix(0.48 + 0.56 * crownFibre, 0.42 + 0.60 * crimpRidge, wallZone);
-    texMod *= (0.68 + 0.40 * fineFibres);
-
-    // Tight crimped wisp fuzz right on the staple surface + stray bridging fibres in crevices
-    float haloZone = smoothstep(localTop - 0.04, localTop + 0.01, hNorm)
-                   * smoothstep(localTop + 0.07, localTop + 0.01, hNorm)
-                   * stapleMask * smoothstep(1.0, 0.92, hNorm);
-    float flyaway = haloZone * smoothstep(0.50, 0.86, microFuzz) * 0.36;
-    float bridgeFibre = (1.0 - stapleMask) * heightMask * smoothstep(0.0, 0.09, edgeDist)
-                      * smoothstep(0.18, 0.80, hNorm) * smoothstep(0.68, 0.92, tipMicro) * 0.32;
-    float baseWool = smoothstep(0.24, 0.02, hNorm) * 0.92;
-
-    float density = max(max(coreWool * texMod, max(flyaway, bridgeFibre)), baseWool);
-    density = clamp(density * s.density, 0.0, 1.0);
-
-    // Fibre tangent: mostly outward along staple axis, tilted by compression and
-    // strongly modulated by helical crimp derivative (causes soft broken sheen)
-    vec3 stapleLean = (cRnd.yzx - 0.5) * 0.38;
-    stapleLean -= n * dot(stapleLean, n);
-    float crimpDeriv = cos(hNorm * s.crimpFreq + crimpPhase) * 0.45;
-    vec3 crimpTilt = crimpAxis1 * crimpDeriv + crimpAxis2 * (-sin(hNorm * s.crimpFreq + crimpPhase) * 0.28);
-    // At the weathered tip, fibres curl over tangentially to form the blocky lock cap
-    float tipBend = smoothstep(localTop - 0.16, localTop, hNorm);
-    vec3 tipDir = normalize(toC - n * dot(toC, n) + flow * 0.25 + 1e-4);
-    tangent = normalize(n * mix(1.0, 0.35, tipBend) + flow * 0.28 + stapleLean + crimpTilt + tipDir * (0.55 * tipBend));
-
-    // Colour & material variation
-    float tipWeather = smoothstep(0.55, 0.98, hNorm);
-    float fissureClean = smoothstep(0.02, 0.14, edgeDist); // deeper cleaner ivory inside fissures
-    if (s.colorMode == 1) {
-        // Neutral comparable grayscale (same mean ~0.46 as other studies)
-        float v = mix(0.36, 0.55, 0.5 * tipCurl + 0.5 * crimpRidge);
-        v *= mix(0.68, 1.04, smoothstep(0.0, 0.85, hNorm));
-        v *= mix(0.76, 1.02, fissureClean);
-        albedo = vec3(v);
-        rough = s.beta;
-        compId = wallZone > 0.4 ? 1 : 0;
-    } else if (s.colorMode == 2) {
-        // Diagnostic Staple ID colors
-        albedo = 0.35 + 0.45 * cRnd;
-        rough = 0.35;
-        compId = int(stapleId * 16.0);
-    } else {
-        // Natural Merino wool: clean bright ivory inside staples, slightly warmer
-        // lanolin-cream and subtle dust-tan weathering on the outer blocky tips
-        vec3 innerIvory  = vec3(0.84, 0.81, 0.74);
-        vec3 lanolinMid  = vec3(0.77, 0.72, 0.61);
-        vec3 weatheredTip = vec3(0.64, 0.59, 0.49);
-        vec3 baseWoolCol = mix(innerIvory, lanolinMid, smoothstep(0.2, 0.75, hNorm));
-        baseWoolCol = mix(baseWoolCol, weatheredTip, tipWeather * (0.45 + 0.45 * cRnd.y));
-        // Subtle per-staple tone variation
-        baseWoolCol *= (0.90 + 0.20 * cRnd.z);
-        // Crisp crimped wool fibre micro-contrast on crowns & staple walls
-        baseWoolCol *= mix(0.76 + 0.36 * crownFibre, 0.70 + 0.42 * crimpRidge, wallZone);
-        // Deep fissure crevice occlusion
-        baseWoolCol *= mix(0.54, 1.0, smoothstep(0.0, 0.13, edgeDist));
-        albedo = baseWoolCol;
-        rough = mix(s.beta, s.beta * 1.18, tipWeather);
-        compId = (flyaway > coreWool * 0.5) ? 2 : (wallZone > 0.45 ? 1 : 0);
-    }
-
-    return vec4(albedo, density);
-}
-
-// ------------------------------------------------------------------ wool fibre shading
-// High-scattering, broad-roughness matte wool (strong multiple scattering, soft rim)
-float gaussLobe(float x, float b) {
-    return exp(-0.5 * x * x / (b * b)) / (b * 2.5066283);
-}
-
-vec3 furShadeFibre(vec3 T, vec3 N, vec3 L, vec3 V, vec3 albedo,
-                   float rough, float shadow, float scatter, int compId) {
-    float sI = clamp(dot(L, T), -1.0, 1.0);
-    float sR = clamp(dot(V, T), -1.0, 1.0);
-    float tI = asin(sI), tR = asin(sR);
-    float th = 0.5 * (tI + tR), td = 0.5 * (tI - tR);
-
-    vec3 Lp = L - T * sI, Vp = V - T * sR;
-    float cphi = clamp(dot(Lp, Vp) * inversesqrt(max(dot(Lp, Lp) * dot(Vp, Vp), 1e-8)), -1.0, 1.0);
-    float chalf = sqrt(0.5 + 0.5 * cphi);
-    float shalf = sqrt(0.5 - 0.5 * cphi);
-    float cd = max(cos(td), 0.32);
-    float cI = sqrt(max(1.0 - sI * sI, 0.0));
-    float norm = cI / (cd * cd);
-
-    float F = 0.042 + 0.958 * pow(clamp(1.0 - cd * chalf, 0.0, 1.0), 5.0);
-    // Broad, soft wool cuticle reflection (never glossy or metallic)
-    vec3 R = vec3(F * 0.14 * chalf * gaussLobe(th + 0.06, rough)) * norm;
-    // Soft multi-scattered forward translucency at fine crimped wool edges
-    float nTT = exp(-4.5 * chalf * chalf) * 0.45 + pow(shalf, 6.0) * 0.45;
-    vec3 TT = albedo * (1.0 - F) * 0.34 * nTT * gaussLobe(th - 0.03, rough * 0.95) * norm;
-
-    // Strong wrapped multiple-scattering diffuse characteristic of dense crimped wool
-    float nl = clamp((dot(N, L) + 0.45) / 1.45, 0.0, 1.0);
-    vec3 diff = albedo * (0.64 * nl + 0.36 * cI * nl) * 0.88;
-    // Warm subsurface bounce inside dense wool staples
-    float wrapBack = clamp((dot(N, L) + 0.72) / 1.72, 0.0, 1.0);
-    vec3 ms = albedo * albedo * wrapBack * 0.24;
-
-    vec3 spec = clamp(R, 0.0, 0.55) * 0.32;
-    vec3 trans = clamp(TT, 0.0, 0.70) * scatter * 0.72;
-
-    return (diff + ms) * shadow + spec * shadow + trans;
-}
-
-// ------------------------------------------------------------------ lighting rigs
-void getLights(int mode, out vec3 L1, out vec3 C1, out vec3 L2, out vec3 C2, out vec3 amb) {
-    if (mode == 1) {
-        L1 = normalize(vec3(0.58, 0.72, 0.62));
-        C1 = vec3(1.48);
-        L2 = normalize(vec3(-0.70, 0.35, -0.45));
-        C2 = vec3(0.52);
-        amb = vec3(0.22);
-    } else if (mode == 2) {
-        L1 = normalize(vec3(0.92, 0.18, -0.32));
-        C1 = vec3(1.95, 1.88, 1.78);
-        L2 = normalize(vec3(-0.65, 0.45, 0.55));
-        C2 = vec3(0.20, 0.22, 0.25);
-        amb = vec3(0.10);
-    } else if (mode == 3) {
-        L1 = normalize(vec3(-0.22, 0.48, -0.88));
-        C1 = vec3(2.15, 2.08, 1.96);
-        L2 = normalize(vec3(0.55, 0.35, 0.75));
-        C2 = vec3(0.30, 0.32, 0.36);
-        amb = vec3(0.11);
-    } else {
-        L1 = normalize(vec3(0.60, 0.74, 0.56));
-        C1 = vec3(1.55, 1.49, 1.39);
-        L2 = normalize(vec3(-0.72, 0.38, -0.58));
-        C2 = vec3(0.52, 0.57, 0.65);
-        amb = vec3(0.20, 0.21, 0.22);
-    }
-}
-
-vec3 studioBackdrop(vec3 ro, vec3 rd, FurSpec s) {
-    if (uBgColor.x >= 0.0) return uBgColor;
-    float g = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 sky = mix(vec3(0.17, 0.175, 0.185), vec3(0.28, 0.29, 0.31), smoothstep(0.25, 0.9, g));
-    if (rd.y < -0.001) {
-        float tf = (-0.78 - ro.y) / rd.y;
-        if (tf > 0.0 && tf < 18.0) {
-            vec3 fp = ro + rd * tf;
-            float r2 = dot(fp.xz, fp.xz);
-            float sh = 1.0 - 0.50 * exp(-r2 * 1.1);
-            vec3 flr = vec3(0.21, 0.21, 0.205) * sh;
-            return mix(sky, flr, exp(-tf * 0.14));
-        }
-    }
-    return sky;
-}
-
-// ------------------------------------------------------------------ main volumetric renderer
-vec3 furRender(vec3 ro, vec3 rd, FurSpec s) {
-    vec3 bg = studioBackdrop(ro, rd, s);
-
-    float bRad = 1.25 + s.furHeight * 1.45;
-    float b = dot(ro, rd);
-    float c = dot(ro, ro) - bRad * bRad;
-    float disc = b * b - c;
-    if (disc < 0.0) return bg;
-    float tNear = max(0.0, -b - sqrt(disc));
-    float tFar  = -b + sqrt(disc);
-    if (tFar <= 0.0) return bg;
-
-    // March to outer fleece envelope
-    float t = tNear;
-    bool hitEnv = false;
-    for (int i = 0; i < 48; i++) {
-        float d = furOuterBound(ro + rd * t, s);
-        if (d < 0.002) { hitEnv = true; break; }
-        t += max(d * 0.85, 0.005);
-        if (t > tFar) break;
-    }
-    if (!hitEnv) return bg;
-
-    vec3 L1, C1, L2, C2, amb;
-    getLights(s.lightMode, L1, C1, L2, C2, amb);
-
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 17.0);
-    float stepBase = clamp(s.furHeight / 28.0, 0.0032, 0.0095);
-    t += jitter * stepBase;
-
-    vec3 accum = vec3(0.0);
-    float trans = 1.0;
-    int volSteps = 0;
-    bool hitSkin = false;
-    vec3 skinPos = vec3(0.0);
-
-    for (int i = 0; i < 84; i++) {
-        volSteps = i;
-        if (trans < 0.015 || t > tFar) break;
-        vec3 p = ro + rd * t;
-        float dBase = furBaseSDF(p, s);
-
-        if (dBase <= 0.0) {
-            hitSkin = true;
-            skinPos = p - rd * (dBase * 0.5);
-            break;
-        }
-        if (dBase > s.furHeight * 1.35) {
-            t += max((dBase - s.furHeight * 1.30) * 0.75, stepBase * 1.4);
-            continue;
-        }
-
-        float hNorm = max(dBase / max(s.furHeight, 1e-4), 0.0);
-        vec3 n = baseNormal(p, s);
-
-        vec3 T, alb;
-        float rough;
-        int compId;
-        vec4 samp = furSample(p, n, dBase, hNorm, s, T, alb, rough, compId);
-
-        if (samp.a > 0.008) {
-            // Directional staple self-shadowing: probe one short step toward key light
-            // so irregular staple blocks cast real crisp shadows into adjacent fissures!
-            vec3 pL = p + L1 * (s.furHeight * 0.24);
-            float dBaseL = furBaseSDF(pL, s);
-            float hNormL = max(dBaseL / max(s.furHeight, 1e-4), 0.0);
-            float occL = 0.0;
-            if (dBaseL > 0.0 && dBaseL < s.furHeight * 1.30) {
-                vec3 Td, albd; float rdum; int cid;
-                occL = furSample(pL, n, dBaseL, hNormL, s, Td, albd, rdum, cid).a;
-            } else if (dBaseL <= 0.0) {
-                occL = 1.0;
-            }
-
-            float selfDepth = (1.0 - hNorm) * (0.85 + 0.55 * s.density);
-            float nDotL1 = dot(n, L1);
-            float bodyVis1 = smoothstep(-0.24, 0.25, nDotL1);
-            float sh1 = exp(-1.25 * selfDepth - 1.35 * occL) * bodyVis1;
-            float sh2 = exp(-1.05 * selfDepth) * smoothstep(-0.30, 0.35, dot(n, L2));
-
-            float rimScatter = smoothstep(0.45, 0.96, hNorm) * (1.0 - 0.55 * selfDepth);
-
-            // Soft normal perturbation from staple dome/fissure micro-relief
-            vec3 lit = furShadeFibre(T, n, L1, -rd, alb, rough, sh1, rimScatter, compId) * C1
-                     + furShadeFibre(T, n, L2, -rd, alb, rough, sh2, rimScatter * 0.45, compId) * C2
-                     + alb * amb * mix(0.32, 1.0, hNorm);
-
-            if (uDebugMode == 1) lit = T * 0.5 + 0.5;
-            else if (uDebugMode == 2) lit = compId == 2 ? vec3(0.9, 0.7, 0.2) : (compId == 1 ? vec3(0.2, 0.75, 0.5) : vec3(0.3, 0.45, 0.8));
-            else if (uDebugMode == 3) lit = vec3(float(volSteps) / 84.0, hNorm, 0.2);
-
-            // High optical density per staple so wool blocks read solid & voluminous
-            float sigmaT = samp.a * 42.0 * (0.145 / max(s.furHeight, 0.03));
-            float alpha = 1.0 - exp(-sigmaT * stepBase);
-            accum += trans * alpha * lit;
-            trans *= (1.0 - alpha);
-        }
-
-        t += stepBase;
-    }
-
-    if (hitSkin && trans > 0.01) {
-        vec3 n = baseNormal(skinPos, s);
-        vec3 skinCol = (s.colorMode == 1) ? vec3(0.20) : vec3(0.42, 0.36, 0.31);
-        float nl1 = max(dot(n, L1), 0.0);
-        float nl2 = max(dot(n, L2), 0.0);
-        vec3 skinLit = skinCol * (C1 * nl1 * 0.22 + C2 * nl2 * 0.18 + amb * 0.30);
-        accum += trans * skinLit;
-        trans = 0.0;
-    }
-
-    return accum + trans * bg;
-}
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
@@ -564,21 +271,32 @@ void main() {
     vec2 res = max(uResolution, vec2(1.0));
     vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
 
-    vec3 ro = (length(uCamPos) > 1e-4) ? uCamPos : vec3(0.40, 0.48, 2.25);
+    vec3 ro = (length(uCamPos) > 1e-4) ? uCamPos : vec3(0.40, 0.34, 2.32);
     vec3 ta = uCamTarget;
-    float fov = (uCamFov > 1.0) ? uCamFov : 34.0;
+    if(uCamMode==1 && length(ta)==0.)ta=vec3(.09,-.12,0.);
+    if(uLength>1. && length(uCamPos)<1.e-4)ro*=1.+.27*(min(2.,uLength)-1.);
+    float fov = (uCamFov > 1.0) ? uCamFov : (uCamMode==1?13.:36.);
 
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
+    vec3 ww = length(ta-ro)>1e-6?normalize(ta - ro):vec3(0,0,-1);
+    vec3 uu = normalize(cross(ww, abs(ww.y)>.999?vec3(0,0,1):vec3(0,1,0)));
     vec3 vv = cross(uu, ww);
     float fl = 0.5 / tan(radians(fov) * 0.5);
-    vec3 rd = normalize(uu * uv.x + vv * uv.y + ww * fl);
+
 
     FurSpec spec = furSpecDefault();
-    vec3 col = furRender(ro, rd, spec);
+    vec3 col=vec3(0.);
+    int samples=(uCamMode==1||uDebugMode!=0)?1:3;
+    for(int j=0;j<3;j++){
+        if(j>=samples)break;
+        vec2 off=samples==1?vec2(0.):(j==0?vec2(-.31,-.23):j==1?vec2(.33,-.12):vec2(-.02,.35));
+        vec2 q=uv+off/res.y;
+        col+=furRender(ro,normalize(uu*q.x+vv*q.y+ww*fl),spec);
+    }
+    col/=float(samples);
     if (uDebugMode == 0) {
         col = acesToneMap(col);
         col = pow(max(col, 0.0), vec3(1.0 / 2.2));
     }
+    if(uLightMode==1||uColorMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
     fragColor = vec4(col, 1.0);
 }

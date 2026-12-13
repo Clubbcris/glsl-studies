@@ -36,116 +36,125 @@ float fb(vec2 p) {
 }
 float ridge(vec2 p) { return 1. - abs(2. * fb(p) - 1.); }
 
-const float UNIT = 4.0, FAR = 185.0, SLOPE = 3.8, HAZE = 320.0;
-const vec3 EYE = vec3(-7.0, 2.9720001, -12.0);
-const vec3 LOOK = vec3(1.0, 0.8620000, 3.0);
-const vec3 CLOSE = vec3(-2.6, 0.1220000, -3.4);
-const vec3 CLOOK = vec3(1.0, 0.7620000, 2.4);
-const vec3 REVERSE = vec3(8.0, 5.6219997, 18.0);
-const vec3 RLOOK = vec3(0.0, -1.3484486, -10.0);
-// Crisp high-altitude mountain morning sun raking across the fluted travertine dams
-const vec3 SUN = vec3(-0.70, 0.48, -0.53);
-
-float station(vec2 p) {
-  return p.y / 5.2 + .29 * sin(p.y * .25) + .13 * sin(.41 * p.y) +
-         .49 * sin(.33 * p.x + .19 * p.y) + .26 * sin(.71 * p.x - .15 * p.y) +
-         .44 * (fb(p * .24) - .5);
+uniform int uCamMode,uLightMode;
+const float FAR=95.,UNIT=1.,SLOPE=6.,HAZE=161.;
+const vec3 EYE=vec3(-3.,3.6,-8.),LOOK=vec3(-.48,.77,1.);
+const vec3 CLOSE=vec3(-1.84,1.27,-2.65),CLOOK=vec3(.18,-.33,.48);
+const vec3 REVERSE=vec3(6.,5.,9.),RLOOK=vec3(0.,0.,0.);
+const vec3 SUN=vec3(-.74,.38,.62);
+// A widened collecting basin and a projecting fan deform the hydraulic grade.
+float station(vec2 p){
+ vec2 a=p-vec2(2.7,1.8);
+ a.x+=.31*a.y;
+ float apron=2.12-length(a*vec2(.59,.52));
+ float spur=1.35-length((p-vec2(.37,2.54))*vec2(.56,.84));
+ float toe= .73-length((p-vec2(2.15,-1.54))*vec2(.56,.68));
+ float grade=.24*p.x+.055*p.y-.55+.38*sin(p.y*.82+p.x*.4);
+ float g=max(max(grade,apron),max(spur,toe));
+ return g+.96*(fb(p*.61)-.5)+.12*(fb(R*p*2.1)-.5)+.022*(n(R*p*13.)-.5);
 }
-float corridor(vec2 p) { return abs(p.x - 2.8 * sin(.13 * p.y)) - (7.9 + 2.7 * sin(.17 * p.y)); }
-float spill(vec2 p, float id) {
-  float outlet = 2.8 * sin(.13 * p.y) + 4.8 * sin(1.78 * id + .8);
-  return exp(-sq((p.x - outlet) / 1.15));
+float stage(float k){return k*.63+.18*sin(k*2.1);}
+float spill(vec2 p,float k){return exp(-sq((p.y-3.*sin(1.9*k))/.94));}
+float corridor(vec2 p){return max(abs(p.y)-12.,p.x-8.7+1.4*sin(.66*p.y));}
+// Visible envelope, solid substrate and free water level (metres).
+vec3 field(vec2 p){
+ float s=station(p),k=floor(s),u=fract(s),h=stage(k),d=stage(k+1.)-h;
+ float edge=min(u,1.-u),run=spill(p,floor(s+.5));
+ float age=fb(p*.94+14.);
+ float rim=(.048+.092*age-.17*run)*exp(-sq(edge/(.028+.075*age)));
+ float flow=fb(p*.83+51.);
+ float width=.22+.31*flow+.066*(fb(p*1.6)-.5);
+ float slope=band(1.-width,1.,u);
+ float shelves=2.+floor(3.*hash(vec2(k,9.)));
+ float relief=sin(6.2831853*shelves*slope+7.*flow);
+ float buds=fb(R*p*4.7+flow*1.4);
+ float bench=band(.19,.55,age)*(1.-.75*run);
+ float wall=d*(slope+.046*relief*sq(sin(3.14159*slope))*bench);
+ wall+=.125*(buds-.45)*band(.05,.4,slope)*(1.-band(.84,1.,slope));
+ float rock=h+wall+rim-(.26+.31*flow)*band(0.,.28,edge)*(1.-band(.68,.97,u))+(.054+.066*age)*(fb(p*7.)-.5)+.015*(n(p*29.)-.5);
+ // Satellite rimstone dams inside shallow basins
+ float channel=fb(p*.47+29.);
+ float crossDam=abs(channel-.53+.036*(age-.5));
+ float ribs=exp(-sq(crossDam/.022))*(.09+.11*age);
+ float shelf=h-.054-.19*band(.0,.11,crossDam)+ribs+.045*(fb(p*11.)-.5);
+ rock=max(rock,shelf-.22*(1.-band(0.,.16,edge))-.42*band(.48,.68,flow));
+ float lake=h+d*band(.981,1.,u);
+ lake=max(lake,rock-.24+.267*band(.58,.9,run)*band(.47,.71,u));
+ float bank=band(-2.,4.,corridor(p)+4.*fb(.23*p));
+ float hill=.115*p.x-.063*p.y+2.6*fb(p*.28)-1.24-.85*max(0.,p.y-12.)-.63*max(0.,p.x-10.);
+ hill+=.38*ridge(p*1.9)+.09*n(p*12.);
+ rock=mix(rock,hill,bank);
+ vec2 r=(p-vec2(3.9,3.8))*vec2(.42,.58);
+ r.x+=.49*r.y;
+ r.y*=1.+.22*sin(1.7*p.x);
+ float dist=length(r)+.22*(fb(p*1.85)-.5);
+ float mound=2.82-1.28*max(dist-.26,0.)-.23*(1.-band(.06,.27,dist))
+             +.55*(fb(p*1.28)-.5)+.07*(n(18.*p)-.5);
+ float buttress=2.29-length((p-vec2(4.97,2.73))*vec2(.78,.95))+.45*fb(p*2.);
+ mound=max(mound,buttress);
+ rock=max(rock,mound+.036*sin(mound*10.+fb(p*2.)*5.)+.13*(ridge(p*4.)-.5));
+ lake=mix(lake,hill-1.,bank);
+ return vec3(max(rock,lake),rock,lake);
 }
-float stage(float k) { return .53 * k + .19 * sin(1.91 * k) + .085 * sin(.72 * k); }
-
-float height(vec2 p) {
-  float s = station(p), k = floor(s), f = fract(s);
-  float foot = stage(k) - .24 + (stage(k + 1.) - stage(k)) * band(.74, .995, f);
-  float notch = spill(p, floor(s + .5));
-  float lip = (.31 + .12 * n(p * .57) - .18 * notch) *
-              exp(-sq(min(f, 1. - f) / (.074 + .044 * n(p * .37))));
-  // Fine vertical stalactitic travertine fluting on rim faces
-  float scallop = .052 * ridge(p * vec2(3.4, 1.25));
-  float bank = band(-1., 3.9, corridor(p));
-  float pool = foot + lip + scallop + .042 * fb(p * 1.1);
-  float nativeHill =
-      p.y * .102 + 2.4 + 2. * fb(p * .23) + band(14., 57., corridor(p)) * 5. * fb(p * .081);
-  float outside = max(bank, band(47., 68., abs(p.y)));
-  return mix(pool, nativeHill, outside);
-}
-float water(vec2 p) {
-  float s = station(p), k = floor(s), f = fract(s);
-  float gate = spill(p, k + 1.), u = band(.76, 1., f);
-  return mix(stage(k), stage(k + 1.), u) + .032 - .26 * (1. - gate) * sin(3.14159 * u);
-}
-
-vec3 material(vec3 p, vec3 N, float px) {
-  float s = station(p.xz), edge = abs(fract(s + .5) - .5);
-  float wet = band(.12, .34, edge);
-  float runoff = spill(p.xz, floor(s + .5));
-  float fluting = ridge(p.xz * vec2(3.4, 1.25));
-  // Chalky ivory-cream travertine sinter on dry lips
-  vec3 ivory = mix(vec3(.64, .58, .48), vec3(.90, .87, .79), fluting);
-  // Warm golden-ochre to rust-orange thermophilic cyanobacteria mats on wet runoff faces
-  float matMask = wet * band(.28, .66, fb(p.xz * .78)) + runoff * (.28 + .52 * fluting);
-  vec3 thermoRust = mix(vec3(.42, .16, .042), vec3(.72, .38, .10), fluting);
-  vec3 thermoGold = mix(vec3(.58, .40, .14), vec3(.78, .62, .24), fb(p.xz * 2.1));
-  vec3 bioMat = mix(thermoGold, thermoRust, band(.35, .75, runoff + .35 * fb(p.xz * 1.4)));
-  vec3 mineral = mix(ivory, bioMat, sat(matMask * .92));
-  // Volcanic rhyolite & dry sage hillside flanking the terrace corridor
-  vec3 hillRock = vec3(.20, .16, .12) * (.65 + .65 * fb(p.xz * .65));
-  vec3 hillScrub = vec3(.16, .18, .09) * (.75 + .5 * fb(p.xz * 1.4));
-  vec3 hill = mix(hillRock, hillScrub, band(.38, .72, fb(p.xz * .45 + 3.)) * band(.55, .90, N.y));
-  return mix(mineral * .90, hill, band(.4, 3.8, corridor(p.xz)));
-}
-
-vec3 sky(vec3 v, vec3 sun) {
-  float y = max(.001, v.y);
-  float s = max(dot(v, sun), 0.);
-  vec3 zenith = vec3(.09, .26, .56);
-  vec3 horizon = vec3(.74, .82, .88);
-  vec3 c = mix(horizon, zenith, pow(sat(y), .50));
-  c += vec3(.40, .28, .14) * pow(s, 7.) * (1. - .5 * sat(y));
-  vec2 q = v.xz / (y + .055);
-  q = R * q * vec2(.70, 1.38) + vec2(51., 17.);
-  float cloud = .68 * fb(q * .78) + .22 * fb(q * 3.1) + .10 * n(q * 11.);
-  float vapor = band(.46, .70, cloud) * band(.01, .16, y);
-  vec3 cCol = mix(vec3(.64, .70, .78), vec3(1.12, 1.06, .96), band(.46, .68, cloud));
-  c = mix(c, cCol, vapor * .86);
-  return c + vec3(.48, .34, .16) * pow(s, 26.) + vec3(2.8, 2.3, 1.65) * band(.9996, .99995, s);
+float height(vec2 q){return field(q).y;}
+vec3 material(vec3 p,vec3 N,float px){
+ float k=station(p.xz);
+ float run=mix(spill(p.xz,floor(k)),spill(p.xz,floor(k)+1.),band(.17,.64,fract(k)));
+ float vein=fb(p.xz*vec2(6.,4.)+p.y*.72);
+ float activeFlow=band(.38,.75,run*.47+.66*fb(p.xz*.69)+.58*(vein-.5)-.12*N.y);
+ vec3 m=mix(vec3(.95,.887,.776),mix(vec3(.235,.049,.011),vec3(.84,.425,.086),vein),activeFlow);
+ m*=.68+.54*vein;
+ return mix(m,vec3(.131,.089,.057),band(-1.,2.,corridor(p.xz)));
 }
 
-// Rising geothermal vapor wisps over active terraced springs.
-vec3 geothermalSteam(vec3 eye, vec3 v, float maxT, vec3 sun) {
-  float endT = min(maxT, 48.);
-  if (endT < 2.5)
-    return vec3(0);
-  float hg = .35 + 1.25 * pow(max(dot(v, sun), 0.), 4.);
-  vec3 steamCol = vec3(.78, .84, .88) * .35 + vec3(1.15, 1.02, .85) * .32 * hg;
-  vec3 acc = vec3(0);
-  float trans = 1.;
-  const int N = 7;
-  float dt = (endT - 2.0) / float(N);
-  for (int i = 0; i < N; i++) {
-    float s = 2.0 + (float(i) + .5) * dt;
-    vec3 p = eye + v * s;
-    float inCorr = 1. - band(-1., 4., corridor(p.xz));
-    if (inCorr > .01) {
-      float gApprox = p.z * .102;
-      float above = p.y - gApprox;
-      if (above > -.6 && above < 5.5) {
-        float wisp = fb(p.xz * .36 + vec2(.15 * uTime, -p.y * .45));
-        float dens = inCorr * band(.48, .80, wisp) * exp(-max(0., above) * .65) *
-                     band(3., 12., s) * .042;
-        float ext = exp(-dens * dt);
-        acc += trans * steamCol * (1. - ext);
-        trans *= ext;
-      }
-    }
-  }
-  return acc;
+
+// The angular far field uses four progressively more aerial ridge layers.
+float phase;
+vec3 sky(vec3 v,vec3 sun){
+ float y=max(0.,v.y),glow=pow(sat(dot(sun,v)),5.);
+ vec3 c=mix(vec3(1.46,1.22,.93),vec3(.11,.31,.59),band(-.08,.24,y))+.35*glow;
+ float a=atan(v.x,v.z+.00001);
+ vec2 q=vec2(a*3.,v.y*21.);
+ float cloud=fb(q+fb(q)*1.6+.018*vec2(cos(phase),sin(phase)));
+ c=mix(c,vec3(1.55,1.35,1.07),.54*band(.49,.74,cloud)*band(.0,.12,y));
+ for(int i=0;i<4;i++){
+   float j=float(i);
+   vec2 z=vec2(a*3.1+22.*j,12.6+j);
+   float h=-.066-.073*j+.068*sin(a*4.+j*1.7)+(.29-.06*j)*(fb(z)-.5);
+   h+=.12*exp(-sq((a+.28)*6.))*(1.-band(.0,1.,j))+.014*(ridge(z*5.)-.5)+.006*(n(z*42.)-.5);
+   float f=fb(z*vec2(7.,1.)+v.y*vec2(5.,26.));
+   vec3 m=mix(vec3(.474,.57,.69),vec3(.024,.061,.077),j*.31);
+   float spurs=fb(z*vec2(7.,1.)+vec2(16.,14.)*v.y+f*1.8);
+   m+=vec3(.275,.204,.147)*band(.42,.71,spurs)*(.44+.2*j);
+   m=mix(m,vec3(.72,.805,.9),.58*band(.0,.185,h-v.y));
+   c=mix(c,m,1.-band(h-.002,h+.002,v.y));
+ }
+ return c;
 }
 
+// Midpoint integration through a rising, wind-sheared source volume.
+float steam(vec3 eye,vec3 v,float endT,vec3 center,float scale){
+ vec3 o=(eye-center)/scale;
+ float mid=-dot(o,v),rad=36.-dot(o,o)+mid*mid;
+ if(rad<=0.)return 0.;
+ float a=max(0.,mid-sqrt(rad)),b=min(endT/scale,mid+sqrt(rad));
+ if(b<=a)return 0.;
+ float dt=(b-a)/42.,tau=0.;
+ for(int i=0;i<42;i++){
+   vec3 p=o+v*(a+dt*(float(i)+.5));
+   float y=p.y;
+   if(y<-.25||y>3.8)continue;
+   p.x+=y*.96;
+   p.z+=.14*y;
+   float t=2.42*y-phase+.64*n(2.*p.xz);
+   vec2 curl=vec2(cos(t),sin(t));
+   vec2 q=p.xz+(.086+.082*y)*curl+.26*(fb(p.xz*1.3+curl)-.5);
+   float core=exp(-dot(q,q)/sq(.32+.35*y));
+   float w=fb(2.8*q+curl*.62+fb(q*4.+curl)+vec2(.43*sin(t*2.),0.));
+   tau+=core*band(-.25,.06,y)*(1.-band(.1,3.68,y))*band(.24,.7,w)*dt;
+ }
+ return tau*3.15;
+}
 vec3 aces(vec3 x) {
   const mat3 m1 = mat3(.59719, .07600, .02840, .35458, .90834, .13383, .04823, .01566, .83777);
   const mat3 m2 = mat3(1.60475, -.10208, -.00327, -.53108, 1.10813, -.07276, -.07367, -.00605, 1.07602);
@@ -155,9 +164,18 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0., 1.);
 }
 
-void main() {
+// Two oblique projections retain vertical relief on steeply accreting walls.
+float nodules(vec3 p){
+ vec2 a=vec2(.86*p.x+.5*p.z,p.y-.24*p.z);
+ vec2 b=vec2(.5*p.x-.86*p.z,p.y+.39*p.x);
+ float seed=n(a*9.+n(b*13.));
+ float beads=n(b*31.+R*a*8.+seed);
+ return .5*seed+.35*beads+.15*n(a*68.+beads);
+}
+vec3 render(vec2 pixel) {
+  phase=6.2831853*fract(uTime/3.);
   vec3 eye = EYE, look = LOOK;
-  if (uView == 1) {
+  if (uView == 1 || uCamMode==1) {
     eye = CLOSE;
     look = CLOOK;
   }
@@ -173,14 +191,16 @@ void main() {
        right = normalize(cross(abs(f.y) > .999 ? vec3(0, 0, 1) : vec3(0, 1, 0), f)),
        up = cross(f, right);
   eye += uSlide * right;
-  vec2 uv = (2. * gl_FragCoord.xy - uResolution) / uResolution.y;
+  vec2 uv = (2. * pixel - uResolution) / uResolution.y;
   vec3 v = normalize(f + .50 * (uv.x * right + uv.y * up));
   vec3 sun = normalize(uLight == 1 ? vec3(.32, .94, -.34) : uLight == 2 ? vec3(.82, .18, .42) : SUN);
 
+  if(uLightMode==2)sun=normalize(vec3(-.9,.19,-.15));
+  if(uLightMode==3)sun=normalize(vec3(.1,.39,1.));
   float t = 0., lo = 0., gap = 0.;
   bool hit = false;
   int steps = 0;
-  float grade = 0.10192307692307692, ceiling = 32.0;
+  float grade = -.063, ceiling = 45.;
   float rise = v.y - grade * v.z;
   float above = eye.y - grade * eye.z - ceiling;
   if (above > 0.)
@@ -194,14 +214,14 @@ void main() {
       t = FAR + 1.;
       break;
     }
-    gap = p.y - max(height(p.xz), water(p.xz));
+    gap = p.y - field(p.xz).x;
     if (gap <= 0.) {
       hit = true;
       break;
     }
     lo = t;
     t += max((uReference ? .45 : 1.) *
-                 max(UNIT * .0015, t * (i < (uReference ? 920 : 460) ? .0015 : .005)),
+                 max(UNIT * .0015, t * (i < (uReference ? 920 : 460) ? .001 : .004)),
              min(gap / (.18 + max(0., -v.y) + (uReference ? SLOPE * 1.85 : SLOPE) * length(v.xz)),
                  FAR * .012));
     if (!uReference && i == 1499)
@@ -209,8 +229,8 @@ void main() {
   }
 
   vec3 sunCol = uLight == 1 ? vec3(1.50, 1.46, 1.38) : vec3(2.10, 1.72, 1.24);
-  vec3 skyAmb = vec3(.26, .38, .54);
-  vec3 bounceCol = vec3(.36, .30, .20);
+  vec3 skyAmb = vec3(.15, .23, .36);
+  vec3 bounceCol = vec3(.2, .155, .10);
 
   vec3 color = sky(v, sun);
   float hitT = FAR;
@@ -218,7 +238,7 @@ void main() {
     for (int i = 0; i < 7; i++) {
       float m = (t + lo) * .5;
       vec3 p = eye + m * v;
-      if (p.y > max(height(p.xz), water(p.xz)))
+      if (p.y > field(p.xz).x)
         lo = m;
       else
         t = m;
@@ -226,23 +246,35 @@ void main() {
     hitT = t;
     vec3 p = eye + t * v;
     vec2 q = p.xz;
-    float ground = height(q), level = water(q), depth = max(0., level - ground);
+    float ground = height(q), level = field(q).z, depth = max(0., level - ground);
     float footprint = max(.0001, t / uResolution.y);
-    float e = max(UNIT * .0012, footprint * .72);
+    float e = max(.0028, footprint * .74);
     vec2 dx = vec2(e, 0.);
     float hx = height(q + dx) - height(q - dx), hz = height(q + dx.yx) - height(q - dx.yx);
     vec3 normal = normalize(vec3(-hx, 2. * e, -hz));
     vec3 albedo = material(vec3(q.x, ground, q.y), normal, footprint);
 
-    float grain = fb(q / (UNIT * .027));
+    vec2 surface=vec2(dot(q,vec2(.84,-.54)),p.y+.41*q.y+.22*q.x);
+    float grain = fb(surface*29.);
+    float lamina=sin(105.*p.y+5.*fb(q*3.)+1.6*grain);
+    float crust=band(.35,.82,fb(surface*11.)+.23*(grain-.5));
+    albedo*=1.+(.038*lamina+.43*(crust-.45))*(1.-band(.012,.04,footprint));
     float bumpScale = UNIT * .025;
     vec2 b = q / bumpScale + vec2(p.y / bumpScale * .65, 0.);
     float fade = 1. - band(.12, .8, footprint / bumpScale);
     normal = normalize(
         normal +
-        fade * .24 * vec3(n(b + .1) - n(b - .1), 0., n(b + vec2(.1, -.1)) - n(b - vec2(.1, -.1))));
+        fade * .64 * vec3(n(b + .1) - n(b - .1), 0., n(b + vec2(.1, -.1)) - n(b - vec2(.1, -.1))));
     albedo *= .88 + .19 * grain + .12 * (n(b * 6.) - .5) * (1. - band(.03, .18, footprint / bumpScale));
 
+    float mineral=nodules(p);
+    float skin=(1.-band(.005,.018,footprint))*band(-.08,.01,ground-level);
+    vec2 offset=vec2(.004,0.);
+    vec3 slope3=vec3(nodules(p+offset.xyy),nodules(p+offset.yxy),nodules(p+offset.yyx))-mineral;
+    normal=normalize(normal-6.2*skin*(slope3-normal*dot(normal,slope3)));
+    float pores=n(118.*surface+vec2(mineral,grain));
+    float fine=1.-band(.003,.009,footprint);
+    albedo*=1.+skin*(.88*(mineral-.5)+fine*.29*(pores-.5));
     float vis = 1.;
     float reach = UNIT * .015;
     for (int i = 0; i < 64; i++) {
@@ -253,9 +285,20 @@ void main() {
         break;
       reach += clamp(g * .57, reach * .095 + UNIT * .004, reach * .25 + UNIT * .032);
     }
+    if(depth>.02){
+      float shade=0.;
+      for(int i=1;i<=12;i++){
+        float r=.03*float(i*i);
+        vec3 a=p+sun*r;
+        shade=max(shade,band(-.11,.18,height(a.xz)-a.y));
+      }
+      vis=mix(vis,1.-shade,.9*band(.02,.09,depth));
+    }
     float nd = max(dot(normal, sun), 0.);
     vec3 illum = skyAmb * (.48 + .52 * normal.y) + bounceCol * (.5 - .5 * normal.y) + sunCol * nd * vis;
-    color = albedo * illum;
+    float occ=0.;
+    for(int i=0;i<5;i++){float r=.034*exp2(float(i)*1.26); vec3 a=p+normal*r;occ+=sat((height(a.xz)-a.y+r*.69)/r)*.17;}
+    illum*=1.-occ; color = albedo * illum;
 
     // Wet mineral film sheen on active travertine spill faces
     float s = station(q);
@@ -264,27 +307,75 @@ void main() {
     vec3 halfV = normalize(sun - v);
     color += sunCol * pow(max(dot(normal, halfV), 0.), 48.) * sat(wetRim + run * .6) * vis * .42;
 
+    float film=run*band(.48,.72,fract(s))*band(-.024,.008,level-ground);
+    // Narrow rivulets accelerate as they descend. Their paths stay locked to the lip.
+    float drop=max(0.,stage(floor(s)+1.)-p.y);
+    float crossFlow=q.y-.21*q.x+.017*(fb(q*5.)-.5);
+    float flute=fb(vec2(crossFlow*47.,p.y*1.3));
+    float flight=12.*sqrt(.076+drop)-phase*2.+3.*flute;
+    vec2 pathUV=vec2(crossFlow*74.,drop*1.65);
+    float pulse=fb(pathUV+vec2(.32*cos(flight),1.52*sin(flight)));
+    float spray=n(pathUV*1.72+vec2(.45*sin(flight),2.1*cos(flight+3.*flute)));
+    float streak=band(.34,.75,.45*flute+.35*pulse+.2*spray);
+    float sheet=film*band(.53,.89,run)*(1.-band(.022,.073,depth));
+    sheet*=mix(.28,1.,exp(-sq((floor(s)+1.)*.94)))*(1.-band(.004,.016,footprint)*.39);
+    float aeration=band(.01,.36,drop)*(.32+.68*band(.29,.62,flute));
+    vec3 shine=vec3(.26,.42,.49)*(.5+streak)+vec3(.94,1.09,1.17)*streak*spray;
+    color=mix(color,shine,aeration*.56*sheet);
+    color+=sheet*(.033+.79*streak)*pulse*vec3(.79,.93,1.)*aeration;
+    vec3 damp=color;
     if (depth > 0.) {
-      float detail = 1. - band(.05, .4, footprint);
-      vec3 wn = normalize(
-          vec3(.012 * sin(q.x * 4.2 + q.y * 3.1 - uTime), 1., .018 * run * sin(q.y * 6.5 - uTime)) *
-          vec3(detail, 1, detail));
-      float path = depth / max(.65, -refract(v, wn, 1. / 1.333).y);
+      float detail=1.-band(.013,.065,footprint);
+      float eddy=fb(q*1.93);
+      float shelter=fb(q*.81+16.);
+      vec2 warp=q+.31*vec2(eddy,fb(q*1.54+37.));
+      vec2 slope=vec2(.032,.013)*sin(dot(warp,vec2(7.,3.))+phase*2.+eddy*2.)
+                +vec2(.009,-.027)*sin(dot(warp,vec2(3.,-14.))+phase*3.+eddy)
+                +detail*vec2(-.014,.014)*sin(dot(warp,vec2(-27.,25.))-phase*5.+eddy*4.);
+      slope*=.26+.74*band(.28,.74,shelter);
+      slope+=detail*.017*vec2(sin(dot(warp,vec2(43.,26.))+phase*6.),cos(56.*warp.y-phase*7.+eddy*7.));
+      vec3 wn=normalize(vec3(slope.x,1.,slope.y));
+      float softSun=.28+.72*vis;
+      vec2 bed=q+refract(v,wn,.75).xz*depth;
+      float path = depth*(.86+.37*fb(bed*1.24)) / max(.65, -refract(v, wn, 1. / 1.333).y);
       // Silica-rich milky-turquoise geothermal absorption & scatter
-      vec3 trans = exp(-path * vec3(1.85, .62, .48));
-      vec3 milkyScatter = vec3(.075, .44, .46) * (skyAmb * 1.1 + sunCol * (.32 + .68 * vis) * .45);
+      vec3 trans = exp(-path * vec3(8.9, 3.84, 3.52));
+      vec3 milkyScatter = vec3(.004, .122, .16) * (skyAmb * 1.1 + sunCol * (.43 + .57 * softSun) * .45);
       // Subtle sun-caustic shimmer on shallow sinter floor
-      float caust = (.75 + .45 * ridge(q * 3.2 + vec2(.15 * uTime, -.1 * uTime))) * vis;
-      vec3 pool = albedo * illum * mix(1., caust, .32 * detail) * trans + milkyScatter * (1. - trans);
+      vec2 lens=bed*5.7+slope*3.1;
+      float caust=(.84+.41*band(.72,.998,ridge(lens+fb(lens*.8))))*softSun;
+      vec3 pool = mix(albedo,vec3(.74,.76,.61),band(.0,.26,depth))*mix(illum,skyAmb+sunCol*.59*softSun,band(.02,.16,depth)) * mix(1., caust, .52 * detail) * trans + milkyScatter * (1. - trans);
       vec3 reflDir = reflect(v, wn);
-      float fres = .028 + .88 * pow(1. - sat(dot(-v, wn)), 5.);
+      // Turbulent aeration below the main saddle. The contour follows the toe of the wall.
+      float toe=exp(-sq((s+.24)/.095)-sq((q.y-.21*q.x)/.48));
+      vec2 frothUV=vec2(q.y-.21*q.x,s)*vec2(21.,49.);
+      float bubbles=fb(frothUV+vec2(.19*cos(phase*3.),.51*sin(phase*3.+44.*s))+eddy);
+      pool+=vec3(.72,.86,.81)*toe*band(.026,.097,depth)*band(.24,.69,bubbles);
+      float impact=spill(q,floor(s)+1.)*band(.49,.69,fract(s));
+      float froth=impact*band(.0,.045,depth)*(1.-band(.05,.2,depth));
+      pool+=vec3(.38,.42,.37)*froth*band(.31,.72,fb(q*29.+slope*5.));
+      float fres = .076 + .89 * pow(1. - sat(dot(-v, wn)), 5.);
       float glint = pow(max(dot(reflDir, sun), 0.), 180.) * vis * 1.8;
-      color = mix(pool, sky(reflDir, sun), fres) + sunCol * glint * .32;
-      color = mix(albedo * illum * .80, color, band(0., .045, depth));
+      vec3 mirror=mix(vec3(1.58,1.62,1.6),vec3(.23,.46,.78),band(.0,.48,reflDir.y));
+      float reachR=.035, transmission=1.;
+      for(int i=0;i<38;i++){
+        vec3 a=p+reflDir*reachR;
+        float g=a.y-height(a.xz);
+        if(g<.035){
+          float alpha=(1.-band(1.3,4.2,reachR))*(1.-band(-.095,.035,g));
+          mirror=mix(mirror,material(a,vec3(0,1,0),footprint)*(.12+.25*vis),alpha*transmission);
+          transmission*=1.-alpha;
+          if(transmission<.015)break;
+        }
+        reachR+=clamp(g*.34,.022,.42);
+        if(reachR>6.)break;
+      }
+      color=mix(pool,mirror,fres)+sunCol*glint*.32;
+      color = mix(damp, color, band(0., .055, depth)*(1.-film*(1.-band(.025,.075,depth))));
     }
 
-    float haze = 1. - exp(-t / HAZE);
-    color = mix(color, sky(vec3(v.x, .03, v.z), sun) * .88, haze);
+    float haze = 1.-exp(-t/HAZE);
+    color = mix(color, vec3(.44,.55,.64), haze);
     if (uDebug == 1)
       color = normal * .5 + .5;
     if (uDebug == 2)
@@ -293,8 +384,14 @@ void main() {
     color = t < FAR ? vec3(1, 0, 1) : vec3(0);
 
   if (uDebug == 0) {
-    color += geothermalSteam(eye, v, hitT, sun);
+    float tau=steam(eye,v,hitT,vec3(3.9,2.66,3.8),1.18)+.145*steam(eye,v,hitT,vec3(-.3,-.78538,0.),.61);
+    color=mix(color,vec3(1.57,1.52,1.43),1.-exp(-tau));
     color = aces(color * 1.04);
   }
-  fragColor = vec4(pow(max(color, 0.), vec3(1. / 2.2)), 1.);
+  if(uLightMode==1)color=vec3(dot(color,vec3(.2126,.7152,.0722)));
+  return pow(max(color, 0.), vec3(1. / 2.2));
+}
+void main(){
+ vec2 d=vec2(.24,-.23);
+ fragColor=vec4(.5*(render(gl_FragCoord.xy-d)+render(gl_FragCoord.xy+d)),1.);
 }

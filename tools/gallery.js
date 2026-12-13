@@ -20,7 +20,7 @@ function filter() {
   const matches = order.filter(key => {
     const item = studies[key];
     return (!collection.value || key.startsWith(collection.value + "/")) &&
-      (!kind.value || (item.kind === "Module") === (kind.value === "module")) &&
+      (!kind.value || (item.kind === "Hosted") === (kind.value === "hosted")) &&
       words.every(word => (key + " " + item.title + " " + item.path).toLowerCase().includes(word));
   });
   grid.replaceChildren();
@@ -68,18 +68,17 @@ function openStudy(key) {
   still.hidden = false;
   canvas.hidden = true;
   byId("controls").hidden = true;
-  byId("original").href = item.path;
+  byId("original").href = item.live;
+  byId("library").hidden = item.live === item.path;
+  byId("library").href = item.path;
+  byId("animation").href = item.animation;
   const download = byId("download");
   sourceURL = URL.createObjectURL(new Blob([item.source], {type:"text/plain"}));
   download.href = sourceURL;
   download.download = key.replace("/", "-") + ".glsl";
-  download.textContent = item.kind === "Standalone" ? "Download GLSL ↓" : "Download assembled GLSL ↓";
-  run.hidden = item.kind === "Module";
+  download.textContent = "Download GLSL ↓";
   run.textContent = "Render live";
-  statusLine.textContent = run.hidden
-    ? "Function module with dependencies. Supply your own fragment output and main()."
-    : item.kind === "Camera" ? "Preview includes caustics. Live rendering uses the camera pass alone."
-    : "Saved preview. Render locally with WebGL2 to explore the study.";
+  statusLine.textContent = "Offline preview. Render live to play the three-second loop and explore its controls.";
   dialog.showModal();
   dialog.scrollTop = 0;
 }
@@ -118,7 +117,7 @@ function controls() {
     add("uView", "Camera", ["Hero", "Close", "Reverse"]);
   if (!has("uLightMode") && item.path.startsWith("terrain/"))
     add("uLight", "Sun", ["Default", "Sun 1", "Sun 2"]);
-  if (item.path.startsWith("sculpt/"))
+  if (!has("uCamMode") && item.path.startsWith("sculpt/"))
     add("uView", "Camera", ["Hero", "Grazing", "Cutaway", "Close"]);
   if (has("uLightMask")) add("uLightPreset", "Light", ["Hero", "Front", "Grazing", "Backlit"]);
   add("uOpen", "Open");

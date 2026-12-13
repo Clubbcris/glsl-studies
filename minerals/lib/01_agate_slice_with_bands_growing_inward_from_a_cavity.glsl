@@ -31,98 +31,151 @@ float stone(vec2 p) {
     p=octave*p+5.7; v+=.13*field(p);
     return v+.06*field(octave*p);
 }
-float pixel() { return 2./min(uResolution.x,uResolution.y); }
-float inside(float d,float w) { return 1.-smoothstep(-w,w,d); }
-
-// Two oblique intersections with a sawn nodule. The rear surface is visible
-// in the central vug and under the unpolished outside rind.
-vec2 boundaries(vec2 q){
-    float a=atan(q.y,q.x);
-    float rind=length(q)-(.96+.096*cos(3.*a-.52)+.054*cos(5.*a)+.046*sin(2.*a));
-    vec2 e=(q+vec2(.18,-.13))*vec2(1.,1.20);
-    float b=atan(e.y,e.x);
-    float cavity=length(e)-(.207+.079*cos(3.*b-.2)+.037*sin(5.*b)+.020*cos(7.*b));
-    return vec2(rind+.047*(stone(q*14.)-.5),cavity);
+uniform int uLightMode, uCamMode;
+uniform float uOpen;
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float sat(float x){return clamp(x,0.,1.);}
+float px;
+vec2 lamp, slant;
+vec3 lightDir;
+// Arrival time of silica from wall segments and projecting host rock.
+float joinWall(float a,float b,float width){
+    float k=max(width-abs(a-b),0.);
+    return min(a,b)-.25*k*k/width;
 }
-vec3 banded(vec2 q,float radial){
-    float a=atan(q.y,q.x);
-    float f=radial+.016*sin(19.*radial+2.*a)+.013*stone(q*11.);
-    float cloud=stone(q*vec2(12.,7.));
-    // Broad, smoky silica alternates with iron-rich opaque laminae.
-    float iron=smoothstep(.30,.75,field(vec2(12.5*f+.3,2.1)));
-    vec3 mineral=mix(vec3(.315,.312,.365),vec3(.59,.237,.075),iron);
-    mineral=mix(mineral,vec3(.91,.713,.394),.41*field(vec2(f*34.,19.)));
-    float phase=f*200.+1.8*sin(61.*f);
-    float band=pow(.5+.5*cos(phase),5.)*(.27+.64*iron);
-    float filtered=exp(-pow(abs(pixel()*174.),2.));
-    mineral=mix(mineral,vec3(.98,.88,.73),band*filtered*.74);
-    mineral+=.095*(cloud-.5)+.078*field(vec2(60.*f,2.));
-    return mineral;
+float front(vec2 q){
+    vec2 p=q+vec2(stone(q*2.6),stone(q*2.7+18.4))*.185-.0925;
+    p.y+=.11*p.x*p.x-.043;
+    float f=.982-length(p*vec2(.824,1.032));
+    f=joinWall(f,.841-dot(p,vec2(.26,.97)),.08);
+    f=joinWall(f,.85-dot(p,vec2(-.55,-.84)),.18);
+    f=joinWall(f,.858-dot(p,vec2(-.57,.82)),.14);
+    f=joinWall(f,length(p-vec2(-.77,.966))-.375,.085);
+    f=joinWall(f,length(p-vec2(.53,-1.18))-.437,.16);
+    f=joinWall(f,length(p-vec2(1.47,.24))-.44,.21);
+    f=joinWall(f,length(p-vec2(-1.39,-.15))-.337,.22);
+    return f;
 }
-vec3 study(vec2 p){
-    vec2 s=rot(-.27)*(p-vec2(.00,.045))/vec2(1.14,.735);
-    vec2 delta=vec2(-.061,.154);
-    vec2 b=boundaries(s);
-    float growth=.093*(1.-cos(uTime));
-    float grit=stone(s*90.);
-    float outer=b.x+.010*(grit-.5);
-    float inner=b.y+growth+.015*(grit-.5);
-    vec3 ground=vec3(.274,.246,.214)*(.86+.15*stone(p*9.));
-    float contact=boundaries(s+delta*1.25+vec2(-.04,.055)).x;
-    ground*=1.-.50*exp(-max(0.,contact)*9.);
-    float optical=inner/max(.12,inner-outer);
-    // Botryoidal silica nucleates around several protuberances on the wall.
-    // Colliding fronts produce cusps and bays in the fortification bands.
-    float knobs=min(length(s-vec2(-.66,.61))-.185,length((s-vec2(.55,.58))*vec2(1.05,.91))-.175);
-    knobs=min(knobs,length(s-vec2(.39,-.76))-.13);
-    float depth=min(-outer,knobs);
-    optical=mix(optical,1.-1.18*depth,smoothstep(.08,.65,optical));
-    vec3 stoneFace=banded(s,optical);
-    vec2 below=s+vec2(.018,-.011);
-    vec2 bb=boundaries(below);
-    float local=(bb.y+growth)/max(.12,bb.y+growth-bb.x);
-    float transparent=.18*(1.-smoothstep(.43,.80,field(vec2(optical*12.,2.1))));
-    stoneFace=mix(stoneFace,banded(below,local)*vec3(.84,.77,.69),transparent);
-    float sheen=exp(-pow(abs((p.y+.37*p.x-.28)*3.2),2.));
-    stoneFace+=vec3(.11,.12,.13)*sheen;
-    stoneFace+=vec3(.055,.040,.014)*exp(-23.*abs(knobs))*grit;
-    float rind=smoothstep(.94,1.01,optical+.063*(grit-.5));
-    vec3 bark=mix(vec3(.19,.124,.094),vec3(.58,.39,.25),stone(s*37.));
-    stoneFace=mix(stoneFace,bark*(.60+.65*grit),rind);
-    if(max(outer,-inner)<=0.){
-        float nearEdge=max(outer,-inner);
-        vec3 border=mix(bark,vec3(.78,.69,.57),step(outer,-inner));
-        stoneFace=mix(stoneFace,border,.74*smoothstep(-.019,0.,nearEdge));
-        return stoneFace+.18*vec3(.90,.83,.71)*exp(-pow(abs(inner-.013)*91.,2.))*grit;
-    }
-    // Locate the first wall crossing and refine it inside that interval.
-    float last=0.;
-    for(int i=1;i<=16;i++){
-        float h=float(i)/16.;
-        vec2 b2=boundaries(s+delta*h);
-        if(max(b2.x,-b2.y-growth)>0.) {last=h;continue;}
-        float back=h;
-        for(int j=0;j<6;j++){
-            float mid=.5*(last+back);
-            vec2 b3=boundaries(s+delta*mid);
-            if(max(b3.x,-b3.y-growth)>0.)last=mid;else back=mid;
+float deposit(vec2 q){
+    float f=front(q);
+    return f+(.058-.039*smoothstep(.02,.4,f))*(stone(q*17.)-.5)
+           +.006*(stone(q*72.)-.5);
+}
+float strata(float d,float rate,float seed){return field(vec2(d*rate,seed));}
+vec3 silica(float d,vec2 q,float cloud){
+    // Later episodes pinch out against the silica dome on the left.
+    float swell=bell(length((q+vec2(.6,.06))*vec2(3.,1.9)));
+    d+=.095*swell*bell((d-.31)*6.)+.028*(stone(q*5.)-.5);
+    float vein=stone(q*43.);
+    float t=d+.035*(cloud-.5)+.009*(vein-.5);
+    float red=smoothstep(.27,.72,strata(t,14.,24.)+.17*(cloud-.5));
+    float milk=strata(d,47.,11.);
+    float clear=strata(t,23.,3.);
+    vec3 c=mix(vec3(.021,.029,.041),vec3(.236,.047,.013),red);
+    c*=.12+1.43*clear;
+    c+=vec3(.174,.058,.013)*red*milk*milk;
+    float silk=strata(d,154.,8.);
+    float lamina=smoothstep(.54,.97,silk)*(.18+.82*milk);
+    lamina+=smoothstep(.64,.88,milk)*.57;
+    lamina+=.28*smoothstep(.69,.92,strata(d,298.,6.))*sat(1.3-225.*px);
+    c=mix(c,vec3(.91,.78,.6),sat(lamina)*(.56+.55*cloud));
+    float micro=strata(d,386.,42.);
+    float inclusions=stone(q*161.);
+    float plume=smoothstep(.44,.79,vein*.48+cloud*.35+inclusions*.17);
+    c*=.21+.93*cloud+.43*vein+.18*(micro-.5);
+    c+=vec3(.13,.093,.054)*plume*(.4+milk)*(.22+inclusions);
+    c+=vec3(.018,.016,.017)*strata(d+.009,77.,11.)*(1.-red);
+    c*=1.-.68*smoothstep(.65,.83,inclusions*.52+vein*.48);
+    return c;
+}
+// Overlapping quartz terminations. Each winning plane supplies its own normal.
+vec3 druse(vec2 p,float f,float cloud){
+    float peak=-10.,id=0.,lit=0.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 k=floor(p)+vec2(i,j);
+        float a=randCell(k);
+        vec2 v=p-k-.1-.8*vec2(a,randCell(k+35.));
+        float angle=TAU*randCell(k+4.);
+        float sector=floor((atan(v.y,v.x+1.e-7)-angle)*6./TAU+.5);
+        float b=angle+sector*TAU/6.;
+        vec2 n=vec2(cos(b),sin(b));
+        float z=.69*randCell(k+62.)-dot(v,n);
+        if(z>peak){
+            peak=z;id=a;
+            vec3 norm=normalize(vec3(n,.59+1.84*a));
+            lit=.35*max(0.,dot(norm,lightDir))+2.65*pow(max(0.,dot(norm,normalize(lightDir+vec3(0,-.55,.84)))),32.);
         }
-        vec2 wall=s+delta*back;
-        vec2 wallCoord=vec2(atan(wall.y,wall.x)*1.7,back*.25);
-        float chip=stone(wallCoord*57.);
-        bool vug=-b2.y-growth>b2.x;
-        vec3 side=vug?mix(vec3(.27,.206,.178),vec3(.86,.80,.72),chip):
-                      mix(vec3(.167,.106,.081),vec3(.47,.316,.236),chip);
-        float bounce=vug?1.-.38*smoothstep(.12,1.,back):1.;
-        return side*bounce*(.63+.21*(1.-back)+.12*wall.y);
     }
-    return ground;
+    return mix(vec3(.56,.37,.24),vec3(.82,.89,.98),cloud)*(.46+.54*id)*(.23+lit)*(.64+.83*cloud)*(.71+.72*peak);
 }
-
-void main() {
-    vec2 p = (2.0 * gl_FragCoord.xy - uResolution) / min(uResolution.x, uResolution.y);
-    // Two diagonally staggered samples soften subpixel grain and crystal boundaries.
-    vec2 offset = vec2(0.28, -0.19) * pixel();
-    vec3 rgb = (study(p - offset) + study(p + offset)) * 0.5;
-    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+vec3 geology(vec2 p){
+    vec2 q=rot(-.29)*(p-vec2(.02,.074))/vec2(1.,.84);
+    float f=deposit(q), g=stone(q*114.), cloud=stone(q*9.);
+    float outer=f+.026*(g-.5);
+    float inner=.601-f+.044*(stone(q*25.)-.5)+.012*(g-.5);
+    float d=min(outer,inner);
+    if(d>=0.){
+        vec3 c=silica(f,q,cloud);
+        vec3 bark=mix(vec3(.028,.013,.006),vec3(.46,.252,.106),g*g);
+        float rind=1.-smoothstep(.044,.056,outer+.095*(cloud-.5)+.043*(g-.5));
+        c=mix(c,bark*(.26+1.35*stone(q*39.)),rind);
+        float transmission=uLightMode==3?2.8:.83;
+        float diffuse=transmission*(.44+.87*bell(length(p-lamp)*.78));
+        c*=diffuse;
+        float line=dot(p-lamp,vec2(.83,.56));
+        float shine=(.066*bell(line*3.)+.069*smoothstep(.12,.145,line)*(1.-smoothstep(.15,.32,line)))*bell(length(p-lamp)*.94);
+        c+=vec3(.82,.923,1.)*shine*(.84+.28*g)*(1.-rind*.92);
+        c+=.18*bell(d*210.)*g;
+        float quartz=smoothstep(.465,.56,f+.075*(cloud-.5)+.027*(g-.5));
+        vec3 crystal=druse(q*52.,f,cloud);
+        crystal=mix(crystal,druse(q*113.,f,g),.36);
+        crystal+=vec3(.21,.18,.14)*smoothstep(.51,.64,f)*cloud;
+        return mix(c,crystal*(.5+smoothstep(.0,.07,inner)),quartz);
+    }
+    bool hole=inner<0.;
+    float h=0.;
+    if((hole&&inner>-.26)||(!hole&&outer>-.27)){
+        for(int i=1;i<=80;i++){
+            h=float(i)/80.;
+            vec2 w=q+slant*h;
+            // The rough fracture changes through the thickness. Fine serrations
+            // on the sawn lip do not extrude into matching vertical fins.
+            float m=deposit(w);
+            float relief=mix(stone(w*114.),g,smoothstep(.0,.1,h));
+            if(hole?m<.601+.044*(stone(w*25.+h*.43)-.5)+.012*(relief-.5):m+.026*(relief-.5)>0.){
+                if(hole)return druse(q*62.,m,cloud)*(.84-.78*h)+.034*g*(1.-h);
+                vec2 rockUV=rot(.68)*q*vec2(47.,73.); float grit=stone(rockUV);
+                float rock=stone(q*19.)*.5+.5*grit;
+                vec2 grad=vec2(stone(rockUV+vec2(.2,0)),stone(rockUV+vec2(0,.2)))-grit;
+                float key=max(0.,dot(normalize(vec3(grad*4.,.46)),lightDir));
+                return mix(vec3(.019,.009,.006),vec3(.27,.14,.065),rock*rock)*(.37+key*1.03)*(.55+g)*(.47+.86*cloud)*(1.-.86*h);
+            }
+        }
+    }
+    vec2 foot=q+slant;
+    float dist=front(foot);if(hole)dist=.60-dist;
+    float shadow=front(foot+rot(-.29)*lamp*.18);if(hole)shadow=.60-shadow;
+    float shade=(.11+.89*smoothstep(-.04,.18,-dist))*(.29+.71*smoothstep(-.13,.15,-shadow));
+    return vec3(.038,.044,.048)*(.46+.72*bell(length(p-lamp)*.74))*(.65+.45*cloud+.25*g)*shade;
+}
+// ACES fit by Krzysztof Narkowicz
+vec3 film(vec3 c){
+    c=max(c,vec3(.002));
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
+}
+void main(){
+    float a=TAU*fract(uTime/3.);
+    lamp=vec2(.95*cos(a),.48+.49*sin(a));
+    lightDir=normalize(vec3(lamp,uLightMode==2?.29:.75));
+    slant=rot(-.29)*vec2(0,.136)/vec2(1.,.84);
+    px=max(2.72/uResolution.x,2.04/uResolution.y);
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px;
+    if(uCamMode==1){p=p*.4+vec2(-.34,.2);px*=.4;}
+    vec2 o=px*vec2(.27,-.19);
+    vec3 radiance=.5*(geology(p+o)+geology(p-o));
+    if(any(isnan(radiance))||any(isinf(radiance))){fragColor=vec4(1,0,1,1);return;}
+    vec3 c=film(radiance);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1);
 }

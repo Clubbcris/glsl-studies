@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-minerals-lib-15-botryoidal-malachite-shell-cutaway
 // Study 15: Botryoidal Malachite Shell Cutaway
 // 3D mammillary shell of supergene malachite (Cu2CO3(OH)2) botryoids growing over
 // an angular fractured limonite-goethite core, opened by a museum wedge cutaway.
@@ -15,8 +16,8 @@ uniform vec2 uResolution;
 uniform float uTime;
 
 // Keep the authored phase at the 1.2-second hero frame across a three-second loop.
-float loopAngle(float rate) {
-    return 6.28318530718 * fract((uTime - 1.2) / 3.0) + 1.2 * rate;
+float loopAngle() {
+    return 6.28318530718 * ((mod(uTime,3.)/3.)-.4);
 }
 
 uniform float uOpen;
@@ -85,34 +86,25 @@ float smax(float a, float b, float k) {
     return -smin(-a, -b, k);
 }
 
-// 20 coalescing botryoidal malachite lobes forming a rich 3D mammillary shell mound
-// xyz = nucleation center, w = outer botryoidal dome radius
-const int NUM_LOBES = 20;
-const vec4 LOBES[NUM_LOBES] = vec4[NUM_LOBES](
-    // Lush intact 3D front-left and crown botryoidal domes
-    vec4(-0.46, 0.44,  0.40, 0.34),  // 0: prominent front-left velvet dome
-    vec4(-0.14, 0.64,  0.34, 0.33),  // 1: upper-front center-left dome straddling cut rim
-    vec4(-0.68, 0.28,  0.10, 0.29),  // 2: far-left lower grape
-    vec4(-0.56, 0.64, -0.02, 0.31),  // 3: upper-left shoulder dome
-    vec4(-0.24, 0.86, -0.08, 0.33),  // 4: tall crown dome
-    vec4( 0.14, 0.82, -0.18, 0.32),  // 5: crown-right dome
-    // Primary lobes bisected by the front-right museum wedge cutaway (bull's-eyes & cusps)
-    vec4( 0.24, 0.50,  0.26, 0.38),  // 6: hero sliced center-right eye
-    vec4( 0.56, 0.36,  0.04, 0.33),  // 7: right flank eye
-    vec4( 0.46, 0.62, -0.18, 0.30),  // 8: upper-right eye
-    vec4( 0.16, 0.30,  0.54, 0.27),  // 9: lower front-right sliced berry
-    // Rear & flank supporting domes for rich 3D silhouette from all angles
-    vec4(-0.44, 0.46, -0.38, 0.32),  // 10: rear-left dome
-    vec4(-0.04, 0.66, -0.44, 0.34),  // 11: rear-center dome
-    vec4( 0.38, 0.48, -0.44, 0.30),  // 12: rear-right dome
-    vec4( 0.72, 0.24, -0.22, 0.24),  // 13: far-right base berry
-    // Nested smaller mammillary pustules in dome valleys
-    vec4(-0.28, 0.28,  0.60, 0.21),  // 14: front-left lower berry
-    vec4(-0.62, 0.50,  0.28, 0.19),  // 15: left shoulder pustule
-    vec4(-0.38, 0.78,  0.18, 0.20),  // 16: upper-left crown pustule
-    vec4( 0.02, 0.96,  0.04, 0.19),  // 17: apex berry
-    vec4( 0.68, 0.46,  0.20, 0.20),  // 18: outer-right sliced pustule
-    vec4(-0.56, 0.24, -0.26, 0.24)   // 19: rear-left base berry
+// Sites on the main ridge, lower flanks, and younger satellite overgrowths
+const int NUM_LOBES=44;
+const vec4 LOBES[NUM_LOBES]=vec4[NUM_LOBES](
+ vec4(-.55,.49,.29,.306),vec4(-.29,.67,.22,.258),vec4(-.79,.31,.04,.234),
+ vec4(-.62,.63,-.11,.273),vec4(-.34,.82,-.11,.362),vec4(.01,.79,-.19,.294),
+ vec4(.207,.604,-.029,.335),vec4(.65,.394,-.101,.281),vec4(.53,.65,-.17,.213),
+ vec4(.035,.32,.45,.263),vec4(-.5,.42,-.35,.32),vec4(-.04,.66,-.44,.34),
+ vec4(.38,.48,-.44,.30),vec4(.86,.24,-.23,.22),vec4(-.35,.29,.53,.245),
+ vec4(-.72,.53,.28,.189),vec4(-.425,.873,.19,.181),vec4(-.15,.972,.02,.193),
+ vec4(.874,.39,-.085,.168),vec4(-.62,.24,-.26,.24),
+ vec4(-.545,.35,.574,.142),vec4(-.69,.276,.506,.103),vec4(-.675,.43,.53,.094),
+ vec4(-.77,.35,.407,.146),vec4(-.862,.43,.324,.083),vec4(-.246,.557,.50,.167),
+ vec4(-.248,.46,.551,.092),vec4(-.373,.624,.484,.092),vec4(-.579,.757,.227,.151),
+ vec4(-.092,.795,.225,.123),vec4(.49,.323,.025,.158),vec4(.592,.585,-.052,.139),
+ vec4(.68,.564,-.105,.106),vec4(.805,.51,-.061,.087),vec4(.087,.953,-.054,.132),
+ vec4(-.136,.233,.635,.12),
+ vec4(.405,.673,.032,.244),vec4(.163,.394,.126,.288),vec4(.049,.77,.055,.196),
+ vec4(.784,.276,-.09,.234),vec4(.39,.281,.04,.185),vec4(-.056,.572,.314,.17),
+ vec4(-.129,.355,-.065,.253),vec4(-.236,.292,.218,.246)
 );
 
 // Museum wedge cutaway removing the front-right octant/wedge of the botryoid shell:
@@ -120,14 +112,14 @@ const vec4 LOBES[NUM_LOBES] = vec4[NUM_LOBES](
 float cutPlaneA(vec3 p) {
     // Front-facing oblique cut slicing through the right-side lobes
     vec3 nA = normalize(vec3(0.18, 0.10, 0.978));
-    float offA = mix(0.10, -0.06, sat(uOpen));
+    float offA = mix(0.148, 0.012, sat(uOpen));
     return dot(p, nA) - offA;
 }
 
 float cutPlaneB(vec3 p) {
     // Right-facing oblique cut slicing down alongside the intact left domes
-    vec3 nB = normalize(vec3(0.965, 0.14, 0.22));
-    float offB = mix(0.06, -0.10, sat(uOpen));
+    vec3 nB = normalize(vec3(0.965, 0.13, 0.38));
+    float offB = mix(0.121, -0.014, sat(uOpen));
     return dot(p, nB) - offB;
 }
 
@@ -138,85 +130,40 @@ float cutawayWedge(vec3 p) {
 
 // Angular fractured dark limonite-goethite matrix pedestal & inner core beneath the malachite shell
 float mapMatrixCore(vec3 p) {
-    // Craggy multi-plane fractured base rock
-    vec3 q = p - vec3(-0.05, 0.16, -0.06);
-    float dPoly = -10.0;
-    // 7 angled fracture cleavage planes for crisp natural rock silhouette
-    dPoly = max(dPoly, dot(q, normalize(vec3( 0.85, 0.35,  0.38))) - 0.80);
-    dPoly = max(dPoly, dot(q, normalize(vec3(-0.88, 0.32,  0.35))) - 0.84);
-    dPoly = max(dPoly, dot(q, normalize(vec3( 0.12, 0.38,  0.92))) - 0.78);
-    dPoly = max(dPoly, dot(q, normalize(vec3(-0.18, 0.36, -0.91))) - 0.76);
-    dPoly = max(dPoly, dot(q, normalize(vec3( 0.58, 0.42, -0.69))) - 0.82);
-    dPoly = max(dPoly, dot(q, normalize(vec3(-0.62, 0.40, -0.67))) - 0.80);
-    dPoly = max(dPoly, q.y - (0.14 + 0.16 * exp(-dot(q.xz, q.xz) * 2.2)));
-
-    // Sharp rock chip & strata relief
-    float strata = (fbm3(p * vec3(4.5, 11.0, 4.5) + vec3(2.1, 0.5, 4.7)) - 0.5) * 0.09;
-    float chip = (vnoise3(p * 14.0 + vec3(5.3, 1.7, 8.2)) - 0.5) * 0.032;
-    float d = dPoly + strata + chip;
-
-    // Flat specimen saw-ground bottom sitting flush on y = 0
-    d = smax(d, -p.y, 0.014);
-    // Also cleanly sliced by the same lapidary wedge cutaway (recessed slightly so malachite shell reads clearly)
-    float dWedge = cutawayWedge(p) - 0.008;
-    return smax(d, dWedge, 0.010);
+    vec3 q=p-vec3(-.01,.16,-.02);
+    float side=max(abs(q.x+.12*q.z)-.872,abs(q.z-.05*q.x)-.618);
+    side=max(side,abs(q.x)*.71+abs(q.z)*.74-.817);
+    float top=q.y-.112+.072*q.x+.11*abs(q.z);
+    float fracture=abs(vnoise3(p*7.)-.51)+.42*abs(vnoise3(p*19.)-.52);
+    float d=max(side-.32*q.y,top)+.119*(fracture-.31)+.105*(vnoise3(p*3.9)-.5);
+    return max(-p.y,d);
 }
 
-// Coalesced uncut botryoidal cluster SDF with multi-scale mammillary micro-botryoids
-float mapBotryoidsRaw(vec3 p) {
-    float d = 10.0;
-    for (int i = 0; i < NUM_LOBES; i++) {
-        vec4 lb = LOBES[i];
-        float di = length(p - lb.xyz) - lb.w;
-        d = smin(d, di, 0.017);
+// Shared deposition field for exterior and polished section
+vec3 deflect(vec3 p){
+    return p+.057*(vec3(vnoise3(4.2*p),vnoise3(4.2*p+15.),vnoise3(4.2*p-7.))-.5);
+}
+float relief(vec3 p){
+    return .022*(vnoise3(p*11.)-.55)+.007*(vnoise3(p*29.)-.5)+.002*(vnoise3(p*78.)-.5);
+}
+float mapBotryoidsRaw(vec3 p){
+    vec3 q=deflect(p);
+    float d=10.;
+    for(int i=0;i<NUM_LOBES;i++){
+        vec4 b=LOBES[i];
+        d=smin(d,length(q-b.xyz)-b.w,.022);
     }
-    // Secondary micro-botryoidal "grape-skin" blister clusters budding across domes
-    float blister = pow(sat(vnoise3(p * 14.5 + vec3(2.4, 5.1, 7.8))), 2.2) * 0.015;
-    float und = (vnoise3(p * 6.8 + vec3(1.3, 4.2, 2.8)) - 0.5) * 0.012;
-    float micro = (vnoise3(p * 42.0) - 0.5) * 0.0022;
-    return smax(d - blister + und + micro, 0.015 - p.y, 0.018);
+    return max(d+relief(p),.012-p.y);
 }
-
-// Full specimen SDF: vec2(dist, matId)
-// matId:
-//   1.0 = natural velvety botryoidal malachite outer domes
-//   2.0 = polished lapidary cutaway cross-section (concentric bands & radial silk)
-//   3.0 = fractured dark limonite/goethite host rock core & base
-vec2 mapScene(vec3 p) {
-    float bound = length(p - vec3(-0.02, 0.48, 0.0)) - 1.48;
-    if (bound > 0.95) return vec2(bound, 1.0);
-
-    float dRaw = mapBotryoidsRaw(p);
-    float dWedge = cutawayWedge(p);
-
-    // Beveled lapidary wedge cutaway on the malachite shell
-    float dMalachite = smax(dRaw, dWedge, 0.011);
-
-    // Inner host matrix core & base
-    float dMat = mapMatrixCore(p);
-
-    // Malachite shell coats over the dark matrix core: where matrix pokes up into the bottom/core,
-    // keep matrix solid and let the malachite shell sit cleanly atop it.
-    float dFinal = dMalachite;
-    float matId = 1.0;
-
-    if (dMat < dFinal) {
-        dFinal = dMat;
-        matId = 3.0;
-    } else {
-        // Classify polished wedge cut faces vs uncut natural velvety domes
-        if (dWedge > dRaw - 0.0065) {
-            matId = 2.0;
-        } else {
-            matId = 1.0;
-        }
-    }
-
-    return vec2(dFinal, matId);
+vec2 mapScene(vec3 p){
+    float wedge=cutawayWedge(p);
+    float raw=mapBotryoidsRaw(p);
+    float rock=mapMatrixCore(p);
+    float d=smax(min(raw,rock),wedge,.008);
+    return vec2(d,rock<.001 && (rock<raw || wedge>raw) ? 3. : wedge>raw-.002 ? 2.:1.);
 }
-
-float mapDist(vec3 p) {
-    return mapScene(p).x;
+float mapDist(vec3 p){
+    return smax(min(mapBotryoidsRaw(p),mapMatrixCore(p)),cutawayWedge(p),.008);
 }
 
 // Unit-sign tetrahedral SDF normal (Inigo Quilez)
@@ -253,7 +200,7 @@ vec2 trace(vec3 ro, vec3 rd, float maxT) {
             return vec2(t, h.y);
         }
         tPrev = t;
-        t += clamp(h.x * 0.70, 0.00016, 0.24);
+        t += clamp(h.x * 0.52, 0.00016, 0.24);
         if (t > maxT) break;
     }
     return vec2(maxT, -1.0);
@@ -285,7 +232,7 @@ float calcAO(vec3 p, vec3 n) {
 
 // Smooth studio light/inspection motion so anisotropic silky chatoyancy glides visibly across rings
 float inspectAngle() {
-    return 0.65 * sin(loopAngle(1.25));
+    return 0.79 * sin(loopAngle());
 }
 
 void getLightRig(vec3 p, out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 rimDir, out vec3 rimCol) {
@@ -301,21 +248,21 @@ void getLightRig(vec3 p, out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out
         keyDir  = normalize(vec3(-3.6, 0.88, 1.25 + 0.7 * sw));
         keyCol  = vec3(1.80, 1.68, 1.48);
         fillDir = normalize(vec3(2.6, 1.1, 1.3));
-        fillCol = vec3(0.15, 0.19, 0.21);
+        fillCol = vec3(0.24, 0.29, 0.31);
         rimDir  = normalize(vec3(1.1, 1.0, -2.9));
         rimCol  = vec3(0.38, 0.46, 0.50);
     } else if (uLightMode == 3) {
         keyDir  = normalize(vec3(-0.8 + 0.7 * sw, 1.45, -3.5));
         keyCol  = vec3(1.98, 1.88, 1.68);
         fillDir = normalize(vec3(-1.3, 1.8, 2.6));
-        fillCol = vec3(0.22, 0.26, 0.26);
+        fillCol = vec3(0.36, 0.41, 0.41);
         rimDir  = normalize(vec3(2.3, 1.4, -2.4));
         rimCol  = vec3(1.15, 1.38, 1.36);
     } else {
-        keyDir  = normalize(vec3(-1.6 + 1.35 * sw, 3.05, 2.45 - 0.55 * sw) - p * 0.15);
+        keyDir  = normalize(vec3(-.23 + 1.82 * sw, 2.35, 3.8 - 0.55 * sw) - p * 0.15);
         keyCol  = vec3(1.42, 1.36, 1.24);
         fillDir = normalize(vec3(2.9, 1.65, 0.95));
-        fillCol = vec3(0.25, 0.34, 0.36);
+        fillCol = vec3(0.16, 0.22, 0.23);
         rimDir  = normalize(vec3(-0.9, 2.1, -3.0));
         rimCol  = vec3(0.62, 0.72, 0.74);
     }
@@ -391,21 +338,10 @@ float orenNayar(vec3 n, vec3 v, vec3 l, float rough) {
 }
 
 // Authentic botryoidal malachite growth-front field:
-// Weighted Voronoi accretion across all 20 nucleation centers with organic diffusion warp
+// Weighted Voronoi accretion across all 44 nucleation centers with organic diffusion warp
 void evalMalachiteGrowth(vec3 p, out float gBest, out float suture, out vec3 winCtr, out float winId) {
-    // Multi-scale organic warp so bands flow naturally like real Katanga malachite
-    vec3 warp1 = vec3(
-        fbm3(p * 3.8 + vec3(3.1, 7.4, 1.9)) - 0.5,
-        fbm3(p * 3.8 + vec3(11.7, 2.3, 8.6)) - 0.5,
-        fbm3(p * 3.8 + vec3(6.4, 14.2, 5.1)) - 0.5
-    ) * 0.048;
-    vec3 warp2 = vec3(
-        vnoise3(p * 13.0 + vec3(1.2, 5.8, 9.4)) - 0.5,
-        vnoise3(p * 13.0 + vec3(8.5, 2.1, 3.7)) - 0.5,
-        vnoise3(p * 13.0 + vec3(4.9, 11.3, 6.2)) - 0.5
-    ) * 0.011;
-    vec3 pw = p + warp1 + warp2;
-
+    vec3 pw=deflect(p);
+    float united=10.;
     float d1 = 10.0;
     float d2 = 10.0;
     winCtr = LOBES[0].xyz;
@@ -414,6 +350,7 @@ void evalMalachiteGrowth(vec3 p, out float gBest, out float suture, out vec3 win
     for (int i = 0; i < NUM_LOBES; i++) {
         vec4 lb = LOBES[i];
         float gi = length(pw - lb.xyz) - lb.w;
+        united=smin(united,gi,.022);
         if (gi < d1) {
             d2 = d1;
             d1 = gi;
@@ -425,65 +362,39 @@ void evalMalachiteGrowth(vec3 p, out float gBest, out float suture, out vec3 win
     }
 
     // Crisp scalloped shell accretion contour (small fillet preserves sharp fortification cusps)
-    gBest = smin(d1, d2, 0.0085);
+    gBest = united+relief(p);
     suture = 1.0 - smoothstep(0.001, 0.022, d2 - d1);
 }
 
-// Deep, jewel-like Congolese malachite banding palette (razor-crisp Liesegang rings + radiating needles)
-vec3 malachiteBandColor(float g, float radialFiber, float fineNeedle, float suture, float winId, out float bandSilky) {
-    float phase = -g * 39.0 + 0.25 * sin(winId * 2.7);
-
-    // Crisp rhythmic chemical-precipitation pulses (sharp step-edges between velvet-black & bright bands!)
-    float wSlow = 0.5 + 0.5 * sin(phase * 0.85 + 1.05 * sin(phase * 0.42));
-    float wMed  = 0.5 + 0.5 * sin(phase * 2.25 + 1.30 * cos(phase * 0.68));
-    float wFine = 0.5 + 0.5 * sin(phase * 7.20 + 0.85 * sin(phase * 2.1));
-    float wMicro = 0.5 + 0.5 * sin(phase * 16.5 + 0.5 * sin(phase * 5.0));
-
-    // Authentic Katanga malachite mineral stops (linear RGB, deep emerald-black to luminous mint-turquoise)
-    vec3 colObsidianGreen = vec3(0.002, 0.014, 0.007);
-    vec3 colDeepForest    = vec3(0.007, 0.072, 0.032);
-    vec3 colEmerald       = vec3(0.019, 0.195, 0.082);
-    vec3 colJadeTurq      = vec3(0.042, 0.315, 0.162);
-    vec3 colMintRibbon    = vec3(0.205, 0.520, 0.300);
-
-    // Crisp geological step boundaries (sharper smoothsteps -> vivid banded stratification!)
-    float darkZone   = smoothstep(0.28, 0.46, wSlow);
-    float vividZone  = smoothstep(0.46, 0.68, wMed) * (0.28 + 0.72 * darkZone);
-    float mintRibbon = smoothstep(0.82, 0.91, wMed) * smoothstep(0.32, 0.65, wSlow);
-
-    vec3 col = mix(colObsidianGreen, colDeepForest, smoothstep(0.14, 0.34, wSlow));
-    col = mix(col, colEmerald, darkZone * 0.88);
-    col = mix(col, colJadeTurq, vividZone * 0.82);
-    col = mix(col, colMintRibbon, mintRibbon * 0.90);
-
-    // Razor-sharp Liesegang concentric dark-velvet growth hairlines & micro-laminae
-    float darkHair = smoothstep(0.80, 0.94, 1.0 - wFine);
-    float fineStep = smoothstep(0.76, 0.95, 1.0 - wMicro);
-    col *= (1.0 - 0.68 * darkHair) * (1.0 - 0.24 * fineStep);
-
-    // Crisp pale-mint inner accretion collar right beneath the dark velvety botryoidal skin
-    float innerCollar = exp(-sq((g + 0.022) / 0.0095));
-    col = mix(col, colMintRibbon * 0.92, 0.64 * innerCollar);
-    float outerCrust = smoothstep(-0.011, 0.001, g);
-    col = mix(col, colObsidianGreen * 1.25, 0.84 * outerCrust);
-
-    // Crisp radiating acicular crystal needle sprays crossing perpendicular to the concentric bands!
-    float needleMod = (0.76 + 0.44 * radialFiber) * (0.88 + 0.24 * fineNeedle);
-    col *= needleMod;
-
-    // Polygonal impingement cusp suture darkening with crisp crystalline contact seam
-    col = mix(col, colObsidianGreen * 1.05, 0.66 * suture);
-
-    bandSilky = sat(0.28 + 0.52 * vividZone + 0.36 * mintRibbon) * (0.72 + 0.46 * fineNeedle);
+// Unequal pulses of mineral deposition shared by adjacent growth fronts.
+float pulse(float x){
+    float i=floor(x);
+    return mix(hash12(vec2(i,17.)),hash12(vec2(i+1.,17.)),smoothstep(.16,.84,fract(x)));
+}
+vec3 malachiteBandColor(float g,float bundle,float needle,float seam,float id,out float silk){
+    float z=-g;
+    float a=pulse(23.*z+4.4);
+    float b=pulse(83.*z+27.);
+    float c=pulse(202.*z+11.);
+    float f=pulse(369.*z);
+    float density=.34*a+.28*b+.25*c+.13*f+.035*(bundle-.5)-.065;
+    density+=.052*(pulse(9.*z+id)-.5)*smoothstep(.035,.23,z);
+    vec3 col=mix(vec3(.001,.009,.005),vec3(.004,.091,.042),smoothstep(.22,.56,density));
+    col=mix(col,vec3(.042,.295,.153),smoothstep(.50,.66,density));
+    col=mix(col,vec3(.25,.58,.334),smoothstep(.65,.77,density));
+    col*=.59+.43*needle+.39*bundle;
+    col*=1.-.68*smoothstep(.65,.89,f);
+    col=mix(col,vec3(.27,.56,.31),.57*smoothstep(.75,.93,c));
+    col*=1.-.53*seam;
+    silk=smoothstep(.22,.73,density)*(.54+.82*needle);
     return col;
 }
-
 vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
     vec3 v = -rd;
     vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
     getLightRig(p, keyDir, keyCol, fillDir, fillCol, rimDir, rimCol);
 
-    float sh = softShadow(p + n * 0.014, keyDir, 3.2);
+    float sh = softShadow(p + n * 0.009, keyDir, 3.2);
     float ao = calcAO(p, n);
 
     float ndl = max(dot(n, keyDir), 0.0);
@@ -500,7 +411,7 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
         evalMalachiteGrowth(p, gBest, suture, winCtr, winId);
 
         // Local radial acicular fibre tangent radiating from winning nucleation center
-        vec3 radVec = p - winCtr;
+        vec3 radVec = deflect(p) - winCtr;
         float radLen = max(length(radVec), 1e-4);
         vec3 radDir = radVec / radLen;
         vec3 tanRaw = radDir - n * dot(radDir, n);
@@ -508,27 +419,12 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
         vec3 fibreT = (tanLen > 1e-3) ? (tanRaw / tanLen) : normalize(cross(n, vec3(0.0, 1.0, 0.01)));
         vec3 fibreB = cross(n, fibreT);
 
-        // Build local cut-plane basis for razor-crisp anti-aliased radial acicular needle sprays!
-        vec3 uAx = normalize(cross(n, vec3(0.0, 1.0, 0.05)));
-        vec3 vAx = cross(n, uAx);
-        vec2 rel2 = vec2(dot(radVec, uAx), dot(radVec, vAx));
-        float theta = atan(rel2.y, rel2.x + 1e-7);
-        float fw = min(length(fwidth(rel2)) / max(radLen, 0.025) * 56.0, 3.0);
-        float fiberRes = 1.0 - smoothstep(0.65, 2.4, fw);
-        float fineRes  = 1.0 - smoothstep(0.30, 1.35, fw);
-
-        // Multi-scale radiating crystal sprays (bundles + hair-fine acicular needles)
-        float radialFiber = mix(0.5,
-            0.52 * vnoise3(vec3(cos(theta) * 34.0, sin(theta) * 34.0, radLen * 14.0 + winId * 5.0)) +
-            0.48 * (0.5 + 0.5 * sin(theta * 54.0 + winId * 4.1 + 1.4 * vnoise3(p * 22.0))),
-            fiberRes);
-        float fineNeedle = mix(0.5,
-            0.55 * (0.5 + 0.5 * sin(theta * 145.0 + winId * 7.3 + 0.8 * sin(theta * 23.0))) +
-            0.45 * vnoise3(vec3(cos(theta) * 90.0, sin(theta) * 90.0, radLen * 28.0)),
-            fineRes);
+        // Fibres fixed to the volume, continuous over the bevel.
+        float radialFiber=vnoise3(radDir*35.+p*4.);
+        float fineNeedle=mix(.5,vnoise3(radDir*119.+p*9.),smoothstep(.04,.23,radLen));
 
         float bandSilky;
-        vec3 albedo = malachiteBandColor(gBest, radialFiber, fineNeedle, suture, winId, bandSilky);
+        vec3 albedo = malachiteBandColor(gBest+.0016*(fbm3(p*85.)-.5), radialFiber, fineNeedle, suture, winId, bandSilky);
 
         // Crisp lapidary polish micro-normal (subtle differential polish hardness across bands + radial sprays)
         float bandGroove = cos(-gBest * 39.0) * 0.008;
@@ -561,14 +457,14 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
         if (uLightMode == 3) hemi *= 0.52;
 
         vec3 diff = albedo * (keyCol * ndl * sh * 1.10 + fillCol * ndf * 0.50 + rimCol * ndr * 0.34 + hemi);
-        vec3 chatoyancy = silkyTint * bandSilky * (
+        vec3 chatoyancy = silkyTint * .36 * bandSilky * (
             keyCol * (silkyBroad * 0.65 + silkySharp * 0.70) +
             fillCol * silkyFill * 0.32
         );
 
-        // High-gloss lapidary Fresnel clearcoat (malachite n ≈ 1.80 -> F0 ≈ 0.082)
+        // High-gloss lapidary Fresnel clearcoat (malachite n ≈ 1.80 -> effective F0 = 0.056)
         float cosI = sat(dot(nPol, v));
-        float F = 0.082 + 0.918 * pow(max(1.0 - cosI, 1e-5), 5.0);
+        float F = 0.056 + 0.944 * pow(max(1.0 - cosI, 1e-5), 5.0);
         float roughCoat = 0.032 + 0.032 * suture;
         vec3 refl = reflect(rd, nPol);
         vec3 env = studioSky(refl, p, roughCoat) * (0.48 + 0.52 * sh);
@@ -578,6 +474,10 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
         float specRim  = ggxSpec(nPol, v, rimDir, 0.065);
         vec3 specDirect = keyCol * specKey * 1.10 + fillCol * specFill * 0.34 + rimCol * specRim * (uLightMode == 3 ? 1.55 : 0.52);
 
+        // Narrow softbox in the front wall, reflected across the return face
+        float sw=inspectAngle();
+        float strip=exp(-sq((refl.z+.46+.31*sw+.17*p.x+.24*p.y)/.102));
+        env+=vec3(.85,.96,1.)*strip*smoothstep(.52,.85,refl.x)*(.21+.79*smoothstep(.18,.92,p.y));
         vec3 col = ao * (diff + chatoyancy) * (1.0 - 0.36 * F) + F * (env * 1.05 + specDirect);
         return max(col, vec3(0.0));
     }
@@ -604,15 +504,16 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
             vnoise3(p * 240.0 + vec3(1.0, 0.0, 0.0)) - 0.5,
             vnoise3(p * 240.0 + vec3(0.0, 1.0, 0.0)) - 0.5,
             vnoise3(p * 240.0 + vec3(0.0, 0.0, 1.0)) - 0.5
-        ) * 0.048);
+        ) * 0.14);
 
         // Classic malachite velvet optics: rich dark pine-emerald facing straight down needle tips,
         // blooming into luminous silky emerald-jade velvet sheen along curved dome grazing horizons!
         float grazing = pow(max(1.0 - ndv, 1e-4), 1.85);
         float velvetSheen = pow(max(1.0 - ndv, 1e-4), 2.7);
-        float skinVar = fbm3(p * 6.2);
+        float skinVar=smoothstep(.29,.69,fbm3(7.2*p)*.925+.075*druse1);
+        float bloom=smoothstep(.54,.73,fbm3(p*25.)*.66+.34*druse1);
 
-        vec3 coreVelvet  = mix(vec3(0.004, 0.036, 0.017), vec3(0.012, 0.088, 0.040), skinVar);
+        vec3 coreVelvet  = mix(vec3(0.001, 0.011, 0.006), vec3(0.009, 0.102, 0.04), skinVar);
         vec3 sheenVelvet = mix(vec3(0.038, 0.285, 0.132), vec3(0.125, 0.465, 0.235), skinVar);
         vec3 albedo = mix(coreVelvet, sheenVelvet, 0.52 * grazing);
 
@@ -646,8 +547,8 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
         vec3 col = ao * (
             albedo * (keyCol * diffKey * 1.22 + fillCol * ndf * 0.52 + rimCol * ndr * 0.34 + hemi) +
             velvetRim
-        ) + specTint * keyCol * (specBroad * 0.18 + specSparkle * 0.35);
-        return max(col, vec3(0.0));
+        ) + specTint * keyCol * (specBroad * 0.21 + specSparkle * 0.35);
+        return max(col*(.72+.38*druse2+.77*bloom),vec3(0.));
     }
 
     // ------------------------------------------------------------------
@@ -674,15 +575,15 @@ vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float t, float matId) {
     ) * (onMatrixCut ? 0.11 : 0.30));
 
     // Angular dark-ochre / chocolate-goethite breccia clasts
-    vec3 clastDark = vec3(0.036, 0.026, 0.020);
-    vec3 clastRust = vec3(0.145, 0.082, 0.044);
-    vec3 clastOchre = vec3(0.195, 0.125, 0.064);
+    vec3 clastDark = vec3(0.012, 0.010, 0.009);
+    vec3 clastRust = vec3(0.081, 0.047, 0.026);
+    vec3 clastOchre = vec3(0.218, 0.143, 0.074);
     vec3 rockCol = mix(clastDark, clastRust, smoothstep(0.28, 0.68, mVar));
-    rockCol = mix(rockCol, clastOchre, smoothstep(0.55, 0.85, mClast) * 0.55);
-    rockCol *= (0.76 + 0.38 * mFine) * (0.90 + 0.20 * mMicro) * (1.0 - 0.52 * mCrack);
+    rockCol = mix(rockCol, clastOchre, smoothstep(0.51, 0.69, mClast) * 0.55);
+    rockCol *= (0.33 + 1.05 * mFine) * (0.56 + 0.68 * mMicro) * (1.0 - 0.52 * mCrack);
     // Crisp turquoise chrysocolla & bright emerald malachite feeder veinlets!
-    rockCol = mix(rockCol, vec3(0.030, 0.210, 0.195), 0.58 * chrysPatch);
-    rockCol = mix(rockCol, vec3(0.025, 0.240, 0.105), 0.72 * cuVein);
+    rockCol = mix(rockCol, vec3(0.030, 0.210, 0.195), 0.34 * chrysPatch);
+    rockCol = mix(rockCol, vec3(0.025, 0.240, 0.105), 0.32 * cuVein * smoothstep(.24,.69,mFine));
 
     if (uLightMode == 1) {
         float l = dot(rockCol, vec3(0.2126, 0.7152, 0.0722));
@@ -706,23 +607,24 @@ vec3 shadeBench(vec3 p, vec3 rd) {
     float grain = hash12(floor(p.xz * 260.0)) - 0.5;
     float slate = fbm3(vec3(p.xz * 2.2, 1.7));
     vec3 baseCol = (uLightMode == 1)
-        ? vec3(0.21 + 0.03 * slate) * (1.0 + 0.015 * grain)
-        : mix(vec3(0.130, 0.138, 0.144), vec3(0.180, 0.188, 0.192), slate) * (1.0 + 0.015 * grain);
+        ? vec3(0.028 + 0.036 * slate) * (1.0 + 0.015 * grain)
+        : mix(vec3(0.028, 0.027, 0.026), vec3(0.068, 0.066, 0.064), slate) * (1.0 + 0.015 * grain);
 
-    float contact = smoothstep(0.58, 1.15, length(p.xz - vec2(-0.05, -0.05)));
+    float foot=mapDist(p+vec3(0.,.035,0.));
+    float contact = smoothstep(.0,.46,max(0.,foot));
     float raySh = softShadow(p + vec3(0.0, 0.010, 0.0), keyDir, 3.2);
-    float sh = min(0.20 + 0.80 * contact, 0.24 + 0.76 * raySh);
+    float sh = min(0.035 + 0.965 * contact, 0.24 + 0.76 * raySh);
 
     float r2 = dot(p.xz - vec2(-0.06, 0.06), p.xz - vec2(-0.06, 0.06));
     float pool = 0.45 + 0.62 * exp(-0.19 * r2);
 
     vec3 n = vec3(0.0, 1.0, 0.0);
-    float spec = ggxSpec(n, -rd, keyDir, 0.54) * sh * 0.11;
-    vec3 env = studioSky(reflect(rd, n), p, 0.62) * 0.036 * sh;
+    float spec = ggxSpec(n, -rd, keyDir, 0.54) * sh * 0.018;
+    vec3 env = studioSky(reflect(rd, n), p, 0.62) * 0.017 * sh;
 
-    vec3 col = baseCol * (0.28 + 0.72 * sh) * pool * (uLightMode == 3 ? 0.58 : 1.0) + keyCol * spec + env;
+    vec3 col = baseCol * (0.13 + 0.87 * sh) * pool * (uLightMode == 3 ? 0.58 : 1.0) + keyCol * spec + env;
     float fog = smoothstep(5.0, 15.0, length(p.xz));
-    vec3 bg = (uLightMode == 1) ? vec3(0.10) : vec3(0.064, 0.074, 0.078);
+    vec3 bg = (uLightMode == 1) ? vec3(0.012) : vec3(0.011, 0.012, 0.014);
     return mix(col, bg, fog);
 }
 
@@ -739,18 +641,18 @@ vec3 acesToneMap(vec3 x) {
 vec3 render(vec2 offset) {
     vec3 eye, at;
     float focal;
-    float camSway = 0.18 * sin(loopAngle(1.15));
+    float camSway=sin(loopAngle());
     if (uCamMode == 1) {
         // ~2.5x macro right across the beveled wedge rim: intact velvet domes on left,
         // concentric bull's-eye bands, cusp sutures & silky radial fibres on right!
-        eye   = vec3(0.56 + 0.08 * camSway, 1.06, 1.44);
-        at    = vec3(-0.08, 0.56, 0.16);
-        focal = 3.25;
+        eye   = vec3(0.81 + 0.17 * camSway, 1.06, 1.44);
+        at    = vec3(.061, .585, .134);
+        focal = 3.66;
     } else {
         // Hero 3/4 view showcasing BOTH lush bulbous 3D botryoids (left/top) AND wedge cutaway (front-right)
-        eye   = vec3(0.86 + 0.34 * camSway, 1.54, 2.38 - 0.12 * camSway);
-        at    = vec3(-0.04, 0.44, -0.02);
-        focal = 2.42;
+        eye   = vec3(1.27 + .5 * camSway, 1.31+.09*cos(loopAngle()), 2.46 - .25 * camSway);
+        at    = vec3(.052, .514, .02);
+        focal = 3.03;
     }
 
     vec3 fwd = normalize(at - eye);
@@ -766,7 +668,7 @@ vec3 render(vec2 offset) {
 
     if (hit.y < 0.0) {
         if (groundT >= FAR) {
-            return (uLightMode == 1) ? vec3(0.10) : vec3(0.064, 0.074, 0.078);
+            return (uLightMode == 1) ? vec3(0.012) : vec3(0.011, 0.012, 0.014);
         }
         return shadeBench(eye + rd * groundT, rd);
     }

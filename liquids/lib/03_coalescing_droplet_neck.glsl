@@ -4,6 +4,9 @@
 // Coalescing sessile droplets on a brushed, ruled copper-alloy surface.
 // uResolution in framebuffer pixels. Optional uTime in seconds; zero shows an intermediate stage.
 precision highp float;
+precision highp int;
+uniform int uLightMode, uCamMode;
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
 uniform vec2 uResolution;
 uniform float uTime;
 out vec4 fragColor;
@@ -38,108 +41,148 @@ vec2 screen() { return (gl_FragCoord.xy-.5*uResolution)*pixel(); }
 
 float inside(float d) { return 1.0-smoothstep(-.65*pixel(),.65*pixel(),d); }
 
-vec3 studio(vec3 r) {
-    // Softboxes, a dark flag and a warm bounce card seen in specular reflection.
-    vec3 c=mix(vec3(.067,.083,.096),vec3(.44,.57,.67),smoothstep(-.5,.85,r.y));
-    float left=dot(r,normalize(vec3(-.64,.72,.23)));
-    float back=dot(r,normalize(vec3(.41,.43,-.80)));
-    c+=vec3(.94,1.02,1.06)*smoothstep(.82,.90,left);
-    c+=vec3(1.01,.79,.51)*smoothstep(.92,.975,back);
-    c*=1.0-.66*smoothstep(.89,.97,dot(r,normalize(vec3(.89,.24,.30))));
+// Revolve a smooth envelope of two circular sections about the horizontal
+// axis. Slice at y=0. Fit the scale and centroid to integrated cap segments.
+float scale,center,d,k,b;
+void setup(){
+    float t=.5-.5*cos(6.283185307*(fract(uTime/3.)-.25));
+    d=.827*(1.-t);
+    k=.005+.172*t;
+    b=.36+.08*t;
+    scale=1.0003873+t*(-.11470539+t*(.16470772+t*(-.06076521+t*(.14871299+t*(-.35784743+t*.1559251)))));
+    center=-.13281961+t*(.2833689+t*(-.21975729+t*(.00424464+t*(.2646457+t*(-.28002493+t*.08029996)))));
+}
+vec4 field(vec3 p){
+    p=p/scale+vec3(center,.065,0);
+    float diff=2.*p.x*d+b*b-.1936;
+    float h=sqrt(diff*diff+k*k);
+    float f=dot(p,p)+.25*d*d-.5*(.1936+b*b+h);
+    return vec4(p.x-.5*d*diff/h,p.yz,f*scale);
+}
+float sdf(vec3 p){
+    vec4 v=field(p);
+    return v.w/(.50+sqrt(.25+max(v.w/scale,0.)));
+}
+float panel(vec3 r,vec3 a,vec2 size,float blur){
+    a=normalize(a);
+    vec3 u=normalize(cross(vec3(0,1,0),a));
+    vec2 q=abs(vec2(dot(u,r),dot(cross(a,u),r)))/max(.01,dot(r,a))-size;
+    return (1.-smoothstep(-blur,blur,max(q.x,q.y)))*smoothstep(.1,.4,dot(a,r));
+}
+vec3 room(vec3 r){
+    vec3 c=mix(vec3(.012,.019,.034),vec3(.26,.45,.69),smoothstep(.04,.98,r.y));
+    vec3 key=uLightMode==2?vec3(-1,.21,.12):uLightMode==3?vec3(-.22,.48,-1):vec3(-.85,1,.23);
+    c+=vec3(25,34,46)*panel(r,key,vec2(.116,.53),.046);
+    c+=vec3(6,10,14)*panel(r,key+vec3(.27,0,.45),vec2(.026,.48),.025);
+    c+=vec3(18,12,7)*panel(r,vec3(.83,.44,-.69),vec2(.33,.068),.034);
+    c+=vec3(1.6,2.9,4.6)*panel(r,vec3(-.1,.24,-1),vec2(.85,.038),.045);
+    return mix(vec3(.19,.072,.029),c,smoothstep(-.25,.01,r.y));
+}
+float px;
+vec3 plate(vec2 p,vec3 ray,bool wet){
+    vec2 q=mat2(.928,-.373,.373,.928)*p;
+    float age=fbm(q*3.8);
+    float grain=noise2(q*vec2(7,350))-.5;
+    float brush=noise2(q*vec2(3,95))-.5;
+    float pits=noise2(q*417.)-.5;
+    float slope=grain*.078+brush*.052+pits*.025;
+    vec3 metal=mix(vec3(.91,.445,.255),vec3(.26,.19,.146),smoothstep(.49,.97,age));
+    vec3 r=reflect(ray,normalize(vec3(slope*.3,1,slope)));
+    float fan=gauss((r.x+.12+.24*p.x)/.31);
+    float glow=gauss((p.x+.46+.38*p.y)/.58)*gauss((p.y+.34+slope*2.)/.77);
+    if(uLightMode==3)glow=gauss(p.x/.53)*gauss((p.y+.95+slope*2.)/.86);
+    if(uLightMode==2)glow=gauss((p.x+.85)/.39)*gauss((p.y+slope*2.)/1.1);
+    vec3 c=metal*(.032+.28*glow+.046*fan+.042*age);
+    c+=vec3(.14,.20,.28)*gauss((p.x+.73)/.64)*smoothstep(.25,1.4,-p.y);
+    float scuff=0.;
+    for(int j=0;j<3;j++){
+        vec2 xy=mat2(.85,.527,-.527,.85)*q;
+        q=xy;
+        float row=floor(xy.y*32.);
+        float w=abs(fract(xy.y*32.)-.23-.54*hash(vec2(row,8.)));
+        scuff+=smoothstep(.74,.96,noise2(vec2(xy.x*6.,row)))*gauss(w/(.017+px*25.));
+    }
+    scuff*=.135;
+    q=mat2(.928,-.373,.373,.928)*p;
+    c*=1.+.33*grain+.19*brush+.32*pits+scuff;
+    c+=vec3(.13,.095,.069)*scuff;
+    float i=floor(q.x/.13+.5);
+    float len=mod(i,5.)<.5?.26:.125;
+    float cut=min(abs(q.y+.056)-.003,max(abs(q.x-.13*i)-.003,abs(q.y+.056-.5*len)-.5*len));
+    float aa=px*(1.+.8*abs(p.y));
+    c*=.085+.915*smoothstep(-aa,aa,cut);
+    c+=metal*.26*gauss((cut-.0018)/(.001+aa))*.0017/(aa+.001);
+    float foot=sdf(vec3(p.x,0,p.y));
+    vec2 offset=uLightMode==3?vec2(.04,.18):uLightMode==2?vec2(.22,-.03):vec2(.111,.045);
+    float shade=sdf(vec3(p.x-offset.x,0,p.y-offset.y));
+    c*=.31+.69*smoothstep(-.09,.15,shade);
+    c*=1.-.83*gauss(foot/.019);
+    c+=metal*c*4.*(gauss((shade+.027)/.031)+.54*gauss((shade+.022)/.009))*smoothstep(.0,.074,foot);
+    if(wet){
+        vec3 n=normalize(field(vec3(p.x,.25,p.y)).xyz);
+        float focus=gauss((n.x-.39)/.36)*gauss((n.z-.26)/.52);
+        c+=metal*(.39*focus+.016)*(1.+.23*grain)*smoothstep(-.003,.007,cut);
+    }
     return c;
 }
-
-vec3 cameraRay(vec2 uv,vec3 eye,vec3 target,float scale) {
-    vec3 f=normalize(target-eye), right=normalize(cross(f,vec3(0,1,0)));
-    return normalize(f+scale*(right*uv.x+cross(right,f)*uv.y));
-}
-
-vec4 finish(vec3 color) {
-    return vec4(clamp(color,0.0,1.0),1.0);
-}
-
-float liquid(vec3 p,float stage) {
-    // Two unequal spherical caps approach. The growing bridge first widens at
-    // the contact line and then rises between their upper surfaces.
-    vec3 a=vec3(-.378+.23*stage,-.098+.095*stage,.027);
-    vec3 b=vec3(.373-.26*stage,-.083+.084*stage,-.022);
-    float dA=length(p-a)-(.429-.007*stage);
-    float dB=length(p-b)-(.347+.015*stage);
-    float blend=.047+.275*stage;
-    float t=clamp(.5+.5*(dB-dA)/blend,0.0,1.0);
-    return mix(dB,dA,t)-blend*t*(1.0-t);
-}
-vec3 waterNormal(vec3 p,float stage) {
-    vec2 e=vec2(.00065,0);
-    return normalize(vec3(liquid(p+e.xyy,stage)-liquid(p-e.xyy,stage),
-                          liquid(p+e.yxy,stage)-liquid(p-e.yxy,stage),
-                          liquid(p+e.yyx,stage)-liquid(p-e.yyx,stage)));
-}
-vec3 plate(vec2 p,float stage) {
-    float milling=fbm(p*vec2(4.1,103.0)), patina=fbm(p*4.2);
-    vec3 col=mix(vec3(.385,.262,.191),vec3(.685,.508,.364),.18+.45*milling+.35*patina);
-    // Etched major/minor divisions supply scale and a feature to refract.
-    float mark=floor(p.x/.148+.50);
-    float tick=abs(p.x-.148*mark);
-    float height=(mod(mark,5.0)<.1)?.228:.112;
-    float line=max(tick-.0027,abs(p.y+.042-height*.5)-height*.5);
-    float rule=abs(p.y+.042)-.0026;
-    float engraving=min(line,rule);
-    col*=1.0-.57*inside(engraving);
-    col+=vec3(.065,.053,.037)*exp(-abs(engraving-.004)*290.0);
-    float footprint=liquid(vec3(p.x,.0,p.y),stage);
-    float shadow=liquid(vec3(p.x-.042,0,p.y+.028),stage);
-    col*=1.0-.16*exp(-abs(shadow)*12.0)-.36*exp(-abs(footprint)*63.0);
-    float contactLight=gauss((footprint-.018)/.010)*smoothstep(-.20,.48,p.x+.69*p.y);
-    col+=vec3(.18,.146,.092)*contactLight;
-    return col;
-}
-vec3 renderDrop(vec2 uv,float stage) {
-    vec3 eye=vec3(.32,1.30,3.22);
-    vec3 ray=cameraRay(uv,eye,vec3(-.035,.16,0),.274);
-    float floorT=-eye.y/min(ray.y,-.01);
-    vec3 floorP=eye+ray*floorT;
-    float t=max(0.0,length(eye)-1.04);
-    for(int i=0;i<68;i++){
-        float d=liquid(eye+ray*t,stage);
-        if(d<.0005 || t>=floorT) break;
-        t+=max(d*.90,.0004);
+// Specular return from the plate, filtered over its brushed microfacets.
+vec3 bounce(vec3 p,vec3 dir){
+    dir.y=-dir.y;
+    float t=.0004;
+    for(int i=0;i<48;i++){
+        float h=-sdf(p+t*dir);
+        if(h<.0001)break;
+        t+=h;
     }
-    vec3 at=eye+t*ray;
-    if(t>=floorT || liquid(at,stage)>.0010) return plate(floorP.xz,stage);
-    vec3 n=waterNormal(at,stage);
-    vec3 rr=refract(ray,n,1.0/1.333);
-    vec3 substrate=at+rr*(-at.y/min(rr.y,-.001));
-    float path=length(substrate-at);
-    vec3 seen=plate(substrate.xz,stage)*exp(-vec3(.33,.16,.09)*path);
-    // At the far contact edge the refracted ray can leave the second interface.
-    if(liquid(substrate,stage)>.0){
-        float tr=.004;
-        for(int j=0;j<48;j++){
-            float depth=-liquid(at+tr*rr,stage);
-            if(depth<.0005 || tr>=path) break;
-            tr+=max(.001,depth*.90);
-        }
-        vec3 exitP=at+tr*rr, outN=waterNormal(exitP,stage);
-        vec3 away=refract(rr,-outN,1.333);
-        if(dot(away,away)<.01) away=reflect(rr,-outN);
-        if(away.y<-.018)
-            seen=plate((exitP+away*(-exitP.y/away.y)).xz,stage)*.91;
-        else seen=studio(away)*.85;
-    }
-    float f=.023+.95*pow(1.0-max(dot(-ray,n),0.0),4.8);
-    vec3 reflection=studio(reflect(ray,n));
-    vec3 reflectDir=reflect(ray,n);
-    float strip=gauss((reflectDir.x+.33*reflectDir.z+.29)/.125)*smoothstep(.41,.64,reflectDir.y);
-    float warm=gauss((reflectDir.x-.52*reflectDir.z-.63)/.17)*smoothstep(.03,.48,reflectDir.y);
-    vec3 body=mix(seen,reflection,f);
-    body+=vec3(.50,.56,.56)*strip+vec3(.27,.191,.114)*warm;
-    body+=vec3(.034,.046,.049)*path;
-    return body;
+    vec3 n=normalize(field(p+t*dir).xyz);
+    float cosI=clamp(dot(n,dir),0.,1.);
+    vec3 r=normalize(1.333*(dir-n*cosI)+n*sqrt(max(.002,1.-1.777*(1.-cosI*cosI))));
+    vec3 sky=mix(vec3(.008,.015,.027),vec3(.127,.25,.41),smoothstep(.52,1.,r.y));
+    sky+=vec3(.45,.64,.88)*panel(r,vec3(-.85,1,.23),vec2(.23,.57),.38);
+    sky+=vec3(.81,.53,.29)*panel(r,vec3(.83,.44,-.69),vec2(.39,.12),.28);
+    return sky*smoothstep(.62,.76,cosI);
 }
-void main() {
-    float stage=.13+.87*(1.0-exp(-.42*max(0.0,uTime)));
-    vec2 p=screen();
-    vec3 c=.5*(renderDrop(p+vec2(.24,-.20)*pixel(),stage)+renderDrop(p-vec2(.24,-.20)*pixel(),stage));
-    fragColor=finish(c);
+vec3 render(vec2 uv){
+    vec3 target=uCamMode==1?vec3(.133,.139,0):vec3(.069,.092,0);
+    vec3 eye=target+vec3(.63,1.78,3.22);
+    vec3 f=normalize(target-eye),u=normalize(cross(f,vec3(0,1,0)));
+    vec3 ray=normalize(f+(u*uv.x+cross(u,f)*uv.y));
+    float end=-eye.y/ray.y;
+    float t=length(eye)-1.04;
+    for(int i=0;i<152;i++){
+        float dist=sdf(eye+t*ray);
+        if(dist<.00008 || t>=end)break;
+        t+=dist;
+    }
+    vec3 p=eye+t*ray;
+    if(t>=end || sdf(p)>.0003)return plate((eye+end*ray).xz,ray,false);
+    vec3 n=normalize(field(p).xyz);
+    vec3 rr=refract(ray,n,1./1.333);
+    float path=-p.y/min(-.001,rr.y);
+    vec3 sub=p+rr*path;
+    vec3 seen=plate(sub.xz,rr,true);
+    float wet=smoothstep(.0,.027,-sdf(sub));
+    seen=seen*(.105+.69*wet)+wet*vec3(.53,.4,.33)*bounce(sub,rr);
+    seen+=vec3(.003,.006,.009)*path;
+    float F=.0204+.9796*pow(clamp(1.+dot(n,ray),0.,1.),5.);
+    // The saddle compresses light cards to subpixel widths at first contact.
+    // Filter against the axial second derivative of the implicit surface.
+    float diff=2.*(p.x/scale+center)*d+b*b-.1936;
+    float h=sqrt(diff*diff+k*k);
+    float spread=px*d*d*k*k/(h*h*h*max(.025,length(field(p).xyz)));
+    float resolved=1./(1.+270.*spread*spread);
+    vec3 reflection=mix(vec3(.075,.09,.11),room(reflect(ray,n)),resolved);
+    return mix(seen*exp(-vec3(.87,.18,.06)*path),reflection,F);
+}
+void main(){
+    setup();
+    px=max(2.03/uResolution.x,1.51/uResolution.y)*(uCamMode==1?.43:1.);
+    vec2 q=gl_FragCoord.xy-.5*uResolution;
+    vec2 j=vec2(.23,-.24);
+    vec3 c=.5*(render((q+j)*px/3.733)+render((q-j)*px/3.733));
+    c*=max(.4,1.-.12*dot(screen(),screen()));
+    c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.);
+    c=pow(c,vec3(.454545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1);
 }

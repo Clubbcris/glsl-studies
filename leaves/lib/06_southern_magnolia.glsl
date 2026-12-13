@@ -4,6 +4,9 @@
 // Filmic curve by Krzysztof Narkowicz (CC0 or MIT).
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
+precision highp int;
+uniform int uCamMode,uLightMode;
+uniform float uOpen;
 
 // =============================================================================
 // 06 · southern_magnolia — Magnolia grandiflora stiff curved blade
@@ -71,86 +74,52 @@ vec2 boxIntersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
     return vec2(max(max(tsm.x, tsm.y), tsm.z), min(min(tbg.x, tbg.y), tbg.z));
 }
 
-// Elliptic-obovate Magnolia blade along z in [-0.78, 0.90]
-void evalMagnoliaBlade(vec2 p, out float dPlan, out float veinMask, out float vHeight, out float uNorm, out float marginMask) {
-    float u = clamp((p.y + 0.78) / 1.68, 0.0, 1.0);
-    uNorm = u;
-    float midX = 0.025 * sin(u * PI * 1.1 - 0.2);
-    float x = p.x - midX;
-
-    // Smooth elliptic-obovate width: cuneate base, widest at u ~ 0.56, blunt-pointed apex
-    float wShape = sin(pow(u, 0.84) * PI);
-    float halfW = 0.365 * pow(max(wShape, 0.0), 0.86) * mix(0.86, 1.06, smoothstep(0.15, 0.65, u));
-    // Subtle natural wave on entire margin
-    halfW += 0.008 * sin(u * 13.0 + 0.6) * sin(u * PI);
-
-    float dX = abs(x) - halfW;
-    float dZ = max(-0.78 - p.y, p.y - 0.90);
-    dPlan = max(dX, dZ);
-    if (dX > 0.0 && dZ > 0.0) dPlan = length(vec2(dX, dZ));
-    dPlan *= 0.85;
-
-    float qx = clamp(abs(x) / max(halfW, 0.03), 0.0, 1.0);
-    marginMask = smoothstep(0.76, 0.98, qx);
-
-    // Thick tapering central midrib
-    float midW = mix(0.024, 0.0045, pow(u, 0.88));
-    float midM = exp(-(x * x) / (midW * midW)) * smoothstep(-0.02, 0.04, u) * smoothstep(-1.0, -0.94, -(u));
-
-    // Pinnate camptodromous secondary veins (11 pairs curving upward toward margin)
-    float archU = u * 11.5 - 1.35 * pow(qx, 1.25) - 0.18 * sign(x);
-    float secDist = abs(fract(archU) - 0.5);
-    float secW = mix(0.048, 0.028, qx);
-    float secM = exp(-(secDist * secDist) / (secW * secW))
-        * smoothstep(0.05, 0.16, u) * smoothstep(-0.95, -0.8, -(u))
-        * smoothstep(0.02, 0.10, qx) * smoothstep(-0.96, -0.78, -(qx));
-
-    veinMask = clamp(max(midM, secM * 0.52), 0.0, 1.0);
-    vHeight = max(midM * mix(0.018, 0.003, u), secM * 0.0032);
+float sq(float a){return a*a;}
+float rib(float u){return .034*sin(4.*u)*sin(3.14*u);}
+float bow(float u){return .163*sin(3.35*u)-.064*u*u;}
+float breadth(float u){
+    return .371*pow(max(0.,sin(PI*u)),.74+.22*smoothstep(.63,1.,u))*(.79+.38*u)*(1.-.22*smoothstep(.75,1.,u));
 }
-
-float petioleSDF(vec3 p) {
-    float zc = clamp(p.z, -1.04, -0.72);
-    float s = clamp((-0.72 - zc) / 0.32, 0.0, 1.0);
-    vec3 cl = vec3(-0.015 * s, -0.075 * s * s - 0.025 * s, zc);
-    float rad = mix(0.028, 0.024, s) + 0.006 * smoothstep(0.75, 1.0, s);
-    return length(p - cl) - rad;
+vec3 plan(vec2 p){
+    float u=clamp((p.y+.78)/1.68,0.,1.);
+    float x=p.x-rib(u);
+    float w=breadth(u)*(1.+sign(x)*(.03*sin(12.*u)+.011*sin(29.*u+1.))+.008*sin(38.*u));
+    return vec3(x,w,u);
 }
-
-vec2 leafSDF(vec3 p, out vec4 attr) {
-    // Gentle roll around Z so hero 3/4 view reveals both glossy top and velvety rusty underside
-    vec3 q = p;
-    float ca = cos(0.32), sa = sin(0.32);
-    q.xy = mat2(ca, -sa, sa, ca) * q.xy;
-
-    float dPlan, veinMask, vHeight, uNorm, marginMask;
-    evalMagnoliaBlade(q.xz, dPlan, veinMask, vHeight, uNorm, marginMask);
-
-    // Stiff, sculpted magnolia arch: strong upward bow + slight helical twist + revolute down-rolled rim
-    float arch = 0.24 * sin(uNorm * PI * 0.88) - 0.14 * uNorm * uNorm * uNorm;
-    float cup  = 0.085 * pow(abs(q.x) / 0.38, 1.6) * sin(uNorm * PI);
-    float revolute = -0.032 * marginMask * sin(uNorm * PI);
-    float twist = 0.18 * q.x * (uNorm - 0.45);
-    float ym = arch + cup + revolute + twist;
-
-    // Thick coriaceous blade
-    float halfT = mix(0.016, 0.009, uNorm) + vHeight * 0.45;
-    float dy = q.y - ym;
-    // Midrib slightly grooved on glossy top, bold rounded keel on rusty underside
-    float ridge = (dy >= 0.0) ? (-vHeight * 0.22) : (vHeight * 1.55);
-    float dSlab = abs(dy) - max(halfT + ridge, 0.005);
-
-    vec2 w = vec2(dPlan, dSlab);
-    float dBlade = (min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - 0.0038) * 0.74;
-
-    float dPet = petioleSDF(q);
-    float d = smin(dBlade, dPet, 0.028);
-    float part = (dPet < dBlade) ? 1.0 : 0.0;
-
-    attr = vec4(veinMask, sign(dy + 1e-6), halfT * 2.0, uNorm);
-    return vec2(d, part);
+float mid(float x,float u){return exp(-sq(x/(.016-.014*u)));}
+void evalMagnoliaBlade(vec2 p,out float dPlan,out float veinMask,out float vHeight,out float uNorm,out float marginMask){
+    vec3 a=plan(p); uNorm=a.z;
+    dPlan=max(abs(a.x)-a.y,max(-.78-p.y,p.y-.9));
+    marginMask=1.-smoothstep(0.,.046,a.y-abs(a.x));
+    veinMask=mid(a.x,a.z);
+    vHeight=veinMask*(.018-.016*a.z);
 }
-
+float petioleSDF(vec3 p){
+    float z=clamp(p.z,-1.012,-.69);
+    float s=(-.78-z)/.232;
+    vec3 axis=vec3(-.024*s*s,-.075*s-.012*s*s-.011*smoothstep(-.09,.26,-s),z);
+    return length(p-axis)-(.017+.004*s-.010*smoothstep(-.06,.39,-s)+.006*smoothstep(.73,1.,s));
+}
+vec2 leafSDF(vec3 p,out vec4 attr){
+    vec3 a=plan(p.xz);
+    float x=a.x,u=a.z;
+    float edge=a.y-abs(x), r=abs(x)/max(.055,a.y);
+    float plane=max(-edge,max(-.78-p.z,p.z-.9));
+    float curled=1.-smoothstep(0.,.058,edge);
+    float h=bow(u)+x*(.34*u-.15)+.18*(sqrt(x*x+.0005)-.022)
+          -.015*curled*smoothstep(.025,.24,a.y)
+          +x*(.027*sin(17.*u+2.)+.012*sin(32.*u+sign(x)*1.2))
+          +.024*x*x*sin(54.*u+7.*x);
+    float dy=p.y-h;
+    float m=mid(x,u), keel=m*(.017-.015*u);
+    float halfT=.0038-.0016*u;
+    float slab=max(dy-halfT+.26*keel,-dy-halfT-keel);
+    vec2 d=vec2(plane,slab);
+    float blade=(min(max(d.x,d.y),0.)+length(max(d,0.))-.0014)*.54;
+    float stem=petioleSDF(p)*.83;
+    attr=vec4(m,dy+.44*keel,2.*halfT+keel,u);
+    return vec2(smin(stem,blade,.009),step(stem,blade));
+}
 vec3 leafNormal(vec3 p, float eps) {
     vec4 a;
     vec2 e = vec2(eps, -eps);
@@ -184,14 +153,14 @@ vec3 aces(vec3 x) {
 void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 backDir, out vec3 backCol, out vec3 bgTop, out vec3 bgBot) {
     bgTop = vec3(0.105, 0.115, 0.110);
     bgBot = vec3(0.038, 0.042, 0.040);
-    if (uLightPreset == 1) {
+    if ((uLightPreset == 1 || uLightMode==3)) {
         keyDir  = normalize(vec3(-0.15, -0.60, -0.78));
         keyCol  = vec3(3.6, 3.3, 2.7);
         fillDir = normalize(vec3(0.4, 0.8, 0.45));
         fillCol = vec3(0.45, 0.52, 0.58);
         backDir = keyDir;
         backCol = keyCol * 1.25;
-    } else if (uLightPreset == 2) {
+    } else if ((uLightPreset == 2 || uLightMode==2)) {
         keyDir  = normalize(vec3(0.92, 0.24, 0.30));
         keyCol  = vec3(2.9, 2.75, 2.4);
         fillDir = normalize(vec3(-0.6, 0.55, -0.55));
@@ -222,99 +191,102 @@ void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fi
     }
 }
 
-vec3 shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale) {
-    vec3 p = ro + rd * t;
-    float eps = clamp(t * pxScale * 0.75, 0.0005, 0.003);
-    vec3 N = leafNormal(p, eps);
-    vec3 V = -rd;
-    float side = attr.y;
-    vec3 Nf = faceforward(N, rd, N);
-
-    float veinMask = attr.x;
-    float thick = attr.z;
-    float uNorm = attr.w;
-
-    float detailFade = clamp(1.0 - pxScale * t * 180.0, 0.0, 1.0);
-    // Fine velvety tomentum noise on underside, ultra-smooth cuticle on top
-    float felt = (vnoise(p.xz * 120.0) * 0.6 + vnoise(p.xz * 240.0) * 0.4 - 0.5) * detailFade;
-
-    if (uDebugMode == 1) return Nf * 0.5 + 0.5;
-    if (uDebugMode == 2) {
-        if (part > 0.5) return vec3(0.75, 0.45, 0.20);
-        return side > 0.0 ? vec3(0.06, 0.55, 0.25) : vec3(0.76, 0.40, 0.16);
-    }
-    if (uDebugMode == 3) return vec3(veinMask, clamp(thick * 22.0, 0.0, 1.0), uNorm);
-
-    vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
-    getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
-
-    // Distinct two-sided Southern Magnolia palette:
-    // Top: deep dark glossy emerald-forest green with paler chartreuse-green midrib
-    // Bottom: velvety matte rusty-cinnamon brown tomentum (ferruginous underside)
-    vec3 topCol  = mix(vec3(0.022, 0.105, 0.036), vec3(0.032, 0.125, 0.042), uNorm);
-    vec3 botCol  = mix(vec3(0.28, 0.145, 0.062),  vec3(0.32, 0.17, 0.075),   uNorm) + felt * 0.045;
-    vec3 topVein = vec3(0.14, 0.24, 0.075);
-    vec3 botVein = vec3(0.24, 0.125, 0.055);
-    vec3 petCol  = vec3(0.25, 0.14, 0.065) + felt * 0.03;
-
-    vec3 albedo = (side > 0.0) ? mix(topCol, topVein, veinMask * 0.55)
-                               : mix(botCol, botVein, veinMask * 0.40);
-    if (part > 0.5) albedo = petCol;
-
-    // Dramatic roughness contrast: mirror-glossy top (0.12), velvety matte underside (0.88)
-    float rough = (side > 0.0) ? mix(0.13, 0.24, veinMask) : 0.88;
-    if (part > 0.5) rough = 0.78;
-    float F0 = (side > 0.0) ? 0.058 : 0.015;
-
-    float sh = softShadow(p + Nf * 0.005, keyDir, 0.01, 1.3);
-
-    float NoL = max(dot(Nf, keyDir), 0.0);
-    float NoV = max(dot(Nf, V), 1e-4);
-    vec3 H = normalize(keyDir + V);
-    float NoH = max(dot(Nf, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    float a2 = rough * rough * rough * rough;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * denom * denom + 1e-5);
-    float F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
-    float kG = (rough + 1.0); kG = kG * kG * 0.125;
-    float G = (NoV / (NoV * (1.0 - kG) + kG)) * (NoL / (NoL * (1.0 - kG) + kG));
-    vec3 spec = vec3(D * F * G / (4.0 * NoV * NoL + 1e-4)) * NoL * keyCol * sh;
-    vec3 diff = (albedo / PI) * (1.0 - F) * NoL * keyCol * sh;
-    vec3 fill = (albedo / PI) * max(dot(Nf, fillDir), 0.0) * fillCol;
-
-    // Sharp glossy studio reflection on adaxial face; soft velvety grazing fuzz on abaxial face
-    vec3 R = reflect(-V, Nf);
-    float skyF = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
-    vec3 envSpec = vec3(0.0);
-    if (side > 0.0 && part < 0.5) {
-        vec3 skyEnv = mix(vec3(0.05, 0.07, 0.06), vec3(0.36, 0.40, 0.38), smoothstep(0.0, 0.65, R.y));
-        envSpec = skyEnv * skyF * 0.95;
-    } else {
-        // Soft velvety grazing fuzz on matte cinnamon underside
-        float fuzz = pow(1.0 - NoV, 2.8) * 0.18;
-        envSpec = vec3(0.45, 0.28, 0.15) * fuzz * (0.25 + 0.5 * NoL * sh);
-    }
-
-    // Thick coriaceous leaf: very restrained warm olive-amber transmission under strong backlight
-    vec3 sigma = vec3(34.0, 22.0, 72.0) * (part > 0.5 ? 6.0 : 1.0);
-    float pathLen = thick / max(abs(dot(Nf, backDir)), 0.35);
-    vec3 trans = exp(-sigma * pathLen);
-    float backWrap = max(dot(-Nf, backDir), 0.0) * 0.68 + 0.18 * pow(max(dot(V, -backDir), 0.0), 3.0);
-    vec3 sss = vec3(0.22, 0.28, 0.06) * trans * backCol * backWrap * 0.55 * mix(1.0, 0.30, veinMask);
-
-    vec3 amb = albedo * mix(vec3(0.05, 0.06, 0.05), vec3(0.14, 0.15, 0.14), Nf.y * 0.5 + 0.5);
-    return amb + diff + spec + envSpec + fill + sss;
+vec3 canopy(vec2 uv){
+    float n=vnoise(uv*3.+7.)+.38*vnoise(uv*6.)+.09*vnoise(uv*14.);
+    return mix(vec3(.004,.008,.009),vec3(.095,.128,.075),smoothstep(.22,1.65,n+.56*uv.y))*(1.-.7*dot(uv,uv));
 }
-
-void main() {
+// Local network of fine areoles. Difference of two nearest radii
+// vanishes along the shared boundaries.
+float mesh(vec2 p){
+    vec2 id=floor(p), f=fract(p);
+    float lo=5.,hi=5.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        vec2 g=vec2(i,j);
+        vec2 v=g+.1+.8*vec2(hash21(id+g),hash21(id+g+49.))-f;
+        float d=dot(v,v);
+        hi=min(hi,max(lo,d)); lo=min(lo,d);
+    }
+    return sqrt(hi)-sqrt(lo);
+}
+vec3 dermis(vec2 p,float side,float px){
+    vec3 a=plan(p);
+    float u=a.z,x=abs(a.x),r=x/max(.04,a.y);
+    float t=12.1*u-.41*u*u+.126*sin(13.*u+sign(a.x))-.19*sign(a.x);
+    float phase=t-2.7*x-2.9*x*x-.49*smoothstep(.56,1.05,r)*smoothstep(.04,.28,a.y)+.066*sin(18.*u+23.*x)+.052*vnoise(p*22.);
+    float d=abs(fract(phase)-.5);
+    float fade=smoothstep(.002,.013,x)*(1.-smoothstep(.82,.98,r));
+    float vein=exp(-sq(d/(.030-.015*min(1.,r)+.006+px*3.)))*fade;
+    // Smaller arcs rejoin adjacent laterals inside the rolled margin.
+    float arch=.80+.084*sin(PI*d)+.032*sin(27.*u+sign(a.x));
+    float bridge=exp(-sq((r-arch)/.011))*smoothstep(.08,.23,a.y);
+    float branch=abs(fract(phase+.28*sin(8.*x)+.18*sin(31.*u)+.47*x)-.5);
+    float fork=exp(-sq(branch/.022))*smoothstep(.12,.48,r)*(1.-smoothstep(.63,.89,r));
+    vein=max(vein,.42*bridge+.31*fork);
+    float net=mesh(p*76.+.74*vec2(vnoise(p*32.),vnoise(9.+p*45.)));
+    float fine=exp(-sq(net/.115));
+    float grain=vnoise(p*237.);
+    float h=side*(.0028*smoothstep(.0,.45,d)*fade-.00098*vein+.000054*(1.-fine))
+        +.0017*vnoise(p*14.)+.00064*vnoise(p*51.)+.000115*grain;
+    return vec3(h,vein,fine);
+}
+vec3 shadeLeaf(vec3 ro,vec3 rd,float t,float part,vec4 attr,float pxScale){
+    vec3 p=ro+t*rd,V=-rd;
+    float px=clamp(t*pxScale,.00045,.004);
+    vec3 N=leafNormal(p,.00057);
+    float s=sign(attr.y),u=attr.w;
+    vec2 q=p.xz;
+    vec3 a=plan(q);
+    float edge=a.y-abs(a.x);
+    vec3 skin=dermis(q,s,px);
+    float e=max(px*.7,.001);
+    vec2 slope=(vec2(dermis(q+vec2(e,0),s,px).x,dermis(q+vec2(0,e),s,px).x)-skin.x)/e;
+    float m=smoothstep(.28,.75,attr.x), v=skin.y;
+    float grain=vnoise(q*339.)+.6*vnoise(q*172.)-.8;
+    float cloud=vnoise(q*8.)+.56*vnoise(q*23.)+.33*vnoise(q*65.)-.94;
+    float edgeWear=1.-smoothstep(.001,.006+.007*vnoise(q*110.),edge);
+    float wear=smoothstep(.82,1.,vnoise(q*74.)+.16*grain+.15*cloud);
+    vec3 pigment=vec3(.009,.046,.012)*exp(1.06*cloud+.17*grain+.065*skin.z);
+    pigment=mix(pigment,vec3(.128,.197,.047),.47*v);
+    pigment=mix(pigment,vec3(.198,.24,.046)*(.79+.23*attr.x+.24*cloud+.14*grain),m*.89);
+    pigment=mix(pigment,vec3(.145,.102,.019),edgeWear*.69+wear*.19);
+    float wax=(s>0. && part<.5)?1.:0.;
+    if(s<0.)pigment=mix(vec3(.225,.075,.022),vec3(.375,.181,.055),max(m,.65*v))*exp(.69*cloud+.54*grain+.1*skin.z);
+    if(part>.5) pigment=mix(pigment,mix(vec3(.24,.112,.027),vec3(.081,.032,.009),smoothstep(.1,.98,(-.77-p.z)*4.))*exp(.46*grain+.47*cloud),smoothstep(.733,.805,-p.z));
+    N=normalize(N-vec3(slope.x,0,slope.y)*(1.-m)*(1.-part)*smoothstep(0.,.006,edge));
+    N=faceforward(N,rd,N);
+    if(uDebugMode==1)return N*.5+.5;
+    if(uDebugMode==2)return part>.5?vec3(.75,.45,.20):s>0.?vec3(.06,.55,.25):vec3(.76,.4,.16);
+    if(uDebugMode==3)return vec3(max(m,v),attr.z*22.,u);
+    vec3 L,C,F,B,D,E,A,G;
+    getLighting(L,C,F,B,D,E,A,G);
+    float angle=2.*PI*fract((uTime-1.2)/3.)-.225;
+    mat2 rot=mat2(cos(angle),-sin(angle),sin(angle),cos(angle));
+    L.xy=rot*L.xy; F.xy=rot*F.xy; D.xy=rot*D.xy;
+    float vis=softShadow(p+N*.009,L,.016,1.2);
+    vec3 R=reflect(rd,N);
+    float nv=max(dot(N,V),0.);
+    float sheen=pow(1.-min(nv,1.),3.);
+    float nl=max(dot(N,L),0.);
+    vec3 diffuse=pigment*(.19+.37*C*nl*vis+.48*B*max(dot(N,F),0.));
+    vec3 spec=vec3(.25,.14,.055)*sheen*(.34+nl);
+    if(wax>.5){
+        vec3 sky=normalize(vec3(-.65,1.,.58));
+        sky.xy=rot*sky.xy;
+        float windowLight=exp(-16.*max(0.,1.-dot(R,sky)));
+        float card=exp(-6.*sq(dot(R,L)-1.)-23.*(1.-dot(R,L)));
+        spec=(.037+.34*sheen)*(.046+vec3(.91,.98,1.1)*windowLight*.77+card*2.0*C*vis+vec3(.59,.81,1.)*smoothstep(.76,.98,dot(R,F)))*(1.-.69*m);
+    }
+    vec3 tr=vec3(.034,.048,.004)*exp(-attr.z*83.)*(1.-.68*v)*(1.-part);
+    return diffuse+spec+tr*(max(0.,-dot(N,D))*E+.54*C*max(0.,-dot(N,L)));
+}
+vec4 sampleLeaf(vec2 frag) {
     vec2 res = (uResolution.x > 1.0 && uResolution.y > 1.0) ? uResolution : vec2(960.0, 720.0);
-    vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
+    vec2 uv = (frag - 0.5 * res) / res.y;
 
     // 3/4 elevated side view that highlights the stiff curve, glossy top, AND peeks at the matte underside
-    vec3 camPos = (length(uCamPos) > 0.001) ? uCamPos : vec3(1.36, 1.85, -1.24);
-    vec3 camTar = (length(uCamPos) > 0.001) ? uCamTarget : vec3(0.0, 0.02, -0.10);
-    float fov   = (uCamFov > 1.0) ? uCamFov : 36.0;
+    vec3 camPos = (length(uCamPos) > 0.001) ? uCamPos : vec3(1.28, 2.08, -1.04);
+    vec3 camTar = (length(uCamPos) > 0.001) ? uCamTarget : vec3(0.0, 0.065, -0.125);
+    float fov   = (uCamFov > 1.0) ? uCamFov : (uCamMode==1 ? 12.0 : 33.0);
 
     vec3 ww = normalize(camTar - camPos);
     vec3 up = abs(ww.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
@@ -328,7 +300,12 @@ void main() {
     getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
     vec3 col = mix(bgBot, bgTop, smoothstep(-0.45, 0.55, uv.y)) * (1.0 - 0.25 * dot(uv, uv));
 
-    vec2 box = boxIntersect(camPos, rd, vec3(-0.62, -0.40, -1.12), vec3(0.62, 0.45, 0.98));
+    float angle = 2.*PI*fract((uTime-1.2)/3.)-.225;
+    mat2 turn=mat2(cos(angle),-sin(angle),sin(angle),cos(angle));
+    camPos.xy=turn*camPos.xy;
+    rd.xy=turn*rd.xy;
+    col=canopy(uv);
+    vec2 box = boxIntersect(camPos, rd, vec3(-0.62, -0.55, -1.12), vec3(0.62, 0.55, 0.98));
     if (box.y > max(box.x, 0.0)) {
         float t = max(box.x, 0.001);
         float tMax = box.y;
@@ -337,11 +314,11 @@ void main() {
         vec2 hit = vec2(1e5, 0.0);
         bool found = false;
 
-        for (int i = 0; i < 128; i++) {
+        for (int i = 0; i < 190; i++) {
             hit = leafSDF(camPos + rd * t, attr);
-            if (hit.x < 0.00055) { found = true; break; }
+            if (hit.x < 0.00013) { found = true; break; }
             prevT = t;
-            t += max(hit.x, 0.0025);
+            t += max(hit.x, 0.00005);
             if (t > tMax) break;
         }
         if (found) {
@@ -363,5 +340,11 @@ void main() {
         float expMul = (uExposure > 0.001) ? uExposure : 1.0;
         col = pow(aces(col * expMul), vec3(1.0 / 2.2));
     }
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    if(uLightMode==1) col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    return vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+void main(){
+    vec2 p=gl_FragCoord.xy;
+    vec2 d=vec2(.375,.125);
+    fragColor=.25*(sampleLeaf(p+d)+sampleLeaf(p-d)+sampleLeaf(p+vec2(-d.y,d.x))+sampleLeaf(p+vec2(d.y,-d.x)));
 }

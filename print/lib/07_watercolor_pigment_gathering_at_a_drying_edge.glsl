@@ -68,43 +68,62 @@ float strands(vec2 p) {
     return fiber;
 }
 
-vec3 stock(vec2 p,vec3 base,float roughness) {
-    float h=pulpHeight(p), f=strands(p);
-    float relief=h+.048*f;
-    vec2 slope=vec2(dFdx(relief),dFdy(relief))*min(uResolution.x,uResolution.y)*.0031;
-    vec3 n=normalize(vec3(-slope*roughness,1.));
-    float light=dot(n,normalize(vec3(-.72,.55,.83)));
-    return base*(.64+.50*light)+.075*(h-.46)+.021*f;
-}
-
-float deckle(vec2 p) {
-    return .012*(cloud(p*27.)-.5)+.003*(noise2(p*246.)-.5);
-}
-
-// The lower contact line pins the wash as it retreats. Valley deposits and
-// short, fibre-led capillaries continue across its wet/dry boundary.
+uniform float uTime;
+uniform int uCamMode;
+uniform int uLightMode;
+float bell(float x){return exp(-x*x);}
+vec2 drift(vec2 p){return vec2(cloud(p),cloud(p+35.1))-.51;}
 void main(){
-    vec2 w=coord(),p=rotate(.20)*(w-vec2(-.09,.03));
-    vec2 s=p*vec2(1.,1.22);
-    float tooth=pulpHeight(w),f=strands(w);
-    float flow=cloud(s*5.+vec2(.7,5.8));
-    float ridge=s.y+.19+.062*sin(7.*s.x)+.064*sin(2.2+s.x*15.)+.056*(cloud(s*19.)-.48);
-    float edge=ridge+.007*(tooth-.5)-.0025*f;
-    float shoulder=s.x-.83+.071*(cloud(s*13.)-.5);
-    float wet=inside(max(-edge,shoulder));
-    float bead=exp(-abs(edge-.004)/(.004+.013*flow))*(1.05+1.15*flow);
-    float terrace=exp(-abs(edge-.043-.025*(cloud(s*16.)-.5))/.009)*smoothstep(.32,.66,flow);
-    float packed=(1.-smoothstep(.28,.56,tooth))*(.26+.99*smoothstep(.36,.67,flow));
-    float diffusion=.10+.65*flow+.57*smoothstep(-.04,.44,s.y);
-    vec3 c=stock(w,vec3(.947,.92,.847),1.27);
-    vec3 pigment=vec3(2.18,.79,.43)*(.46*diffusion+bead+.40*terrace)
-                +vec3(1.28,.95,.60)*packed;
-    c*=exp(-wet*pigment);
-    // Older, dilute deposits survive below the present waterline.
-    float old=edge+.081+.052*(cloud(s*7.+9.)-.52);
-    c*=exp(-vec3(.36,.26,.15)*(inside(-old)*(.10+.11*flow)+(.11+.47*smoothstep(.29,.63,flow+.24*(.5-tooth)))*exp(-abs(old)*250.)));
-    float page=w.x+.608+.071*w.y+deckle(w);
-    vec3 table=vec3(.157,.168,.157)*(.66+.28*smoothstep(-.02,-.003,-page));
-    c=mix(table,c,inside(-page));
-    fragColor=vec4(c,1.);
+    float scale=uCamMode==1?.4:1.;
+    vec2 p=coord()*scale+(uCamMode==1?vec2(.008,-.092):vec2(0.));
+    float px=scale/min(uResolution.x,uResolution.y);
+    float t=6.28318530718*fract(uTime/3.);
+    float dry=.5-.5*cos(t+.51*p.x);
+    vec2 pulp=p+.003*drift(p*64.);
+    float h=pulpHeight(p*1.5),f=strands(p);
+    float grain=noise2(rotate(.73)*p*641.);
+    float crossGrain=noise2(rotate(-.4)*pulp*vec2(172.,748.));
+    float paper=.62*h+.08*f+.17*grain+.18*crossGrain;
+    vec2 slope=vec2(dFdx(paper),dFdy(paper))*.00122/px;
+    vec2 q=rotate(.26)*p;
+    vec2 v=q+.17*drift(q*4.2);
+    vec2 a=v+.062*drift(v*13.)+.018*drift(q*54.);
+    float load=cloud(v*3.6+7.);
+    float pool=smoothstep(.24,.75,cloud(a*6.5-3.));
+    float pit=smoothstep(.37,.76,1.-paper+.25*(.5-grain));
+    float wick=.013*(.5-paper)+.002*f;
+    float d=a.y+.055+.117*bell((a.x-.17)/.24)-.09*bell((a.x+.29)/.16)+wick;
+    float mask=mix(smoothstep(-.004,.003,d),inside(-d),.62);
+    float old=q.y+.105+.153*bell((v.x-.28)/.34)+.12*(cloud(q*6.4)-.5)+wick;
+    float trace=smoothstep(-.003,.002,old)*(.032+.065*pool+.095*pit+(.13+.47*pool)*exp(-abs(old-.001)*320.));
+    // Fresh water drives a branching backrun into the concentrated wash.
+    vec2 r=a+.116*drift(a*9.)+.036*drift(a*38.);
+    float b=min(length((r-vec2(-.38,.36))*vec2(.68,1.)),
+                length((r-vec2(-.155,.235))*vec2(1.18,1.))+.076);
+    b=min(b,length(r-vec2(-.045,.275))+.099);
+    float feed=.5+.5*cos(t-.78);
+    b-=.157+.047*feed;
+    float bloom=(1.-smoothstep(-.042,.009,b))*(.54+.44*pool);
+    float rim=exp(-abs(b)/.008)*(.19+.54*pool);
+    float depth=smoothstep(.0,.24,d);
+    float wetEdge=d-(.004+.105*dry)*(.37+pool);
+    float film=smoothstep(-.015,.027,wetEdge)*(1.-.82*dry);
+    float band=exp(-abs(d-.003)/(.005+.024*pool));
+    float bead=(.19+1.26*dry)*band+.55*exp(-abs(wetEdge)/.016)*(.18+pool);
+    float body=(.045+.47*load+.26*depth+.24*pool)*(1.-.73*bloom)+rim;
+    float settle=(.06+.63*pit*pit)*(.18+pool)*(.38+.76*dry);
+    float blue=mask*(body*(.17+settle+.74*smoothstep(.39,.72,load))+bead*(.63+pit));
+    float cyan=mask*(body*(.35+1.15*(1.-load))+.46*bead);
+    vec3 density=vec3(1.72,.36,.39)*cyan+vec3(1.02,1.4,.70)*blue+vec3(.58,.37,.19)*trace;
+    film*=mask;
+    vec3 n=normalize(vec3(-slope*(1.-.79*film),1.));
+    vec3 L=normalize(uLightMode==2?vec3(.91,.24,.12):vec3(-.63,.76,1.2));
+    float light=.93+(dot(n,L)-L.z)*(uLightMode==2?.78:.51)+.12*(paper-.5);
+    vec3 base=vec3(.99,.962,.901)*light;
+    if(uLightMode==3){base=vec3(.99,.94,.82)*(.96+.32*(.5-paper));density*=.82;}
+    vec3 c=base*(.071+.929*exp(-density));
+    c+=.085*film*bell(wetEdge/.028)*(.34+grain);
+    c+=film*(.028+.066*bell((q.x+.2)/.28))*vec3(.76,.9,1.);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(min(c,vec3(.993)),1.);
 }

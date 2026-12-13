@@ -1,4 +1,6 @@
 #version 300 es
+// Thermal 08 | Incandescent coiled tungsten filament. See credit.md and THIRD_PARTY_NOTICES.md.
+// Hoskins hash, Quilez distance primitives and tetrahedral normal, Narkowicz filmic curve.
 precision highp float;
 precision highp int;
 
@@ -78,84 +80,31 @@ float sdTorus(vec3 p, vec2 t) {
     return length(q) - t.y;
 }
 
-// -----------------------------------------------------------------------------
-// Blackbody tungsten temperature & emission
-// -----------------------------------------------------------------------------
-vec3 blackbodyColor(float tempK) {
-    // Physically-inspired incandescent tungsten chromaticity (750K - 3200K)
-    float t = clamp((tempK - 750.0) / 2450.0, 0.0, 1.0);
-    vec3 deepRed   = vec3(0.95, 0.045, 0.002);
-    vec3 cherry    = vec3(1.00, 0.160, 0.012);
-    vec3 amber     = vec3(1.00, 0.440, 0.065);
-    vec3 warmGold  = vec3(1.00, 0.720, 0.260);
-    vec3 whiteGold = vec3(1.00, 0.900, 0.620);
 
-    vec3 col = mix(deepRed, cherry, smoothstep(0.0, 0.24, t));
-    col = mix(col, amber, smoothstep(0.22, 0.52, t));
-    col = mix(col, warmGold, smoothstep(0.48, 0.78, t));
-    col = mix(col, whiteGold, smoothstep(0.74, 1.00, t));
-    return col;
+float sq(float a){ return a*a; }
+float drive;
+const vec3 ARCH_CENTER=vec3(0,1.39,0);
+const float ARCH_RADIUS=.39;
+const float coil=.031, wire=.0053, turns=32.;
+// The arclength per radian varies from inner to outer edge of the bend.
+float sdCoiledFilament(vec3 p,out float s){
+    vec3 q=p-ARCH_CENTER;
+    float a=atan(max(0.,q.y),q.x+1e-9);
+    float r=length(vec2(q.x,max(q.y,0.)));
+    vec2 v=vec2(r-ARCH_RADIUS,q.z);
+    s=a/PI;
+    float bound=length(vec2(length(v)-coil,min(q.y,0.)))-wire;
+    if(bound>.018)return bound;
+    float psi=atan(v.y,v.x+1e-9);
+    float delta=mod(psi-2.*turns*a+PI,TWO_PI)-PI;
+    float pitch=r/(2.*turns);
+    float along=delta*pitch*coil/length(vec2(coil,pitch));
+    float angle=a+delta/(2.*turns);
+    s=clamp(angle/PI,0.,1.);
+    float d=length(vec3(length(v)-coil,along,min(q.y,0.)))-wire;
+    if(angle<0.||angle>PI)d=length(vec3(abs(q.x)-ARCH_RADIUS-coil,q.yz))-wire;
+    return d*.76;
 }
-
-void filamentState(float sNorm, out float tempK, out vec3 radiance) {
-    float dim = clamp(uOpen, 0.0, 1.0);
-    float peakTemp = mix(2980.0, 1340.0, dim);
-
-    // Cooler reddish heat-sink ends near metallic lead-in support wires
-    float endHeat = smoothstep(0.0, 0.17, sNorm) * smoothstep(1.0, 0.83, sNorm);
-    // Subtle thermal dip where the central molybdenum anchor cradles the arch apex
-    float anchorDip = 1.0 - 0.13 * exp(-pow((sNorm - 0.5) / 0.042, 2.0));
-    // Gentle live thermal shimmer
-    float shimmer = 1.0 + 0.012 * sin(uTime * 3.4 + sNorm * 6.0);
-
-    tempK = mix(peakTemp * 0.48, peakTemp, endHeat) * anchorDip * shimmer;
-
-    vec3 bb = blackbodyColor(tempK);
-    float power = mix(11.5, 2.4, dim);
-    float endPower = mix(0.22, 1.0, pow(endHeat, 0.85)) * anchorDip;
-    radiance = bb * power * endPower;
-}
-
-// -----------------------------------------------------------------------------
-// Edison bulb geometry (Hero solid scene + clear glass envelope)
-// -----------------------------------------------------------------------------
-const vec3 ARCH_CENTER = vec3(0.0, 1.46, 0.0);
-const float ARCH_RADIUS = 0.32;
-
-// Exact coiled helical tungsten filament stretched along an arched bridge
-float sdCoiledFilament(vec3 p, out float sNorm) {
-    vec3 q = p - ARCH_CENTER;
-    float ang = atan(q.y, q.x);
-    float angC = clamp(ang, 0.0, PI);
-    sNorm = angC / PI;
-
-    vec2 dir = vec2(cos(angC), sin(angC));
-    vec2 centerPt = dir * ARCH_RADIUS;
-
-    // Local coordinates around the arch centerline
-    float u = dot(q.xy, dir) - ARCH_RADIUS;
-    float v = q.z;
-    float rho = length(vec2(u, v));
-    float psi = atan(v, u);
-
-    const float rCoil = 0.042;
-    const float rWire = 0.0112;
-    const float nTurns = 34.0;
-    const float pitch = (PI * ARCH_RADIUS) / nTurns; // ~0.0296
-
-    // Distance to nearest helical strand
-    float phase = psi - angC * nTurns;
-    float dPsi = mod(phase + PI, TWO_PI) - PI;
-    float dAlong = dPsi * (pitch / TWO_PI) * 0.992;
-
-    // Clamping extension below the arch endpoints (y < ARCH_CENTER.y)
-    float tEnd = max(0.0, -q.y);
-
-    float d = length(vec3(rho - rCoil, dAlong, tEnd)) - rWire;
-    // Slight conservative scale for arch curvature Lipschitz safety
-    return d * 0.80;
-}
-
 // Brass E26 screw base + dark porcelain/bronze studio plinth
 float sdBaseAssembly(vec3 p, out int matId) {
     // 1. Dark porcelain/bronze studio socket plinth (y = 0.0 .. 0.13)
@@ -167,12 +116,12 @@ float sdBaseAssembly(vec3 p, out int matId) {
 
     // 2. Vintage threaded brass E26 screw shell (y = 0.13 .. 0.63)
     float rXZ = length(p.xz);
-    float ang = atan(p.z, p.x);
+    float ang = atan(p.z, p.x+1e-9);
 
     // Smooth helical Edison screw thread ridges between y = 0.16 and y = 0.52
-    float threadMask = smoothstep(0.15, 0.19, p.y) * smoothstep(0.54, 0.49, p.y);
+    float threadMask = smoothstep(0.15, 0.19, p.y) * (1.-smoothstep(.49,.54,p.y));
     float threadWave = sin(p.y * 62.0 + ang);
-    float rBrass = 0.338 + 0.017 * threadWave * threadMask;
+    float rBrass = 0.338 + 0.021 * threadWave * threadMask;
     // Slight flare at the rolled upper brass collar (y = 0.54 .. 0.63)
     rBrass += 0.024 * smoothstep(0.52, 0.60, p.y);
 
@@ -181,7 +130,7 @@ float sdBaseAssembly(vec3 p, out int matId) {
     float dCollarBead = sdTorus(p - vec3(0.0, 0.615, 0.0), vec2(0.358, 0.020));
     // Subtle decorative knurled ring at base of brass shell
     float dLowerRing = sdTorus(p - vec3(0.0, 0.155, 0.0), vec2(0.355, 0.018));
-    float dBrass = smin(dBrassShell * 0.72, dCollarBead, 0.012);
+    float dBrass = smin(dBrassShell * 0.56, dCollarBead, 0.012);
     dBrass = smin(dBrass, dLowerRing, 0.012);
 
     if (dPlinth < dBrass) {
@@ -212,28 +161,20 @@ float sdGlassStem(vec3 p) {
     return smin(smin(dTrumpet, dRod, 0.025), dBead, 0.020);
 }
 
-// Metallic lead-in support wires & central molybdenum anchor
-float sdLeadWires(vec3 p) {
-    // Mirror X for symmetric left/right lead-in posts
-    vec3 q = vec3(abs(p.x), p.y, p.z);
 
-    // Lower diagonal leg emerging from glass stem pinch
-    float d1 = sdCapsule(q, vec3(0.055, 0.88, 0.0), vec3(0.32, 1.14, 0.0), 0.0145);
-    // Vertical post rising to filament mount
-    float d2 = sdCapsule(q, vec3(0.32, 1.14, 0.0), vec3(0.32, 1.46, 0.0), 0.0135);
-    // Crimped hook collar holding the filament end
-    float dHook = length(q - vec3(0.32, 1.46, 0.0)) - 0.024;
-    float dPosts = smin(smin(d1, d2, 0.012), dHook, 0.008);
-
-    // Fine central molybdenum anchor wire from glass bead to arch apex
-    float dCenter = sdCapsule(p, vec3(0.0, 1.20, 0.0), vec3(0.0, 1.78, 0.0), 0.0075);
-    // Tiny eyelet loop cradling the top of the tungsten coil
-    vec3 pEye = p - vec3(0.0, 1.78, 0.0);
-    float dEye = length(vec2(length(pEye.yz) - 0.048, pEye.x)) - 0.007;
-
-    return min(dPosts, min(dCenter, dEye));
+float sdLeadWires(vec3 p){
+    vec3 q=vec3(abs(p.x),p.yz);
+    vec3 knee=vec3(.421,1.116,0);
+    vec3 end=vec3(.421,1.39,0);
+    float d=sdCapsule(q,vec3(.042,.876,0),knee,.0105);
+    d=smin(d,sdCapsule(q,knee,end,.0105),.012);
+    d=min(d,sdCappedCylinder(q-end+vec3(0,.018,0),.016,.015)-.003);
+    d=min(d,sdCapsule(q,vec3(.042,.68,0),vec3(.042,.876,0),.007));
+    // Suspended ring tangent to the winding at the crown.
+    float rod=sdCapsule(p,vec3(0,1.2,0),vec3(0,1.740,0),.004);
+    float eye=length(vec2(length(p.yz-vec2(1.78,0))-.040,p.x))-.0038;
+    return min(d,min(rod,eye));
 }
-
 // Hero solid SDF (everything except bench and clear outer glass envelope)
 float mapHeroDetail(vec3 p, out int matId, out float filS) {
     int baseMat;
@@ -279,39 +220,14 @@ float mapScene(vec3 p) {
 // -----------------------------------------------------------------------------
 // Vintage Edison ST64 Clear Glass Bulb Envelope SDF
 // -----------------------------------------------------------------------------
-float bulbProfileRadius(float y) {
-    // Classic Edison ST64 pear/teardrop profile from y = 0.61 to y = 2.34
-    float t = clamp((y - 0.61) / 1.73, 0.0, 1.0);
-    // Neck cylinder flaring smoothly into bulbous belly
-    float neck = mix(0.355, 0.62, smoothstep(0.0, 0.38, t));
-    // Belly swell peaking around t = 0.62 (y ~ 1.68)
-    float belly = 0.145 * sin(smoothstep(0.18, 0.88, t) * PI);
-    float r = neck + belly;
-    // Smooth dome closure near top
-    float domeT = clamp((y - 1.66) / 0.68, 0.0, 1.0);
-    float dome = sqrt(max(0.0, 1.0 - domeT * domeT)) * 0.755;
-    float blend = smoothstep(0.58, 0.74, t);
-    return mix(r, dome, blend);
+
+float sdGlassBulb(vec3 p){
+    float r=length(p.xz);
+    float neck=.35+.434*smoothstep(.68,1.59,p.y);
+    float body=p.y<1.59?max((r-neck),.605-p.y):length(vec2(r,p.y-1.59))-.784;
+    float pip=sdCapsule(p,vec3(0,2.36,0),vec3(0,2.424,0),.015);
+    return smin(body,pip,.062)*.78;
 }
-
-float sdGlassBulb(vec3 p) {
-    // Main ST64 glass volume
-    float yClamped = clamp(p.y, 0.61, 2.34);
-    float rProf = bulbProfileRadius(yClamped);
-    float dBody = length(p.xz) - rProf;
-    float dCapTop = p.y - 2.34;
-    float dCapBot = 0.61 - p.y;
-    float dMain = max(dBody, max(dCapTop, dCapBot)) * 0.68;
-
-    // Iconic hand-blown Edison exhaust pip at the crown (y = 2.31 .. 2.43)
-    float pipT = clamp((p.y - 2.30) / 0.13, 0.0, 1.0);
-    float rPip = mix(0.085, 0.012, pow(pipT, 0.72));
-    float dPip = max(length(p.xz) - rPip, max(2.30 - p.y, p.y - 2.43)) * 0.75;
-
-    return smin(dMain, dPip, 0.045);
-}
-
-// -----------------------------------------------------------------------------
 // Unit-weight tetrahedral normals (Zero-bug rule #1)
 // -----------------------------------------------------------------------------
 vec3 calcNormal(vec3 p) {
@@ -365,163 +281,12 @@ float calcAO(vec3 p, vec3 n) {
 }
 
 // -----------------------------------------------------------------------------
-// Studio sky with softboxes + negative-fill flags (Zero-bug rule #4)
-// -----------------------------------------------------------------------------
-vec3 studioEnv(vec3 rd, float rough) {
-    float y = rd.y;
-    // Smooth studio cyclorama base (moody charcoal-slate in hero, neutral in clay)
-    vec3 floorCol = (uLightMode == 1) ? vec3(0.045) : vec3(0.011, 0.011, 0.013);
-    vec3 midCol   = (uLightMode == 1) ? vec3(0.072) : vec3(0.018, 0.019, 0.023);
-    vec3 ceilCol  = (uLightMode == 1) ? vec3(0.115) : vec3(0.028, 0.030, 0.036);
-    vec3 env = mix(floorCol, midCol, smoothstep(-0.25, 0.15, y));
-    env = mix(env, ceilCol, smoothstep(0.15, 0.85, y));
-
-    float softEdge = mix(0.04, 0.30, rough);
-
-    // 1. Key softbox (upper-left-front)
-    vec3 keyDir = normalize(vec3(-0.62, 0.58, 0.52));
-    if (uLightMode == 2) keyDir = normalize(vec3(-0.92, 0.16, 0.35)); // grazing
-    if (uLightMode == 3) keyDir = normalize(vec3(-0.22, 0.36, -0.90)); // backlit
-    float dKey = dot(rd, keyDir);
-    float keyBox = smoothstep(0.76 - softEdge, 0.88 + softEdge * 0.4, dKey);
-    vec3 keyTint = (uLightMode == 1) ? vec3(1.0) : vec3(1.00, 0.97, 0.92);
-    float keyScale = (uLightMode == 0) ? 1.55 : 2.2;
-    env += keyTint * keyBox * mix(keyScale, 0.55, rough);
-
-    // 2. Vertical strip softbox on right (iconic curved glass & brass highlight)
-    float stripAz = smoothstep(0.28 + softEdge, 0.04, abs(rd.x - 0.76)) *
-                    smoothstep(0.45 + softEdge, 0.08, abs(rd.z - 0.25)) *
-                    smoothstep(-0.08, 0.12, rd.y) * smoothstep(0.88, 0.58, rd.y);
-    vec3 rimTint = (uLightMode == 1) ? vec3(1.0) : vec3(0.88, 0.93, 1.00);
-    env += rimTint * stripAz * mix(1.65, 0.55, rough);
-
-    // 3. Back-left kicker strip (subtle in hero so backdrop stays moody, strong in backlit)
-    vec3 backDir = normalize(vec3(-0.45, 0.42, -0.78));
-    float backBox = smoothstep(0.82 - softEdge, 0.93 + softEdge * 0.3, dot(rd, backDir));
-    float backGain = (uLightMode == 3) ? 3.0 : ((uLightMode == 1) ? 0.95 : 0.24);
-    env += rimTint * backBox * backGain * mix(1.1, 0.45, rough);
-
-    // 4. Negative-fill dark studio flags (carve crisp dark contrast into glass & brass)
-    float negFlagL = smoothstep(0.42, 0.14, length(rd - normalize(vec3(-0.85, 0.05, -0.35))));
-    float negFlagR = smoothstep(0.38, 0.12, length(rd - normalize(vec3(0.58, -0.02, -0.72))));
-    float negMask = clamp(negFlagL + negFlagR, 0.0, 0.78);
-    env *= (1.0 - negMask * 0.72);
-
-    if (uLightMode == 1) {
-        float lum = dot(env, vec3(0.2126, 0.7152, 0.0722));
-        env = vec3(lum);
-    }
-    return env;
-}
-
-// -----------------------------------------------------------------------------
-// PBR direct lighting helper (GGX + Schlick)
-// -----------------------------------------------------------------------------
-vec3 evalPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float metal, float rough, vec3 lightCol) {
-    vec3 H = normalize(V + L);
-    float NoL = max(dot(N, L), 0.0);
-    float NoV = max(dot(N, V), 0.001);
-    float NoH = max(dot(N, H), 0.0);
-    float HoV = max(dot(H, V), 0.0);
-    if (NoL <= 0.0) return vec3(0.0);
-
-    float a = max(rough * rough, 0.003);
-    float a2 = a * a;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * denom * denom);
-
-    float k = (rough + 1.0) * (rough + 1.0) * 0.125;
-    float gV = NoV / (NoV * (1.0 - k) + k);
-    float gL = NoL / (NoL * (1.0 - k) + k);
-    float G = gV * gL;
-
-    vec3 F0 = mix(vec3(0.04), albedo, metal);
-    vec3 F = F0 + (1.0 - F0) * pow(1.0 - HoV, 5.0);
-
-    vec3 spec = (D * G * F) / max(4.0 * NoV * NoL, 0.001);
-    vec3 diff = (1.0 - F) * (1.0 - metal) * albedo / PI;
-    return (diff + spec) * lightCol * NoL;
-}
-
-// -----------------------------------------------------------------------------
-// Warm tungsten filament spill light across brass base, leads, stem & bench
-// -----------------------------------------------------------------------------
-vec3 evalFilamentSpill(vec3 p, vec3 N, vec3 V, vec3 albedo, float metal, float rough, bool isBench) {
-    if (uLightMode == 1) return vec3(0.0);
-
-    vec3 total = vec3(0.0);
-    // 3 emitter taps along the arched coiled filament (left, apex, right)
-    const float taps[3] = float[3](0.22, 0.50, 0.78);
-    float dim = clamp(uOpen, 0.0, 1.0);
-    float spillGain = mix(1.75, 0.55, dim);
-
-    for (int i = 0; i < 3; i++) {
-        float sN = taps[i];
-        float ang = sN * PI;
-        vec3 lPos = ARCH_CENTER + vec3(cos(ang) * ARCH_RADIUS, sin(ang) * ARCH_RADIUS, 0.0);
-
-        vec3 toL = lPos - p;
-        float dist2 = dot(toL, toL) + 0.06;
-        float dist = sqrt(dist2);
-        vec3 L = toL / dist;
-
-        float tempK;
-        vec3 rad;
-        filamentState(sN, tempK, rad);
-        vec3 lCol = blackbodyColor(tempK) * (spillGain / dist2);
-
-        // Soft shadow onto bench from the brass base assembly
-        float sh = 1.0;
-        if (isBench) {
-            sh = softShadow(p + N * 0.014, L, dist - 0.15, 7.0);
-        }
-        total += evalPBR(N, V, L, albedo, metal, rough, lCol) * sh;
-    }
-    return total;
-}
-
-// -----------------------------------------------------------------------------
-// Volumetric incandescent halo around the coiled filament
-// -----------------------------------------------------------------------------
-vec3 evalFilamentHalo(vec3 ro, vec3 rd, float tLimit) {
-    if (uLightMode == 1) return vec3(0.0);
-
-    float dim = clamp(uOpen, 0.0, 1.0);
-    float haloGain = mix(0.16, 0.055, dim);
-    vec3 glow = vec3(0.0);
-
-    // 7-point line integral along the arched filament
-    for (int i = 0; i < 7; i++) {
-        float sN = (float(i) + 0.5) / 7.0;
-        float ang = sN * PI;
-        vec3 fPos = ARCH_CENTER + vec3(cos(ang) * ARCH_RADIUS, sin(ang) * ARCH_RADIUS, 0.0);
-
-        float tProj = clamp(dot(fPos - ro, rd), 0.0, tLimit);
-        vec3 closest = ro + rd * tProj;
-        float d = length(closest - fPos);
-
-        float tempK;
-        vec3 rad;
-        filamentState(sN, tempK, rad);
-        vec3 bb = blackbodyColor(tempK);
-
-        // Tight core aura + wider soft glass-interior bloom
-        float coreAura = exp(-d * 18.0) * 0.90;
-        float softBloom = exp(-d * 4.2) * 0.18;
-        glow += bb * (coreAura + softBloom) * haloGain;
-    }
-    return glow;
-}
-
-// -----------------------------------------------------------------------------
-// Raymarching helpers
-// -----------------------------------------------------------------------------
 float traceScene(vec3 ro, vec3 rd, float tMax) {
     float t = 0.0;
     for (int i = 0; i < 128; i++) {
         vec3 p = ro + rd * t;
         float h = mapScene(p);
-        if (h < 0.0005) return t;
+        if (h < 0.00016) return t;
         t += h;
         if (t > tMax) break;
     }
@@ -533,7 +298,7 @@ float traceGlass(vec3 ro, vec3 rd, float tStart, float tMax) {
     for (int i = 0; i < 96; i++) {
         vec3 p = ro + rd * t;
         float h = sdGlassBulb(p);
-        if (abs(h) < 0.0008) return t;
+        if (abs(h) < 0.00016) return t;
         t += abs(h) * 0.85;
         if (t > tMax) break;
     }
@@ -552,255 +317,129 @@ vec3 acesToneMap(vec3 x) {
 }
 
 // -----------------------------------------------------------------------------
-// Main render
-// -----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
-
-    // Camera setup (0 = Hero full bulb + bench, 1 = ~2.5x Macro on coiled tungsten filament)
-    vec3 ro, ta;
-    float fl;
-    if (uCamMode == 1) {
-        ro = vec3(0.24, 1.62, 1.38);
-        ta = vec3(0.00, 1.59, 0.00);
-        fl = 2.15;
-    } else {
-        ro = vec3(0.55, 1.48, 5.15);
-        ta = vec3(0.00, 1.18, 0.00);
-        fl = 2.05;
+vec3 key;
+vec3 studio(vec3 d,float blur){
+    vec3 light=vec3(.016,.021,.032)*(.6+.55*d.y);
+    vec3 axis=normalize(cross(key,vec3(0,1,0)));
+    float x=dot(axis,d),y=dot(d,cross(axis,key));
+    float panel=(1.-smoothstep(.086,.10+blur,abs(x)))*(1.-smoothstep(.52,.56+blur,abs(y)))*max(dot(d,key),0.);
+    float edge=exp(-sq((x-.15)/(.012+blur)))*smoothstep(.69,.91,dot(d,key));
+    light+=vec3(.88,.94,1.)*(panel*2.1+edge*1.6);
+    light+=vec3(.52,.71,1.)*exp(-sq((d.z+.40)/(.058+blur)))*smoothstep(.38,.86,d.x)*3.;
+    light+=vec3(1.,.78,.53)*exp(-sq((d.z+.72)/(.11+blur)))*smoothstep(.25,.63,-d.x)*1.4;
+    light+=vec3(.88,.91,1.)*smoothstep(.81,.99,d.y)*.65;
+    return light;
+}
+vec3 source(float s){
+    float ends=min(s,1.-s);
+    float h=drive*(1.-.64*exp(-ends*17.))*(1.-.22*exp(-sq((s-.5)*27.)));
+    return vec3(3.8*h*h,1.46*h*h*h*h,.62*h*h*h*h*h*h);
+}
+vec3 positionOnArc(float s){
+    return ARCH_CENTER+ARCH_RADIUS*vec3(cos(PI*s),sin(PI*s),0.);
+}
+vec3 glow(vec3 ro,vec3 ray){
+    vec3 c=vec3(0);
+    for(int i=0;i<40;i++){
+        float s=(float(i)+.5)/40.;
+        vec3 v=positionOnArc(s)-ro;
+        float r=length(cross(v,ray));
+        c+=source(s)*(.020*exp(-sq(r/.052))+.0019*exp(-r*5.8));
     }
-
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
-    vec3 vv = cross(uu, ww);
-    vec3 rd = normalize(uu * uv.x + vv * uv.y + ww * fl);
-
-    // Studio background
-    vec3 col = studioEnv(rd, 0.25);
-
-    // Studio key & fill lights
-    vec3 keyDir = normalize(vec3(-0.60, 0.62, 0.50));
-    vec3 fillDir = normalize(vec3(0.75, 0.35, 0.52));
-    vec3 keyCol = vec3(0.72, 0.70, 0.66);
-    vec3 fillCol = vec3(0.24, 0.27, 0.32);
-
-    if (uLightMode == 1) {
-        keyCol = vec3(1.35);
-        fillCol = vec3(0.55);
-    } else if (uLightMode == 2) {
-        // Grazing raking light
-        keyDir = normalize(vec3(-0.94, 0.15, 0.31));
-        keyCol = vec3(1.45, 1.38, 1.28);
-        fillCol = vec3(0.24, 0.26, 0.30);
-    } else if (uLightMode == 3) {
-        // Backlit rim mode
-        keyDir = normalize(vec3(-0.24, 0.38, -0.89));
-        keyCol = vec3(1.65, 1.68, 1.75);
-        fillCol = vec3(0.22, 0.23, 0.26);
+    return c;
+}
+vec3 heatLight(vec3 p,vec3 n,vec3 r){
+    vec3 c=vec3(0);
+    for(int i=0;i<16;i++){
+        float s=(float(i)+.5)/16.;
+        vec3 v=positionOnArc(s)-p;
+        float d=dot(v,v);
+        vec3 l=v*inversesqrt(d+.000001);
+        float spec=pow(max(0.,dot(l,r)),32.);
+        c+=source(s)*(.0025*max(dot(n,l),0.)+.021*spec)/(d+.044);
     }
-
-    // 1. Primary solid scene trace (bench + brass base + stem + lead wires + coiled filament)
-    float tHit = traceScene(ro, rd, 22.0);
-    float tSceneLimit = (tHit > 0.0) ? tHit : 12.0;
-
-    if (tHit > 0.0) {
-        vec3 p = ro + rd * tHit;
-        vec3 N = calcNormal(p);
-        vec3 V = -rd;
-
-        float dHero = mapHero(p);
-        // Zero-bug rule #2: exact bench classification
-        bool isBench = (p.y <= dHero + 0.001);
-
-        int matId = MAT_BENCH;
-        float filS = 0.5;
-        if (!isBench) {
-            mapHeroDetail(p, matId, filS);
-        }
-
-        // Material properties
-        vec3 albedo = vec3(0.5);
-        float metal = 0.0;
-        float rough = 0.5;
-        vec3 emission = vec3(0.0);
-
-        if (isBench) {
-            // Subtle brushed dark slate/anodized studio bench surface
-            float grain = fbm2(p.xz * vec2(4.5, 14.0));
-            float fine = noise2(p.xz * 48.0);
-            albedo = mix(vec3(0.036, 0.037, 0.040), vec3(0.056, 0.055, 0.059), grain);
-            albedo *= 0.94 + 0.12 * fine;
-            metal = 0.08;
-            rough = mix(0.28, 0.44, grain);
-        } else if (matId == MAT_PLINTH) {
-            // Matte dark porcelain / blackened bronze studio socket foot
-            float g = fbm2(p.xz * 18.0 + p.y * 8.0);
-            albedo = mix(vec3(0.09, 0.085, 0.082), vec3(0.14, 0.13, 0.125), g);
-            metal = 0.18;
-            rough = mix(0.38, 0.52, g);
-        } else if (matId == MAT_BRASS) {
-            // Aged brushed vintage brass screw base with micro-lathe grain
-            float ang = atan(p.z, p.x);
-            float lathe = noise2(vec2(ang * 14.0, p.y * 160.0));
-            float patina = fbm2(vec2(ang * 3.0, p.y * 9.0));
-            vec3 brightBrass = vec3(0.84, 0.64, 0.28);
-            vec3 agedBrass   = vec3(0.56, 0.40, 0.16);
-            albedo = mix(agedBrass, brightBrass, 0.45 + 0.55 * patina);
-            metal = 0.92;
-            rough = clamp(0.22 + 0.18 * lathe + 0.08 * (1.0 - patina), 0.14, 0.48);
-        } else if (matId == MAT_STEM) {
-            // Clear-grey internal glass stem press
-            albedo = vec3(0.68, 0.72, 0.76);
-            metal = 0.12;
-            rough = 0.10;
-        } else if (matId == MAT_LEAD) {
-            // Nickel-iron lead-in support wires & molybdenum anchor
-            albedo = vec3(0.68, 0.67, 0.65);
-            metal = 0.94;
-            rough = 0.26;
-        } else if (matId == MAT_FILAMENT) {
-            // Dark sintered tungsten wire + incandescent blackbody emission
-            albedo = vec3(0.26, 0.25, 0.24);
-            metal = 0.88;
-            rough = 0.34;
-            if (uLightMode != 1) {
-                float tempK;
-                filamentState(filS, tempK, emission);
-            }
-        }
-
-        // Pure neutral grayscale clay override for uLightMode == 1
-        if (uLightMode == 1) {
-            if (isBench) {
-                albedo = vec3(0.24);
-                metal = 0.0;
-                rough = 0.55;
-            } else if (matId == MAT_PLINTH) {
-                albedo = vec3(0.32);
-                metal = 0.0;
-                rough = 0.52;
-            } else if (matId == MAT_BRASS) {
-                albedo = vec3(0.52);
-                metal = 0.12;
-                rough = 0.36;
-            } else if (matId == MAT_STEM) {
-                albedo = vec3(0.62);
-                metal = 0.05;
-                rough = 0.28;
-            } else if (matId == MAT_LEAD) {
-                albedo = vec3(0.46);
-                metal = 0.15;
-                rough = 0.35;
-            } else if (matId == MAT_FILAMENT) {
-                albedo = vec3(0.66);
-                metal = 0.15;
-                rough = 0.32;
-            }
-            emission = vec3(0.0);
-        }
-
-        float ao = calcAO(p, N);
-        float shKey = softShadow(p + N * 0.014, keyDir, 6.0, 12.0);
-        float shFill = softShadow(p + N * 0.014, fillDir, 5.0, 8.0);
-
-        // Direct studio softboxes
-        vec3 lit = evalPBR(N, V, keyDir, albedo, metal, rough, keyCol) * shKey;
-        lit += evalPBR(N, V, fillDir, albedo, metal, rough, fillCol) * shFill;
-
-        // Environment IBL reflection & diffuse bounce
-        vec3 R = reflect(-V, N);
-        vec3 envSpec = studioEnv(R, rough);
-        vec3 envDiff = studioEnv(N, 0.90);
-        vec3 F0 = mix(vec3(0.04), albedo, metal);
-        float NoV = max(dot(N, V), 0.0);
-        vec3 F = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NoV, 5.0);
-
-        lit += (envDiff * albedo * (1.0 - metal) * 0.42 + envSpec * F * 0.85) * ao;
-
-        // Warm incandescent tungsten light spilled onto brass, wires, stem & bench
-        if (matId != MAT_FILAMENT) {
-            lit += evalFilamentSpill(p, N, V, albedo, metal, rough, isBench);
-        }
-
-        lit += emission;
-
-        // Subtle studio distance fog on far bench into cyclorama
-        if (isBench) {
-            float fog = 1.0 - exp(-0.0065 * tHit * tHit);
-            vec3 bg = studioEnv(rd, 0.35);
-            lit = mix(lit, bg, clamp(fog, 0.0, 0.92));
-        }
-
-        col = lit;
+    return c;
+}
+vec3 shade(vec3 p,vec3 ray,vec3 bg){
+    int id;float s;
+    float d=mapHeroDetail(p,id,s);
+    bool floorHit=p.y<d+.0005;
+    vec3 n=floorHit?vec3(0,1,0):calcNormal(p);
+    float ao=calcAO(p,n);
+    vec3 r=reflect(ray,n);
+    float facing=clamp(dot(-ray,n),0.,1.);
+    if(uLightMode==1){
+        float sh=softShadow(p+n*.014,key,4.,11.);
+        if(floorHit)return mix(vec3(.022+.087*sh)*ao,bg,smoothstep(1.,5.,length(p.xz)));
+        return vec3((.07+.39*max(dot(n,key),0.)*sh+.05*(1.-facing))*ao);
     }
-
-    // 2. Volumetric incandescent filament glow inside the bulb
-    col += evalFilamentHalo(ro, rd, tSceneLimit);
-
-    // 3. Clear blown glass Edison bulb envelope (Fresnel reflections + grazing rim + warm internal bounce)
-    float tGlass = traceGlass(ro, rd, 0.05, tSceneLimit);
-    if (tGlass > 0.0 && tGlass < tSceneLimit) {
-        vec3 pg = ro + rd * tGlass;
-        vec3 Ng = calcGlassNormal(pg);
-        vec3 V = -rd;
-        float NoV = max(dot(Ng, V), 0.0);
-
-        // Physically-based Schlick Fresnel for borosilicate glass (IOR ~ 1.50, F0 = 0.04)
-        float fresnel = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
-        vec3 Rg = reflect(-V, Ng);
-        vec3 glassRefl = studioEnv(Rg, 0.035);
-
-        // Subtle glass thickness attenuation at grazing edge
-        float edgeMask = pow(1.0 - NoV, 2.8);
-        vec3 glassTint = (uLightMode == 1) ? vec3(0.82) : vec3(0.95, 0.96, 0.94);
-
-        if (uLightMode == 1) {
-            // Clean translucent neutral clay shell rim so bulb envelope + interior both read crisply
-            col = mix(col, col * glassTint, 0.14 + 0.22 * edgeMask);
-            col += glassRefl * (0.10 + 0.42 * fresnel);
-        } else {
-            // Subtle warm internal filament scatter / total-internal-reflection rim on glass wall
-            float dim = clamp(uOpen, 0.0, 1.0);
-            float tempMid;
-            vec3 radMid;
-            filamentState(0.5, tempMid, radMid);
-            vec3 warmRimCol = blackbodyColor(tempMid);
-
-            float distToArch = length(pg - ARCH_CENTER);
-            float warmGlass = exp(-distToArch * 1.45) * (0.045 + 0.30 * edgeMask) * mix(1.0, 0.38, dim);
-
-            // Slight transmission darkening at steep glass thickness edges
-            col *= mix(vec3(1.0), glassTint * 0.88, edgeMask * 0.45);
-            // Soft glass Fresnel studio softbox reflections + warm internal edge glow
-            col += glassRefl * (fresnel * 1.15);
-            col += warmRimCol * warmGlass;
-
-            // Secondary back-wall subtle internal reflection for double-walled blown glass depth
-            float tGlassBack = traceGlass(ro, rd, tGlass + 0.08, tSceneLimit);
-            if (tGlassBack > 0.0 && tGlassBack < tSceneLimit) {
-                vec3 pb = ro + rd * tGlassBack;
-                vec3 Nb = -calcGlassNormal(pb);
-                float NoVb = max(dot(Nb, V), 0.0);
-                float fb = 0.03 + 0.97 * pow(1.0 - NoVb, 5.0);
-                vec3 Rb = reflect(-V, Nb);
-                col += studioEnv(Rb, 0.07) * fb * 0.28;
-            }
-        }
+    if(floorHit){
+        float rad=length(p.xz);
+        float grain=noise2(p.xz*vec2(35,390));
+        float shadow=softShadow(p+n*.014,key,4.,8.);
+        float pool=smoothstep(.4,.82,rad)*exp(-.86*rad);
+        vec3 c=vec3(.018,.024,.034)*(.5+shadow)*(.73+.47*grain);
+        c+=source(.36)*pool*(.041+.022*grain);
+        c+=vec3(.06,.046,.025)*exp(-sq(p.x*3.)-sq(p.z*.87))*(.3+grain);
+        return mix(c*smoothstep(.438,.61,rad),bg,smoothstep(1.2,5.,rad));
     }
-
-    // Subtle studio vignette (preserves dark floor > 10 lum)
-    float vig = 1.0 - 0.14 * dot(uv, uv);
-    col *= vig;
-
-    // Neutral grayscale safeguard in clay mode
-    if (uLightMode == 1) {
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = vec3(lum);
+    vec3 hot=heatLight(p,n,r);
+    if(id==MAT_FILAMENT){
+        vec3 q=p-ARCH_CENTER;
+        float outer=dot(n,normalize(q-positionOnArc(s)+ARCH_CENTER+vec3(.00001)));
+        float back=smoothstep(-.022,.022,q.z);
+        return source(s)*(.19+.81*back)*(.62+.38*facing)*(.85+.15*outer)+.095*studio(r,.23)*ao;
     }
-
-    // ACES Filmic tone mapping + sRGB gamma
-    col = acesToneMap(max(col, vec3(0.005)));
-    col = pow(col, vec3(1.0 / 2.2));
-
-    fragColor = vec4(col, 1.0);
+    if(id==MAT_STEM){
+        float f=.065+.8*pow(1.-facing,3.);
+        vec3 internal=reflect(ray,normalize(n*vec3(.91,1.12,.92)));
+        float seal=1.-smoothstep(.003,.009,abs(abs(p.x)-.042));
+        return bg*.64+studio(r,.035)*f+hot*(.26+f)+studio(internal,.015)*.062+seal*vec3(.09,.051,.023)*(1.-smoothstep(.86,.89,p.y));
+    }
+    float a=atan(p.z,p.x+1e-7);
+    float grain=noise2(vec2(a*23.,p.y*369.))-.5;
+    float age=fbm2(vec2(a*5.,p.y*47.));
+    float marks=noise2(vec2(a*127.,p.y*177.))-.5;
+    n=normalize(n+vec3(.026*marks,.043*grain,.02*marks));
+    r=reflect(ray,n);
+    vec3 env=studio(r,.066+.13*age);
+    if(id==MAT_LEAD)return (studio(r,.29)*.31+hot*.55+vec3(.042))*ao;
+    if(id==MAT_PLINTH)return (.046*env+.11*hot+vec3(.013,.012,.014))*(1.+.19*marks)*ao;
+    vec3 brass=mix(vec3(.38,.14,.04),vec3(.88,.54,.20),age);
+    float cavity=smoothstep(.312,.358,length(p.xz));
+    return brass*(env*.63+hot+.056)*(.37+.63*cavity)*(1.+.42*grain+.24*marks)*ao;
+}
+vec3 render(vec2 uv){
+    bool macro=uCamMode==1;
+    vec3 ro=macro?vec3(.88,1.84,1.52):vec3(1.37,1.71,5.45);
+    vec3 target=macro?vec3(0,1.535,0):vec3(0,1.21,0);
+    vec3 w=normalize(target-ro),u=normalize(cross(w,vec3(0,1,0))),v=cross(u,w);
+    vec3 ray=normalize(w*(macro?2.13:1.96)+uv.x*u+uv.y*v);
+    vec3 bg=mix(vec3(.006,.008,.014),vec3(.032,.048,.074),exp(-sq((uv.x+.31)*1.82)-sq((uv.y-.1)*2.66)));
+    float t=traceScene(ro,ray,21.);
+    vec3 c=bg;
+    if(t>0.)c=shade(ro+t*ray,ray,bg);
+    float tg=traceGlass(ro,ray,.05,t>0.?t:12.);
+    if(tg>0.){
+        vec3 p=ro+tg*ray;
+        vec3 n=calcGlassNormal(p);
+        float edge=1.-clamp(dot(n,-ray),0.,1.);
+        float f=.042+.91*pow(edge,5.);
+        vec3 refl=studio(reflect(ray,n),.009);
+        c=c*(1.-.76*f)+refl*f+vec3(.054,.083,.10)*pow(edge,3.);
+        c+=source(.32)*(.001+.042*pow(edge,4.))*exp(-sq((p.y-1.49)*1.75));
+    }
+    if(uLightMode!=1)c+=glow(ro,ray);
+    else c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    return pow(acesToneMap(max(c,vec3(.004))),vec3(1./2.2));
+}
+void main(){
+    key=normalize(uLightMode==2?vec3(-1,.1,.1):uLightMode==3?vec3(-.45,.32,-1):vec3(-.91,.49,.28));
+    float phase=TWO_PI*fract(uTime/3.);
+    drive=(.21+.79*(.5-.5*cos(phase+.42)))*mix(1.,.45,clamp(uOpen,0.,1.));
+    if(uLightMode==1)drive=0.;
+    vec2 p=gl_FragCoord.xy-.5*uResolution;
+    float h=min(uResolution.y,uResolution.x*.87);
+    vec2 o=vec2(.125,.375),b=vec2(.375,-.125);
+    fragColor=vec4(.25*(render((p-o)/h)+render((p+o)/h)+render((p-b)/h)+render((p+b)/h)),1.);
 }

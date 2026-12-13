@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-51-cloud-inversion-fir-islands
 // Credits: Hash functions adapted from David Hoskins, Hash without Sine (MIT).
 // ACES fitted transform by Stephen Hill, published in Baking Lab (MIT).
 // Height-bounded inversion fog integration to terrain/canopy depth, montane fir island
@@ -12,14 +13,14 @@ precision highp int;
 // World coordinates in metres; +Y up. See terrain/README.md.
 uniform vec2 uResolution;
 uniform float uTime;      // seamless 3.0s loop (hero sampled at t = 1.2)
-uniform float uOpen;      // 0.0 = baseline inversion lid (48m); > 0.5 = rising inversion lid (+5.5m)
+uniform float uOpen;      // 0.0 = baseline inversion lid (56.5m); > 0.5 = rising inversion lid (+5.5m)
 uniform int uView;        // 0 = hero overlook, 1 = close mist shoreline & emerging firs, 2 = reverse across drainage
 uniform int uCamMode;     // 0 = hero framing, 1 = close shoreline macro (aliases uView == 1 when uView == 0)
 uniform int uLightMode;   // 0 = golden dawn cross-light, 1 = strict grayscale (R==G==B), 2 = grazing, 3 = backlit
 uniform int uLight;       // 0 = default dawn sun, 1 = high daylight, 2 = grazing
 uniform int uDebug;       // 0 = beauty, 1 = independent fog density vs. crown coverage, 2 = placement/landform/proxy IDs
 uniform float uSlide;     // lateral camera translation in metres
-uniform bool uReference;  // finer terrain traversal, 64-step fog integration, & extended fir proxy LOD
+uniform bool uReference;  // finer terrain traversal, 204-step fog integration, & extended fir proxy LOD
 uniform vec3 uEye, uTarget;
 out vec4 fragColor;
 
@@ -97,89 +98,43 @@ float mountainCrag(vec2 p) {
 const float FAR = 1080.0;
 const float SLOPE = 3.8;
 const float HAZE = 880.0;
-const float CELL = 5.4;
+const float CELL = 4.65;
 
 // Camera presets (EYE/LOOK Y are offsets above terrain height when uEye==uTarget)
-const vec3 EYE     = vec3(-30.0, 15.5, -58.0);
-const vec3 LOOK    = vec3(16.0, -14.0, 76.0);
-const vec3 CLOSE   = vec3(-4.0, 18.0, -14.0);
-const vec3 CLOOK   = vec3(32.0, -2.0, 34.0);
+const vec3 EYE     = vec3(-29., 27., -67.);
+const vec3 LOOK    = vec3(46., 83., 96.);
+const vec3 CLOSE   = vec3(31., 18., -1.);
+const vec3 CLOOK   = vec3(62., -2., 44.);
 const vec3 REVERSE = vec3(56.0, 18.0, 112.0);
 const vec3 RLOOK   = vec3(-26.0, -10.0, -36.0);
 // Low golden dawn sun skimming across the cloud sea from right-front-east
-const vec3 SUN_DEF = vec3(0.76, 0.23, 0.61);
+const vec3 SUN_DEF = vec3(0.667, 0.148, 0.91);
 
 // Broad, connected montane ridge-and-spur islands separated by mist-flooded dendritic drainages,
 // framed by sweeping broad-shouldered alpine massifs on BOTH forward (+Z) and reverse (-Z) horizons
 // (zero isolated cones, pinched tips, or sawtooth skyline triangles!).
 float height(vec2 p) {
-  vec2 wp = p + 14.0 * (vec2(fb3(p * 0.014 + vec2(1.7, -2.3)),
-                             fb3(p * 0.014 + vec2(-3.1, 4.2))) - 0.5);
-
-  // Deep dendritic valley floor (~16..24m, cleanly below 56.5m inversion sea)
-  float valleyBase = 16.0 + 6.0 * fb(p * 0.0085 + vec2(2.3, -1.8));
-
-  // Foreground rocky-and-forested overlook ridge spur (left foreground, crest ~74m)
-  vec2 dF = (wp - vec2(-38.0, -56.0)) / vec2(44.0, 42.0);
-  float foreSpur = 58.0 * exp(-dot(dF, dF));
-
-  // Deeply incised foreground drainage basin carving cleanly between overlook and right fir ridge
-  float foreTrough = -16.0 * exp(-sq((p.x - 10.0) / 26.0) - sq((p.y + 12.0) / 24.0));
-
-  // Connected midground watershed spine linking left and right fir islands via a mist-flooded saddle!
-  float spineZ = 104.0 + 26.0 * sin(wp.x * 0.018 - 0.4) + 0.16 * wp.x;
-  float spineBridge = 16.0 * exp(-sq((wp.y - spineZ) / 48.0)) * band(-140.0, -40.0, wp.x) * (1.0 - band(130.0, 220.0, wp.x));
-
-  // Foreground-right wooded fir spur branching off the right massif (crest ~74m)
-  vec2 dFN = (wp - vec2(52.0, 34.0)) / vec2(44.0, 40.0);
-  float foreRightNose = 50.0 * exp(-dot(dFN, dFN)) * (0.78 + 0.28 * ridge(p * 0.022 + vec2(3.1, -1.2)));
-
-  // Midground Left Fir Ridge (broad connected spur rising out of cloud sea, crest ~84m)
-  vec2 dL = (wp - vec2(-72.0, 88.0)) / vec2(60.0, 48.0);
-  float islandLeft = 56.0 * exp(-dot(dL, dL)) * (0.78 + 0.30 * ridge(p * 0.018 + vec2(1.4, 2.7)));
-  float leftNotch = -16.0 * exp(-sq((p.x + 48.0 - 0.25 * (p.y - 76.0)) / 12.0)) *
-                    exp(-sq((p.y - 76.0) / 36.0));
-
-  // Midground Right-Center Fir Massif Spur (broad wooded mountain ridge, crest ~88m)
-  vec2 dR = (wp - vec2(58.0, 132.0)) / vec2(78.0, 58.0);
-  float islandRight = 56.0 * exp(-dot(dR, dR)) * (0.78 + 0.30 * ridge(p * 0.016 - vec2(2.1, 0.8)));
-  float rightGully = -18.0 * exp(-sq((p.x - 36.0 + 0.30 * (p.y - 120.0)) / 13.0)) *
-                     exp(-sq((p.y - 118.0) / 38.0));
-
-  // Central-far low wooded fir ridge saddle emerging gently through the cloud sea
-  vec2 dC = (wp - vec2(-12.0, 195.0)) / vec2(58.0, 40.0);
-  float islandCenter = 42.0 * exp(-dot(dC, dC)) * (0.82 + 0.22 * fb3(p * 0.020));
-
-  // Broad, connected distant Cascade/Alpine massif chain along forward (+Z) horizon (z > 275m):
-  // Sweeping broad shoulders, intervening wide saddles & glacial U-valleys (zero narrow spikes!)
-  vec2 mp = p + 32.0 * (vec2(fb3(p * 0.0038 + vec2(2.1, -1.3)),
-                             fb3(p * 0.0038 + vec2(-1.9, 3.4))) - 0.5);
-  float farMask = band(265.0, 465.0, mp.y);
-  float farBroad = farMask * (
-      54.0 +
-      44.0 * mountainCrag(mp * vec2(0.0028, 0.0034) + vec2(3.1, -1.4)) +
-      22.0 * ridge(mp * vec2(0.0075, 0.0068) + vec2(-2.2, 4.1)) +
-      38.0 * exp(-sq((mp.x + 150.0) / 210.0)) * band(310.0, 560.0, mp.y) +
-      44.0 * exp(-sq((mp.x - 135.0) / 220.0)) * band(320.0, 590.0, mp.y) -
-      18.0 * exp(-sq((mp.x - 10.0) / 88.0)) * band(310.0, 490.0, mp.y));
-
-  // Broad connected alpine range along reverse (-Z) horizon (z < -185m)
-  float backMask = band(-185.0, -405.0, mp.y);
-  float backRange = backMask * (
-      48.0 +
-      40.0 * mountainCrag(mp * vec2(0.0032, 0.0038) + vec2(-2.3, 4.1)) +
-      20.0 * ridge(mp * vec2(0.0080, 0.0072) + vec2(1.7, -3.2)) +
-      36.0 * exp(-sq((mp.x + 115.0) / 195.0)) * band(-245.0, -500.0, mp.y) +
-      40.0 * exp(-sq((mp.x - 125.0) / 205.0)) * band(-260.0, -520.0, mp.y));
-
-  // Stratified fractured granite ribs & crags on emergent islands
-  float rawH = valleyBase + foreSpur + foreTrough + spineBridge + foreRightNose +
-               islandLeft + leftNotch + islandRight + rightGully + islandCenter;
-  float cragMask = band(48.0, 74.0, rawH) * (1.0 - farMask) * (1.0 - backMask);
-  float ribs = 4.0 * ridge(p * 0.026 + vec2(0.7, -3.1)) +
-               cragMask * (2.4 * mountainCrag(p * 0.052 + vec2(-1.4, 2.2)) + 0.85 * fb3(p * 0.16));
-
-  return max(8.0, rawH) + farBroad + backRange + ribs;
+  vec2 wp=p+vec2(10.*(n(p*.042)-.5),15.*(n(R*p*.026)-.5));
+  float crest=wp.y-120.-.32*wp.x;
+  float h=18.+52.*exp(-sq((wp.x+44.+.58*(wp.y+55.))/64.)-sq((wp.y+55.)/46.))+13.*exp(-sq((wp.x+25.)/27.)-sq((wp.y+63.)/22.));
+  h+=22.*exp(-sq((wp.x+39.)/31.)-sq((wp.y+18.)/33.));
+  h+=31.*exp(-sq((wp.x-79.)/58.)-sq((wp.y-37.)/32.));
+  h+=exp(-sq(crest/49.))*(24.+27.*exp(-sq((wp.x-39.)/39.))+14.*exp(-sq((wp.x-99.)/25.))+36.*exp(-sq((wp.x+92.)/47.))-13.*exp(-sq((wp.x+5.+crest*.32)/16.)));
+  // Oblique side drainage, resistant bedrock rib and apron below the prow.
+  vec2 r=vec2(wp.x-.43*crest,crest);
+  h-=9.*exp(-sq((r.x-61.)/15.)-sq((r.y+18.)/27.));
+  h+=4.*exp(-sq((r.x-41.)/19.)-sq((r.y+12.)/34.))+19.*exp(-sq((r.x-29.)/26.)-sq((r.y+47.)/39.));
+  h+=11.*exp(-sq((r.x-74.)/24.)-sq((r.y+37.)/33.));
+  h+=36.*exp(-sq((wp.x+15.)/69.)-sq((wp.y-226.)/47.));
+  h+=9.*exp(-sq((r.x-56.-r.y*.19)/23.)-sq((r.y+58.)/33.));
+  h+=4.*n(wp*.056)+2.*n(R*p*.18);
+  float joint=n(R*p*vec2(.29,.14));
+  h+=band(43.,69.,h)*(2.25*band(.33,.67,joint)+.86*n(p*.57)-1.6);
+  if(abs(p.y)>255.){
+    vec2 m=p*vec2(.0035,.005);
+    h+=band(255.,490.,abs(p.y))*(26.+44.*mountainCrag(m)+29.*n(m*.82)+9.*ridge(m*2.3)+36.*exp(-sq((p.x+124.)/162.))-29.*exp(-sq((p.x-169.)/142.))+band(520.,755.,abs(p.y))*(27.+89.*n(m*.7)+35.*ridge(m*.83)));
+  }
+  return h;
 }
 
 float terrainSlope(vec2 q) {
@@ -192,12 +147,16 @@ float terrainSlope(vec2 q) {
 // Inversion lid height field (sculpted stratocumulus billow pillows with cyclic harmonic drift).
 float inversionLid(vec2 q, float baseLid, float windWave) {
   float s1 = sin(windWave), c1 = cos(windWave);
-  vec2 driftA = vec2(4.2 * s1, 2.4 * c1);
-  vec2 driftB = vec2(-2.8 * c1, 3.6 * s1);
-  float billow1 = fb3((q + driftA) * 0.022 + vec2(1.4, -2.1));
-  float billow2 = fb3((q + driftB) * 0.056 + vec2(-3.2, 4.5));
-  float puff    = sq(n((q + driftA * 0.6) * 0.092 + vec2(6.1, -1.9)));
-  float wave = 5.4 * (billow1 - 0.44) + 2.6 * (billow2 - 0.48) + 1.6 * (puff - 0.35);
+  // The stable cold pool is stretched along the drainage. Entrained air
+  // roughens its exposed margins and leaves quiet patches in the lee.
+  vec2 d=vec2(1.18*s1+.33*c1,.79*c1);
+  vec2 sh=R*(q+d);
+  float shear=fb3(sh*.023+2.);
+  sh.y+=18.*(shear-.5);
+  float bank=fb3(sh*vec2(.009,.028)+vec2(7.,1.));
+  float ripple=fb3(sh*vec2(.046,.107)-4.);
+  float wave=13.*(bank-.47)+3.8*(shear-.5)+
+             mix(1.7,6.6,band(.31,.71,shear))*(ripple-.5);
   return baseLid + wave;
 }
 
@@ -206,25 +165,31 @@ float inversionLid(vec2 q, float baseLid, float windWave) {
 float fogDensity(vec3 p, float baseLid, float windWave, float terrainH) {
   float lid = inversionLid(p.xz, baseLid, windWave);
   float belowLid = lid - p.y;
-  if (belowLid < -2.6) return 0.0;
+  if (belowLid < -4.) return 0.0;
 
-  float topProfile = band(-2.2, 3.2, belowLid);
+  // Wisps of clear air entrained into the cap, strongest on its downwind edge.
+  float s1=sin(windWave),c1=cos(windWave);
+  vec3 eddy=p*vec3(.31,.53,.41)-vec3(.38*s1,.18*c1,.21*c1);
+  float fray=n3(eddy+.72*n3(eddy*.51))-.5;
+  float topProfile = band(-3., 1.85, belowLid+fray*3.2);
   float agl = p.y - terrainH;
   float groundContact = band(-0.6, 1.5, agl);
 
-  float s1 = sin(windWave), c1 = cos(windWave);
-  vec3 adv1 = vec3(3.2 * s1, 0.5 * c1, 2.2 * c1);
-  vec3 adv2 = vec3(-2.4 * c1, -0.4 * s1, 2.8 * s1);
-  float turb1 = n3((p + adv1) * vec3(0.044, 0.11, 0.044) + vec3(2.1, 0.7, -1.4));
-  float turb2 = n3((p + adv2) * vec3(0.125, 0.26, 0.125) + vec3(-4.3, 1.9, 3.2));
-  float turb3 = n3((p + adv1 * 0.5) * vec3(0.28, 0.45, 0.28) + vec3(7.2, -3.1, 1.8));
-  float cloudCell = 0.52 * turb1 + 0.32 * turb2 + 0.16 * turb3;
-
+  // Overlapping parcels advected east. The inactive parcel resets at zero weight.
+  float f=windWave/TAU,g=fract(f+.5);
+  vec3 q=p*vec3(.084,.185,.146)+.79*n3(p*.084)+.34*n3(p*.19);
+  vec3 flow=vec3(.94,.14,-.24);
+  float blend=.5-.5*cos(windWave);
+  vec3 qa=q-f*flow,qb=q-g*flow+9.;
+  float lod=1.-band(45.,195.,length(p.xz));
+  float a=n3(qa)+.56*mix(.5,n3(qa*2.22),.28+.72*lod)+.28*mix(.5,n3(qa*4.7),lod);
+  float b=n3(qb)+.56*mix(.5,n3(qb*2.22),.28+.72*lod)+.28*mix(.5,n3(qb*4.7),lod);
+  float cloudCell=mix(b,a,blend)/1.84;
   float depthMix = band(0.8, 7.5, belowLid);
-  float wispyTop = band(0.30, 0.72, cloudCell + 0.36 * depthMix);
-  float drainagePool = 1.0 + 0.85 * band(baseLid + 1.5, baseLid - 14.0, terrainH);
+  float wispyTop = band(.39,.69, cloudCell + 0.31 * depthMix);
+  float drainagePool = 1.0 + 0.85 * (1.-band(baseLid-14.,baseLid+1.5,terrainH));
 
-  return topProfile * groundContact * wispyTop * drainagePool * 0.105;
+  return topProfile * groundContact * wispyTop * drainagePool * 0.208;
 }
 
 // Integrate height-bounded inversion fog strictly over [tNear, min(tFar, tStop)].
@@ -232,8 +197,8 @@ float fogDensity(vec3 p, float baseLid, float windWave, float terrainH) {
 vec4 integrateInversionFog(vec3 eye, vec3 v, float tStop, vec3 sun, vec3 sunCol, vec3 skyAmb,
                            float baseLid, float windWave, int lightMode, out float outTau) {
   outTau = 0.0;
-  float ceilY = baseLid + 7.5;
-  float floorY = 6.0;
+  float ceilY = baseLid + 13.;
+  float floorY = 6.;
 
   float tNear = 0.5;
   float tFar = min(tStop, FAR);
@@ -255,28 +220,24 @@ vec4 integrateInversionFog(vec3 eye, vec3 v, float tStop, vec3 sun, vec3 sunCol,
   float hg2 = (1.0 - g2 * g2) / (4.0 * PI * pow(max(1.0 + g2 * g2 - 2.0 * g2 * cosT, 0.05), 1.5));
   float phaseHG = mix(hg2, hg1, 0.72) * 2.5 + 0.44;
 
-  int steps = uReference ? 64 : 46;
-  float span = tFar - tNear;
+  int steps = uReference ? 204 : 176;
+
   float T = 1.0;
   vec3 lightAcc = vec3(0.0);
   float tauAcc = 0.0;
 
   // Physically grounded stratocumulus scatter: warm silver-pewter/violet troughs (never neon blue!)
   // transitioning to luminous dawn cream-gold on sunlit cloud pillows.
-  vec3 coolTrough = (lightMode == 1) ? vec3(0.38) : vec3(0.46, 0.48, 0.58);
-  vec3 warmTop    = (lightMode == 1) ? vec3(0.96) : (lightMode == 3 ? vec3(1.52, 1.02, 0.68) : vec3(1.38, 1.08, 0.82));
+  vec3 coolTrough = (lightMode == 1) ? vec3(0.38) : vec3(.48,.465,.437);
+  vec3 warmTop    = (lightMode == 1) ? vec3(0.96) : (lightMode == 3 ? vec3(1.52, 1.02, 0.68) : vec3(1.28, 1.08, .91));
 
   float tCur = tNear;
-  for (int i = 0; i < 64; i++) {
-    if (i >= steps || tCur >= tFar || T < 0.015) break;
-    float u0 = float(i) / float(steps);
-    float u1 = float(i + 1) / float(steps);
-    float w0 = mix(u0, u0 * u0, 0.40);
-    float w1 = mix(u1, u1 * u1, 0.40);
-    float dt = (w1 - w0) * span;
-    float tm = tNear + 0.5 * (w0 + w1) * span;
-    tCur = tNear + w1 * span;
+  for (int i = 0; i < 204; i++) {
+    if (i >= steps || tCur >= tFar || T < 0.02) break;
 
+    float dt=min(tFar-tCur,(uReference?.84:1.)*min(9.,.5+.006*tCur));
+    float tm=tCur+.5*dt;
+    tCur+=dt;
     vec3 p = eye + v * tm;
     float h = height(p.xz);
     float d = fogDensity(p, baseLid, windWave, h);
@@ -285,29 +246,29 @@ vec4 integrateInversionFog(vec3 eye, vec3 v, float tStop, vec3 sun, vec3 sunCol,
       tauAcc += stepTau;
 
       // Two-tap directional sunlight self-shadowing across stratocumulus pillows
-      float dSun1 = fogDensity(p + sun * 7.5, baseLid, windWave, h);
-      float dSun2 = fogDensity(p + sun * 18.0, baseLid, windWave, h);
-      float cloudBeer = exp(-(dSun1 * 15.0 + dSun2 * 10.0));
+      float dSun1 = fogDensity(p + sun * 3.5, baseLid, windWave, h);
+      float dSun2 = fogDensity(p + sun * 10., baseLid, windWave, h);
+      float cloudBeer = exp(-(dSun1 * 7.0 + dSun2 * 5.0));
 
       // Smooth soft-penumbra mountain-island shadow cast gently across the cloud sea
       float islandShadow = 1.0;
       for (int sIdx = 1; sIdx <= 4; sIdx++) {
-        float sd = float(sIdx) * 20.0;
+        float sd = float(sIdx*sIdx) * 7.5;
         vec3 pM = p + sun * sd;
         float clearH = pM.y - height(pM.xz);
-        islandShadow = min(islandShadow, sat(0.5 + clearH / (8.5 + sd * 0.25)));
+        islandShadow = min(islandShadow, sat(0.5 + (clearH-6.) / (7. + sd * .125)));
       }
-      islandShadow = mix(0.48, 1.0, islandShadow);
+      islandShadow = mix(0.036, 1.0, islandShadow);
 
       float lidFrac = sat(1.0 - (baseLid + 4.5 - p.y) / 11.5);
       float powder = 1.0 - exp(-stepTau * 4.8);
-      float sunVis = cloudBeer * islandShadow * (0.34 + 0.66 * lidFrac);
+      float sunVis = cloudBeer * islandShadow * (0.23 + 0.77 * lidFrac);
 
       // Subtle warm sky-scattered ambient fills cloud valleys realistically (eliminates baby-blue tint)
       vec3 ambFill = coolTrough * mix(skyAmb * 1.9, vec3(0.42, 0.40, 0.44), lightMode == 1 ? 1.0 : 0.45);
       vec3 scatter = mix(ambFill,
-                         warmTop * sunCol * (0.32 + 0.56 * phaseHG),
-                         sat(sunVis * (0.52 + 0.48 * powder)));
+                         warmTop * sunCol * (0.30 + 0.60 * phaseHG),
+                         sat(sunVis * (0.8 + 0.2 * powder)));
       float stepT = exp(-stepTau);
       lightAcc += T * scatter * (1.0 - stepT);
       T *= stepT;
@@ -323,14 +284,14 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, float baseLid) {
   vec2 q = p.xz;
   float y = p.y;
   float macro = fb(q * 0.050 + vec2(2.1, -1.7));
-  float fine  = fb(q * 0.42 + vec2(-4.2, 3.1));
+  float fine=.6*n3(p*.71)+.4*n3(p*3.6);
   float rck   = ridge(q * 0.24 + vec2(1.1, 2.8));
 
   vec3 rockDark  = vec3(0.065, 0.072, 0.088);
-  vec3 rockLight = vec3(0.25, 0.245, 0.232);
-  float strata   = 0.5 + 0.5 * sin(y * 0.45 + 2.8 * fb3(q * 0.08));
+  vec3 rockLight = vec3(.39,.32,.26);
+  float strata=n3(p*vec3(.35,.71,.38)+.55*macro);
   float crevice  = band(0.64, 0.88, ridge(q * 0.36 + vec2(2.3, -1.9)));
-  vec3 rock = mix(rockDark, rockLight, 0.20 + 0.46 * fine + 0.22 * rck + 0.16 * strata);
+  vec3 rock = mix(rockDark, rockLight, 0.04 + 0.64 * fine + 0.12 * rck + 0.34 * strata);
   rock *= mix(1.0, 0.54, crevice);
 
   // Rich damp montane moss, bracken fern & deep evergreen needle duff
@@ -347,10 +308,11 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, float baseLid) {
                     band(0.66, 0.80, N.y) * (1.0 - band(0.88, 0.96, N.y));
   vec3 screeCol = mix(vec3(0.18, 0.175, 0.165), vec3(0.32, 0.305, 0.285), fine);
   rock = mix(rock, screeCol, screeZone * 0.72);
-  float vegMask = band(0.46, 0.78, N.y) * (1.0 - band(90.0, 118.0, y)) * (1.0 - 0.50 * band(0.62, 0.86, rck));
+  float vegMask = band(0.52, 0.86, N.y) * (1.0 - band(90.0, 118.0, y)) * (1.0 - 0.50 * band(0.62, 0.86, rck));
   vec3 col = mix(rock, floorCol, vegMask * 0.88);
 
-  float farSnow = band(108.0, 144.0, y) * band(0.56, 0.84, N.y + 0.16 * (macro - 0.5));
+  if(abs(q.y)>255.) col=mix(col,vec3(.044,.067,.082),.83*band(255.,430.,abs(q.y)));
+  float farSnow = band(179.0, 232.0, y) * band(0.56, 0.84, N.y + 0.16 * (macro - 0.5));
   col = mix(col, vec3(0.84, 0.88, 0.94), farSnow * 0.88);
   return col;
 }
@@ -359,9 +321,9 @@ vec3 sky(vec3 v, vec3 sun, int lightMode, float phase) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
 
-  vec3 zenith  = vec3(0.052, 0.145, 0.36);
-  vec3 horizon = vec3(0.84, 0.72, 0.60);
-  vec3 sunGlow = vec3(0.98, 0.52, 0.20);
+  vec3 zenith  = vec3(.075,.265,.56);
+  vec3 horizon = vec3(1.25, .83, .49);
+  vec3 sunGlow = vec3(1.4, .66, .29);
 
   if (lightMode == 1) {
     zenith = vec3(0.14);
@@ -377,7 +339,7 @@ vec3 sky(vec3 v, vec3 sun, int lightMode, float phase) {
     sunGlow = vec3(1.22, 0.58, 0.22);
   }
 
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.44));
+  vec3 c = mix(horizon, zenith, pow(sat(y*2.9), 0.54));
   c += sunGlow * pow(s, 4.5) * (1.0 - 0.55 * sat(y));
 
   float wAng = TAU * phase;
@@ -389,79 +351,8 @@ vec3 sky(vec3 v, vec3 sun, int lightMode, float phase) {
   c = mix(c, cCol, vapor * 0.64);
 
   vec3 discCol = (lightMode == 1) ? vec3(1.6) : vec3(2.8, 2.0, 1.3);
-  c += sunGlow * 0.72 * pow(s, 24.0) + discCol * band(0.9994, 0.99992, s);
+  c += sunGlow * 1.45 * pow(s, 48.0)+sunGlow*1.95*pow(s,430.) + discCol * band(0.999984, 0.999994, s);
   return c;
-}
-
-// Dense montane fir bough spray proxy with explicit fractional crown-coverage accumulation.
-void firBough(vec3 o, vec3 v, vec3 center, vec3 radii, vec2 leanXZ, vec3 needleBase,
-              float seed, float baseH,
-              inout float t, inout vec3 norm, inout vec3 pigment, inout int matId,
-              inout float occl, inout float hitRootH, inout float crownCov) {
-  vec3 p = o - center;
-  vec3 dir = v;
-  p.xz -= leanXZ * p.y;
-  dir.xz -= leanXZ * dir.y;
-
-  vec3 invR = 1.0 / max(radii, vec3(0.05));
-  vec3 a = dir * invR;
-  vec3 b = p * invR;
-  float aa = dot(a, a);
-  float bb = dot(a, b);
-  float disc = bb * bb - aa * (dot(b, b) - 1.0);
-  if (disc <= 0.0) return;
-
-  float halfSpan = sqrt(disc) / aa;
-  float mid = -bb / aa;
-  float nearT = max(0.015, mid - halfSpan);
-  float farT  = min(t, mid + halfSpan);
-  if (farT <= nearT) return;
-
-  float chordFrac = sat((min(farT, mid + halfSpan) - nearT) / max(2.0 * halfSpan, 0.05));
-  float at = nearT;
-  vec3 radial = b + at * a;
-  vec3 pos = o + at * v;
-  float foliage = 0.0;
-  bool found = false;
-  float stride = max(0.030, (mid + halfSpan - nearT) / 10.0);
-
-  for (int j = 0; j < 11; j++) {
-    if (at >= farT) break;
-    radial = b + at * a;
-    pos = o + v * at;
-    vec2 fCoord = pos.xz * 1.45 + pos.y * vec2(0.44, -0.68);
-    float clump = 0.58 * n(fCoord * 2.0 + seed * 12.1) +
-                  0.42 * n((pos.xy + pos.z * 0.42) * 5.0 + seed * 3.3);
-    float micro = (1.0 - band(45.0, 135.0, at)) * (n(fCoord * 11.5) - 0.5);
-    float rH = length(radial.xz);
-    float az = atan(radial.z, radial.x);
-    float fan = 0.5 + 0.5 * cos(az * 7.0 + seed * 6.28 + 1.7 * radial.y);
-    float droop = radial.y + 0.28 * rH * rH - 0.06;
-    float fill = 1.0 - rH * rH - 1.60 * droop * droop - 0.38 * (1.0 - fan) * rH;
-    if (fill > 0.24 + (clump - 0.44) * 1.38 + micro * 0.46) {
-      found = true;
-      foliage = clump + 0.46 * micro;
-      break;
-    }
-    at += stride;
-  }
-
-  crownCov = sat(crownCov + (found ? 0.90 : 0.24 * chordFrac));
-  if (!found) return;
-
-  vec3 g = radial * invR;
-  g.y -= dot(leanXZ, g.xz);
-  vec3 gN = normalize(g + vec3(1e-6));
-  vec2 nf = pos.xz + pos.y * vec2(0.47, -0.71);
-  norm = normalize(gN + 1.9 * vec3(n(nf * 5.2 + 7.0) - 0.5,
-                                   n(pos.xy * 5.4 + 2.0) - 0.45,
-                                   n(nf * 4.8 + 17.0) - 0.5));
-  float outer = sat(0.55 * length(radial) + 0.45 * (radial.y * 0.5 + 0.5));
-  pigment = needleBase * (0.48 + 0.90 * sat(foliage) + 0.22 * n(pos.xy * 10.5 + pos.z * 2.1));
-  occl = sat(0.28 + 0.72 * outer);
-  matId = 2;
-  hitRootH = baseH;
-  t = at;
 }
 
 void firTrunk(vec3 o, vec3 v, vec3 foot, vec3 tip, float r0, float r1, vec3 barkCol, float baseH,
@@ -513,16 +404,13 @@ FirSpec evalFirCell(vec2 id) {
   s.valid = false;
   vec2 rnd = hash2(id + vec2(23.1, 59.7));
   float seed = hash(id + vec2(81.3, 14.9));
-  vec2 root = (id + 0.14 + 0.72 * rnd) * CELL;
+  vec2 root = (id + 0.08 + 0.84 * rnd) * CELL;
 
   // Keep camera overlooks open without blocking foreground sightlines
   float camClear = band(12.0, 18.0, length(root - EYE.xz)) *
                    band(7.5, 12.5, length(root - CLOSE.xz)) *
                    band(10.0, 16.0, length(root - REVERSE.xz));
   if (camClear < 0.15) return s;
-
-  // Open sightline corridor from hero overlook directly down into the mist-flooded drainage
-  if (root.y > -48.0 && root.y < -18.0 && root.x > -28.0 && root.x < 4.0) return s;
 
   float h0 = height(root);
   // Dense montane fir belt spanning WELL BELOW and ABOVE INV_TOP (32..100m) across every drainage!
@@ -532,19 +420,24 @@ FirSpec evalFirCell(vec2 id) {
   if (sl > 1.85) return s;
 
   float stand = fb3(root * 0.026 + vec2(4.2, -1.9));
-  float prob = (0.78 + 0.20 * band(0.20, 0.66, stand)) *
+  float scar=band(.45,.73,n(R*root*vec2(.032,.078)+8.))*band(.3,1.2,sl);
+  float prob = (1.-.86*scar)*(.52 + .53 * band(0.20, 0.66, stand)) *
                band(32.0, 40.0, h0) * (1.0 - band(90.0, 100.0, h0)) *
-               (1.0 - band(1.35, 1.85, sl)) * camClear;
+               (1.0 - band(1.0, 1.58, sl)) * camClear;
   if (hash(id + vec2(47.3, 93.1)) >= prob) return s;
 
+  float shelter=n(root*.052+15.);
+  float age=band(.24,.82,.65*stand+.35*shelter);
+  float exposure=band(.51,1.5,sl)*band(47.,83.,h0);
+  if(shelter<.17 && seed<.65)return s;
   // Lush tall montane alpine firs: 11..21m tall with full conical tiered crowns
   float h = (10.5 + 10.5 * sq(seed)) * (0.80 + 0.26 * band(34.0, 68.0, h0));
-  float w = (2.35 + 1.45 * seed) * (0.86 + 0.22 * stand);
+  float w = (2.6 + 1.35 * seed) * (0.86 + 0.22 * stand);
 
   s.root = root;
   s.baseH = h0;
-  s.height = h;
-  s.width = w;
+  s.height=h*(.67+.55*age-.29*exposure-.19*scar)*(.84+.28*hash(id-43.));
+  s.width=min(3.68,w*(.48+.52*hash(id+9.)+.32*age-.25*exposure));
   s.seed = seed;
   s.valid = true;
   return s;
@@ -558,7 +451,7 @@ void visitFirCell(vec3 o, vec3 v, vec2 id, float windWave, float maxDist,
   float vv = dot(v.xz, v.xz);
   float invVV = 1.0 / max(vv, 1e-6);
   float projC = dot(relC, v.xz) * invVV;
-  float boundR = CELL * 1.02;
+  float boundR = CELL * 1.72;
   vec2 perpC = relC - projC * v.xz;
   float ds = boundR * boundR - dot(perpC, perpC);
   if (ds < 0.0) return;
@@ -566,7 +459,7 @@ void visitFirCell(vec3 o, vec3 v, vec2 id, float windWave, float maxDist,
   float halfT = sqrt(ds * invVV);
   float startT = max(0.0, projC - halfT);
   float endT = min(t, projC + halfT);
-  if (startT > endT || startT > maxDist) return;
+  if (startT > endT || length(relC) > maxDist) return;
 
   FirSpec s = evalFirCell(id);
   if (!s.valid) return;
@@ -576,51 +469,54 @@ void visitFirCell(vec3 o, vec3 v, vec2 id, float windWave, float maxDist,
   if (min(lowY, highY) > s.baseH + s.height * 1.14 + 0.7 || max(lowY, highY) < s.baseH - 0.8) return;
 
   vec3 origin = vec3(s.root.x, s.baseH, s.root.y);
-  float sway = (0.14 + 0.16 * s.seed) * sin(windWave + s.root.x * 0.08 + s.root.y * 0.06);
-  vec3 tip = origin + vec3((s.seed - 0.5) * 0.35 + sway, s.height, (hash(id + 5.0) - 0.5) * 0.35 + sway * 0.5);
+  float sway = (0.004 + 0.008 * s.seed) * sin(windWave + s.root.x * 0.08 + s.root.y * 0.06);
+  vec3 tip = origin + vec3((s.seed - 0.5) * 1.22 + sway + .79*band(56.,80.,s.baseH)*n(s.root*.047), s.height, (hash(id + 5.0) - 0.5) * 0.91 + sway * 0.5);
 
   vec3 barkCol = vec3(0.095, 0.068, 0.052);
-  vec3 needleCol = mix(vec3(0.015, 0.054, 0.044), vec3(0.036, 0.084, 0.054), s.seed);
+  vec3 needleCol = mix(vec3(0.014, 0.038, 0.034), vec3(0.042, 0.066, 0.044), s.seed);
 
-  firTrunk(o, v, origin - vec3(0.0, 0.55, 0.0), tip, 0.12 + 0.14 * s.seed, 0.020,
+  firTrunk(o, v, origin - vec3(0.0, 0.55, 0.0), tip, 0.045 + 0.008 * s.height, 0.020,
            barkCol, s.baseH, t, norm, pigment, matId, occl, hitRootH, crownCov);
 
-  // Cohesive conical spire crown apex tuft so emerging fir tips NEVER read as bare sticks with beads!
-  float farScale = 1.0 + 0.42 * band(65.0, 185.0, startT);
-  vec3 apexPos = tip - vec3(0.0, 0.55 + 0.35 * s.seed, 0.0);
-  vec3 apexRad = vec3(0.52 + 0.24 * s.seed, 1.35 + 0.55 * s.seed, 0.52 + 0.24 * s.seed) * farScale;
-  firBough(o, v, apexPos, apexRad, vec2(0.0), needleCol * 1.12, s.seed + 0.93,
-           s.baseH, t, norm, pigment, matId, occl, hitRootH, crownCov);
 
-  // Keep LOD aligned between normal and uReference so referenceDelta remains tightly bounded
-  int boughs = (startT < 82.0) ? 18 : (startT < 160.0 ? 13 : 9);
-
-  for (int j = 0; j < 18; j++) {
-    if (j >= boughs) break;
-    float u = (float(j) + 0.25) / float(boughs);
-    float ang = float(j) * 2.39996 + s.seed * TAU;
-    vec2 side = vec2(cos(ang), sin(ang));
-    vec2 perp = vec2(-side.y, side.x);
-    float bLen = s.width * (1.0 - 0.74 * u) * (0.80 + 0.30 * hash(id + vec2(float(j), 2.3)));
-    float by = 0.07 + 0.88 * u;
-    vec3 joint = mix(origin, tip, by);
-    vec3 endP = joint + vec3(side.x * bLen, -bLen * (0.26 + 0.14 * s.seed), side.y * bLen);
-
-    if (startT < 58.0) {
-      firTrunk(o, v, joint, endP, 0.038 * (1.0 - 0.55 * u), 0.010, barkCol, s.baseH,
-               t, norm, pigment, matId, occl, hitRootH, crownCov);
-    }
-
-    int sprays = (startT < 88.0) ? 3 : 2;
-    for (int k = 0; k < 3; k++) {
-      if (k >= sprays) break;
-      float fk = 0.26 + 0.35 * float(k);
-      vec3 spPos = mix(joint, endP, fk);
-      spPos.xz += perp * 0.15 * bLen * sin(float(k) * 4.1 + ang);
-      vec3 spRad = vec3(0.48 * bLen + 0.24, 0.30 * bLen + 0.20, 0.46 * bLen + 0.23) * farScale;
-      firBough(o, v, spPos, spRad, side * 0.22, needleCol, s.seed + u + float(k) * 0.31,
-               s.baseH, t, norm, pigment, matId, occl, hitRootH, crownCov);
-    }
+  // Intersect a leaning cylinder, then resolve branch fans in stem space.
+  vec2 lean=(tip.xz-origin.xz)/s.height;
+  vec2 a=o.xz-origin.xz-lean*(o.y-origin.y), b=v.xz-lean*v.y;
+  float mid=-dot(a,b)/max(dot(b,b),1.e-7);
+  vec2 offset=a+b*mid;
+  float chord=s.width*s.width-dot(offset,offset);
+  if(chord<=0.)return;
+  float span=sqrt(chord/max(dot(b,b),1.e-7));
+  float st=max(.02,mid-span), en=min(mid+span,t);
+  float stride=max(.035,(en-st)/53.);
+  float skirt=.06+.34*hash(id+45.)+.11*band(56.,85.,s.baseH);
+  float ragged=n(s.root*.089);
+  for(int i=0;i<54;i++){
+    float at=st+float(i)*stride;
+    if(at>=en)break;
+    float y=o.y-origin.y+at*v.y;
+    float u=(y/s.height-skirt)/(1.-skirt);
+    if(u<0.||u>1.)continue;
+    vec2 r=a+b*at;
+    float rad=length(r);
+    float width=s.width*(.019+.96*pow(max(.0,1.-u),.71+.36*s.seed))*(.56+.44*band(.0,.18,u));
+    if(rad>width)continue;
+    float level=y+rad*(.35+.42*ragged-.66*u)-.16*rad*rad/s.width;
+    float az=atan(r.y,r.x+.00001);
+    float whorl=level*(1.04+.66*s.seed)+s.seed*31.+.29*sin(3.*az+level)+.22*sin(5.*az-level*.73)+.69*n(vec2(level*.83,s.seed*35.));
+    float fan=n3(vec3(cos(az)*2.9,sin(az)*2.9,level*1.42)+s.seed*24.);
+    float spray=n3(vec3(r*5.1,level*9.)+s.seed*77.);
+    float tuft=n3(vec3(r*14.,level*20.)+s.seed*17.);
+    float loss=band(.41,.76,ragged)*band(.12,.47,r.x)*(.31+.65*n(s.root+y*.37));
+    float fanAxis=cos(az*floor(5.+5.*s.seed)+s.seed*71.+floor(whorl+.5)*2.4);
+    float whorlMask=band(-.68,.94,cos(whorl*TAU+.88*fan));
+    float reach=.17-loss+.37*fan+(.19+.19*fanAxis)*whorlMask+.125*whorlMask
+                +.70*(spray-.5)+.63*(tuft-.5);
+    if(rad>width*reach)continue;
+    norm=normalize(vec3(r.x,.15+rad*(.33+.45*sin(whorl*TAU)),r.y)+.65*vec3(spray-.5,tuft-.5,fan-.5));
+    pigment=needleCol*(.65+tuft*.45+u*.21)*(.93+.89*spray)*mix(vec3(.73,.95,1.12),vec3(1.32,1.02,.79),ragged);
+    occl=.45+.32*u+.35*rad/width;
+    t=at; matId=2;hitRootH=s.baseH;crownCov=1.;return;
   }
 }
 
@@ -648,8 +544,8 @@ bool traceFirs(vec3 o, vec3 v, float limit, float windWave, float maxDist,
     }
   }
 
-  int maxSteps = uReference ? 76 : 56;
-  for (int j = 0; j < 76; j++) {
+  int maxSteps = uReference ? 105 : 96;
+  for (int j = 0; j < 105; j++) {
     if (j >= maxSteps) break;
     float entry = min(next.x, next.y);
     if (entry >= min(t, maxDist)) break;
@@ -675,7 +571,7 @@ bool traceFirs(vec3 o, vec3 v, float limit, float windWave, float maxDist,
 // Continuous distant fir canopy coverage field on ridge islands beyond DDA proxy range (> 210m)
 float distantCanopyCoverage(vec2 q, float h, vec3 N) {
   float belt = band(27.0, 36.0, h) * (1.0 - band(84.0, 98.0, h));
-  float slopeOk = band(0.46, 0.78, N.y);
+  float slopeOk = band(0.52, 0.86, N.y);
   float stand = 0.62 + 0.38 * band(0.20, 0.70, fb3(q * 0.026 + vec2(4.2, -1.9)));
   float crowns = band(0.20, 0.76, fb3(q * 0.28 + vec2(1.7, -3.4)));
   return sat(belt * slopeOk * stand * (0.62 + 0.38 * crowns));
@@ -695,7 +591,7 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
 
-void main() {
+vec3 sampleScene(vec2 pixel) {
   float phase = fract(uTime / 3.0);
   float windWave = TAU * phase;
   float baseLid = 56.5 + 5.5 * sat(uOpen);
@@ -721,10 +617,10 @@ void main() {
     eye.y += height(eye.xz);
     // Keep macro close-up cleanly perched above the mist shoreline looking over emerging crowns
     if (effView == 1) {
-      eye.y = max(eye.y, baseLid + 11.5);
-      look.y = baseLid + 3.5;
+      eye.y = max(eye.y, baseLid + 19.);
+      look.y = baseLid + 2.5;
     } else {
-      look.y += height(look.xz);
+      if(effView==2) look.y += height(look.xz);
     }
   }
 
@@ -737,8 +633,8 @@ void main() {
     eye.y = max(eye.y, height(eye.xz) + 1.8);
   }
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(uResolution.y, 1.0);
-  vec3 v = normalize(f + 0.54 * (uv.x * right + uv.y * up));
+  vec2 uv = (2.0 * pixel - uResolution) / max(uResolution.y, 1.0);
+  vec3 v = normalize(f + (effView==1?.31:.365) * (uv.x * right + uv.y * up));
 
   int effLightMode = uLightMode;
   vec3 sun = SUN_DEF;
@@ -752,7 +648,7 @@ void main() {
   sun = normalize(sun);
 
   vec3 sunCol    = vec3(2.35, 1.62, 1.04);
-  vec3 skyAmb    = vec3(0.22, 0.34, 0.56);
+  vec3 skyAmb    = vec3(0.26, 0.39, 0.55);
   vec3 bounceCol = vec3(0.26, 0.24, 0.22);
   if (effLightMode == 1) {
     sunCol = vec3(1.85);
@@ -775,7 +671,7 @@ void main() {
   float lo = 0.0;
   bool hit = false;
   int steps = 0;
-  float ceiling = 240.0;
+  float ceiling = 300.0;
   if (eye.y > ceiling) {
     t = v.y < 0.0 ? (eye.y - ceiling) / -v.y : FAR + 1.0;
   }
@@ -840,8 +736,8 @@ void main() {
     // Crisp multi-scale rock/moss micro-bump
     float fade1 = 1.0 - band(0.06, 0.55, footprint / 0.30);
     float fade2 = 1.0 - band(0.03, 0.28, footprint / 0.09);
-    vec2 b1 = q * 3.4;
-    vec2 b2 = R * q * 13.0;
+    vec2 b1 = (q+p.y*vec2(.49,.73)) * 3.4;
+    vec2 b2 = R * (q+p.y*vec2(.78,-.53)) * 13.0;
     vec3 microN1 = vec3(fb3(b1 + vec2(0.14, 0.0)) - fb3(b1 - vec2(0.14, 0.0)), 0.0,
                         fb3(b1 + vec2(0.0, 0.14)) - fb3(b1 - vec2(0.0, 0.14)));
     vec3 microN2 = vec3(n(b2 + vec2(0.18, 0.0)) - n(b2 - vec2(0.18, 0.0)), 0.0,
@@ -849,6 +745,19 @@ void main() {
     normal = normalize(normal + fade1 * 0.48 * microN1 + fade2 * 0.36 * microN2);
     albedo *= 0.82 + 0.32 * mix(0.5, fb3(q * 2.4), fade1) + 0.12 * (n(q * 18.0) - 0.5) * fade2;
 
+    // Fracture relief follows the rock in three dimensions even on the steep face.
+    float rockMask=(1.-band(.47,.82,terrainN.y))*(1.-band(225.,390.,t));
+    if(rockMask>.01){
+      vec3 rp=p*vec3(.87,1.58,1.12);
+      rp.x+=rp.y*.24;
+      vec3 dd=vec3(.17,0.,0.);
+      vec3 grad=vec3(n3(rp+dd.xyy)-n3(rp-dd.xyy),
+                     n3(rp+dd.yxy)-n3(rp-dd.yxy),
+                     n3(rp+dd.yyx)-n3(rp-dd.yyx));
+      normal=normalize(normal+rockMask*grad*2.25);
+      float seam=abs(n3(rp*.56)-.49);
+      albedo*=mix(1.,(.64+.46*band(.0,.085,seam))*(.65+.71*n3(rp*2.8)),rockMask);
+    }
     float vis = 1.0;
     float reach = 0.24;
     for (int i = 0; i < 44; i++) {
@@ -880,14 +789,16 @@ void main() {
 
     // Elevation-attenuated atmospheric depth above inversion sea: preserves crisp sunlit distant peak forms!
     float altAtten = exp(-max(0.0, ground - baseLid) * 0.012);
-    float haze = (1.0 - exp(-t / (HAZE * 1.15))) * (0.34 + 0.66 * altAtten);
-    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.58) : vec3(0.56, 0.60, 0.70),
-                      sky(vec3(v.x, 0.03, v.z), sun, effLightMode, phase) * 0.86, 0.50);
-    color = mix(color, fogCol, haze);
+    float haze = mix(.54,1.25,band(285.,850.,t))*(1.0 - exp(-t / (HAZE * 1.15))) * (0.80 + 0.42 * altAtten);
+    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.58) : vec3(.125,.23,.34),
+                      sky(vec3(v.x, 0.03, v.z), sun, effLightMode, phase) * 0.54, 0.16);
+    float glare=pow(sat(dot(v,sun)),27.);
+    color = mix(color, fogCol, sat(haze));
+    color+=sunCol*glare*(.009+.31*band(250.,900.,solidT));
   }
 
   // Trace deterministic 3D DDA montane fir proxies in front of terrain hit
-  float firMaxDist = uReference ? 295.0 : 240.0;
+  float firMaxDist = uReference ? 319.0 : 301.0;
   float firT, firOccl = 1.0, firRootH = 0.0, nearCrownCov = 0.0;
   vec3 firN, firC;
   int firMat = 1;
@@ -918,24 +829,26 @@ void main() {
       int smat;
       if (traceFirs(pos + firN * 0.08 + sun * 0.14, sun, 24.0, windWave, 26.0,
                     st, sn, sc, smat, socc, srh, scov)) {
-        shadow *= 0.36;
+        shadow *= 0.49;
       }
     }
 
-    float backScatter = pow(max(dot(v, sun), 0.0), 4.0) * (firMat == 2 ? 0.60 : 0.08);
+    float backScatter = pow(sat(dot(v,sun)), 6.) * (firMat == 2 ? .62*band(.64,1.12,firOccl) : .035);
     float seaBounce = exp(-max(0.0, pos.y - baseLid) * 0.065);
     vec3 seaTint = (effLightMode == 1) ? vec3(0.22) : vec3(0.32, 0.27, 0.24);
     vec3 amb = skyAmb * (0.54 + 0.46 * firN.y) * firOccl +
                bounceCol * (0.50 - 0.50 * firN.y) * 0.68 +
                seaTint * seaBounce * 0.55;
     float dTerm = (firMat == 2) ? wrapDiff : diff;
-    color = firC * (amb + shadow * sunCol * (0.10 + 0.90 * dTerm + backScatter) * firOccl);
+    color = firC * (amb + shadow * sunCol * (0.083 + 1.77 * dTerm + backScatter) * firOccl);
 
     float altAtten = exp(-max(0.0, pos.y - baseLid) * 0.012);
-    float haze = (1.0 - exp(-firT / (HAZE * 1.15))) * (0.34 + 0.66 * altAtten);
-    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.58) : vec3(0.56, 0.60, 0.70),
-                      sky(vec3(v.x, 0.03, v.z), sun, effLightMode, phase) * 0.86, 0.50);
-    color = mix(color, fogCol, haze);
+    float haze = .54*(1.0 - exp(-firT / (HAZE * 1.15))) * (0.80 + 0.42 * altAtten);
+    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.58) : vec3(.125,.23,.34),
+                      sky(vec3(v.x, 0.03, v.z), sun, effLightMode, phase) * 0.54, 0.16);
+    float glare=pow(sat(dot(v,sun)),27.);
+    color = mix(color, fogCol, sat(haze));
+    color+=sunCol*glare*(.009+.31*band(250.,900.,solidT));
   }
 
   // Integrate height-bounded inversion cloud sea strictly up to solidT = min(terrainT, firT)
@@ -1010,5 +923,13 @@ void main() {
     float g = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = vec3(g);
   }
-  fragColor = vec4(color, 1.0);
+  return color;
+}
+
+void main(){
+  vec3 c=vec3(0.);
+  for(int i=0;i<2;i++){
+    c+=sampleScene(gl_FragCoord.xy+(float(i)-.5)*vec2(.47,-.56));
+  }
+  fragColor=vec4(.5*c,1.);
 }

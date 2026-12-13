@@ -13,6 +13,7 @@ precision highp int;
 // World coordinates in metres; +Y up. See terrain/README.md.
 uniform vec2 uResolution;
 uniform int uView, uLight, uDebug;
+uniform int uCamMode, uLightMode;
 uniform float uTide, uTime;
 uniform float uSlide;    // lateral camera translation in metres
 uniform bool uReference; // finer primary traversal for intersection checks
@@ -32,15 +33,15 @@ const float H_LEVEE_CREST = 1.48;  // raised dry earthen levee crest elevation (
 const float W_TEST        = 0.18;  // reference test-tide water elevation (m)
 const float W_AMP         = 0.42;  // tide swing for uTide in [-1, 1]
 
-const float UNIT = 23.0, FAR = 900.0, SLOPE = 3.0, HAZE = 1150.0, WAVE = 0.76, WDEPTH = 0.48;
+const float UNIT = 23.0, FAR = 900.0, SLOPE = 3.0, HAZE = 142.0, WAVE = 0.76, WDEPTH = 0.48;
 const vec3 WATERC  = vec3(0.036, 0.088, 0.084);
-const vec3 EYE     = vec3(-18.5, 9.0, -25.0);
-const vec3 LOOK    = vec3(1.0, 0.65, 8.0);
-const vec3 CLOSE   = vec3(-8.2, 3.6, -9.8);
-const vec3 CLOOK   = vec3(1.5, 0.95, 1.5);
+const vec3 EYE     = vec3(-10.8, 6.7, -13.2);
+const vec3 LOOK    = vec3(-.62, .61, .24);
+const vec3 CLOSE   = vec3(-6.7, 2.62, -9.7);
+const vec3 CLOOK   = vec3(-1.1, 0.49, -5.4);
 const vec3 REVERSE = vec3(18.0, 9.0, 25.0);
 const vec3 RLOOK   = vec3(-1.0, 0.65, -7.5);
-const vec3 SUN     = vec3(-0.78, 0.25, 0.57);
+const vec3 SUN     = vec3(0.54, 0.39, 0.93);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float band(float a, float b, float x) { return smoothstep(a, b, x); }
@@ -120,14 +121,20 @@ float blockedChannelsDist(vec2 p) {
   if (winIn > 0.0001) {
     vec2 warp = vec2(fb(p * 0.095 + vec2(5.1, 1.7)) - 0.5,
                      fb(p * 0.095 + vec2(9.2, 6.4)) - 0.5) * 1.45;
-    q += winIn * warp;
+    q += winIn * (warp*1.65+vec2(.38*sin(.73*p.y),0.));
   }
 
   float d = 1e6;
   if (abs(p.x) < CH_HALF_W + 4.0 && abs(p.y) < TILE_HALF + 6.0) {
     float dS = sdSegment(q, vec2(0.0, -TILE_HALF), vec2(0.0, -7.6));
     float dN = sdSegment(q, vec2(0.0,  7.6), vec2(0.0,  TILE_HALF));
-    d = min(dS, dN);
+    dS=min(dS,sdSegment(q,vec2(0.,-9.),vec2(-3.75,-8.75))+1.88);
+    dN=min(dN,sdSegment(q,vec2(0.,9.),vec2(3.8,7.3))+1.28);
+    // Relict runnels across the inside bend, dying out before the toe.
+    dS=min(dS,sdSegment(q,vec2(.65,-7.2),vec2(3.24,-5.8))+1.34+.58*band(1.,3.,q.x));
+    dS=min(dS,sdSegment(q,vec2(-1.,-7.4),vec2(-2.57,-5.2))+1.97);
+    dN=min(dN,sdSegment(q,vec2(-1.,10.),vec2(-4.7,10.8))+1.83);
+    d = min(dS, dN) + winIn*(fb2(p*1.32)-.5)*.64;
   }
 
   if (p.y < -TILE_HALF) {
@@ -140,10 +147,20 @@ float blockedChannelsDist(vec2 p) {
     float nOut = smoother(TILE_HALF, TILE_HALF + 8.0, p.y);
     float nAxis = (-3.2 * sin(0.058 * (p.y - TILE_HALF)) +
                    (nOut > 0.0001 ? 1.4 * (fb(p * 0.042 + 7.0) - 0.5) : 0.0)) * nOut;
-    d = min(d, abs(p.x - nAxis));
+    d = min(d, abs(p.x - nAxis - nOut*(9.*sin(.115*(p.y-24.))+5.*sin(.213*p.y))) - nOut*1.6);
   }
 
   return d;
+}
+
+float burrows(vec2 p){
+  vec2 uv=R*p*5.4;
+  vec2 cell=floor(uv);
+  vec2 center=.25+.5*vec2(hash(cell),hash(cell+52.));
+  float radius=.048+.092*hash(cell+3.);
+  float hole=length((fract(uv)-center)*vec2(.91,1.2))/radius;
+  float density=band(.48,.72,fb(p*1.9)+.36*(hash(cell+18.)-.5));
+  return density*(.003*band(.63,1.,hole)*(1.-band(1.,1.42,hole))-.012*(1.-band(.12,.94,hole)));
 }
 
 float height(vec2 p) {
@@ -151,6 +168,10 @@ float height(vec2 p) {
   float dLv = leveeDist(p);
   float hCh = channelProfile(dCh);
   float lw  = leveeWeightAt(dLv);
+  // A low depositional bench on the west bank.
+  float bench=tileInteriorWindow(p)*band(.1,2.9,-p.x)*band(3.7,7.,-p.y)
+             * (1.-band(3.5,5.6,dCh))*band(1.1,2.5,dCh);
+  hCh=mix(hCh,.358+.1*(dCh-2.8)+.125*(fb2(p*1.25)-.5),bench*.96);
   float base = mix(hCh, H_LEVEE_CREST, lw);
 
   float bWin = breakupWindow(p);
@@ -161,8 +182,15 @@ float height(vec2 p) {
                    (1.0 - smoother(CH_HALF_W * 0.88, CH_HALF_W + 1.8, dCh)) * (1.0 - lw);
   if (bankBand > 0.0001) {
     float nSlump = fb2(p * 0.45 + vec2(2.8, 8.1));
-    float terrace = sin((base + 0.14 * (nSlump - 0.5)) * 10.5) * 0.030;
-    delta += ((nSlump - 0.5) * 0.18 + terrace) * bankBand;
+    float fissure=ridge2(p*5.8+2.*n(p*2.));
+    // Bedding in sheltered silt, broken by shallow scour and burrows.
+    if(bench>.0001){
+      vec2 flow=R*p*vec2(.95,1.91);
+      float pool=band(.42,.78,fb2(flow+.47*fb2(p*1.81)));
+      delta+=bench*bankBand*(burrows(p)-.063*pool);
+    }
+    float terrace=(fb2(p*9.)-.5)*.052-.029*band(.76,.99,fissure)+.086*(n(p*2.4)-.5);
+    delta += ((nSlump - 0.5) * 0.10 + terrace*(1.-.81*bench)) * bankBand;
   }
 
   float plainMask = smoother(CH_HALF_W * 0.80, CH_HALF_W + 1.5, dCh) * (1.0 - smoother(0.05, 0.45, lw));
@@ -174,8 +202,8 @@ float height(vec2 p) {
     float crownMask = smoother(0.75, 1.0, lw);
     float slopeMask = lw * (1.0 - crownMask);
     if (crownMask > 0.0001) {
-      // Compacted dual wheel-track depression + aggregate camber (bounded >= -0.032 m -> crest >= +1.448 m)
-      float dr = (dLv - 0.46) / 0.17;
+      // Compacted dual wheel-track depression + aggregate camber (bounded >= -0.034 m -> crest >= +1.446 m)
+      float dr = (dLv - 0.46+.065*(fb(p*1.9)-.5)) / 0.17;
       float rut = -0.024 * exp(-(dr * dr));
       float crownMicro = clamp((fb2(p * 1.65) - 0.46) * 0.045, -0.010, 0.040);
       delta += (rut + crownMicro) * crownMask;
@@ -194,6 +222,10 @@ float height(vec2 p) {
     delta += (fb2(p * 0.65) - 0.5) * 0.055 * bedSafe;
   }
 
+  // Shallow panne network outside the connector collar.
+  float apron=smoother(16.,23.,max(abs(p.x),abs(p.y)))*(1.-lw);
+  float slough=fb(p*vec2(.032,.089)+fb2(p*.18)*.49);
+  delta+=apron*(.29*(fb2(p*.38)-.48)-1.08*band(.565,.74,slough));
   return base + bWin * delta;
 }
 
@@ -222,7 +254,7 @@ vec3 material(vec3 p, vec3 N, float px, out float outWet, out float outSeep) {
 
   // Marsh sward & capillary-wet intertidal mud
   float tussock = fb(p.xz * 2.5 + vec2(1.2, 5.1));
-  float grass = band(0.46, 0.80, p.y + 0.18 * (tussock - 0.5));
+  float grass = band(0.61, 0.87, p.y + 0.18 * (tussock - 0.5));
   vec3 cordgrass = mix(vec3(0.072, 0.122, 0.032), vec3(0.38, 0.285, 0.080), sat(wrack * 0.85 + 0.34 * (tussock - 0.45)));
   vec3 glasswort = mix(vec3(0.24, 0.092, 0.044), vec3(0.32, 0.132, 0.056), fFine);
   vec3 sward = mix(cordgrass, glasswort, band(0.52, 0.78, fb(p.xz * 0.11 + 4.0)) * 0.48);
@@ -230,9 +262,20 @@ vec3 material(vec3 p, vec3 N, float px, out float outWet, out float outSeep) {
   float capWave = 0.08 * (fb(p.xz * 2.4 + vec2(5.0, 1.0)) - 0.5);
   float capWet = 1.0 - band(0.0, 0.34, aboveW + capWave);
   float dampZone = 1.0 - band(0.14, 0.62, aboveW + capWave * 1.4);
-  vec3 wetSilt = mix(vec3(0.042, 0.036, 0.026), vec3(0.095, 0.078, 0.052), f * 0.7 + 0.3 * fFine);
+  vec3 wetSilt = mix(vec3(0.042, 0.036, 0.026), vec3(0.138, 0.108, 0.078), f * 0.7 + 0.3 * fFine);
   vec3 dryMud  = mix(vec3(0.145, 0.118, 0.082), vec3(0.240, 0.194, 0.130), f * 0.65 + 0.35 * fFine);
   vec3 mud = mix(dryMud, wetSilt, sat(capWet * 0.82 + dampZone * 0.32));
+  float flake=ridge2(p.xz*19.+p.y*7.);
+  vec2 gritUV=vec2(p.x+.37*p.z,p.z-.37*p.x+p.y*.65);
+  float grit=n(gritUV*86.)-.5;
+  float pore=band(.61,.89,n(R*gritUV*42.+flake));
+  mud*=.62+.66*flake+(.74*grit-.49*pore)*(1.-band(.005,.023,px));
+  // Burrow mouths and upcast lips in cohesive intertidal silt.
+  if(aboveW>0. && p.y<.72 && px<.027){
+    float relief=burrows(p.xz);
+    float occ=band(.02,.16,aboveW)*(1.-band(.49,.72,p.y))*(1.-band(.009,.027,px));
+    mud*=1.+occ*relief*62.;
+  }
   vec3 marshCol = mix(mud, sward, grass);
 
   // Subtle wrack line at creek shoulders
@@ -242,19 +285,19 @@ vec3 material(vec3 p, vec3 N, float px, out float outWet, out float outSeep) {
   // Raised dry earthen levee:
   // 1) Compacted warm ochre-earth crown with pale oyster-shell-hash grit clustered along verges & wheel-tracks
   float shellFleck = band(0.70, 0.90, n(p.xz * 24.0) * 0.6 + n(R * p.xz * 42.0 + 3.0) * 0.4);
-  float dr = (dLv - 0.46) / 0.21;
+  float dr = (dLv - 0.46+.065*(f-.5)) / (0.16+.16*fFine);
   float trackWear = exp(-(dr * dr));
   vec3 clayBase = mix(vec3(0.30, 0.23, 0.140), vec3(0.45, 0.365, 0.235), f * 0.6 + 0.4 * fFine);
   float shellBand = 0.35 + 0.65 * (1.0 - trackWear * 0.65);
   vec3 crownDirt = mix(clayBase, vec3(0.62, 0.56, 0.44), shellFleck * shellBand * 0.52);
-  crownDirt = mix(crownDirt, vec3(0.21, 0.165, 0.105), trackWear * 0.46);
+  crownDirt = mix(crownDirt, vec3(0.15, 0.119, 0.079), trackWear * 0.78);
   // Distinct tufted dry fescue / marram grass median & crown-verge cushions
-  float tu = dLv / 0.24;
+  float tu = dLv / 0.32;
   float centerTuft = exp(-(tu * tu)) * band(0.28, 0.68, fb(p.xz * 1.65));
   float dv = (dLv - 0.96) / 0.28;
   float vergeTuft = exp(-(dv * dv)) * band(0.26, 0.66, fb(p.xz * 2.1 + 5.0));
   vec3 dryTurf = mix(vec3(0.15, 0.19, 0.062), vec3(0.37, 0.30, 0.105), tussock);
-  crownDirt = mix(crownDirt, dryTurf, sat(centerTuft * 0.80 + vergeTuft * 0.72));
+  crownDirt = mix(crownDirt, dryTurf, sat(centerTuft * 1.32 + vergeTuft * 0.72));
 
   // 2) Embankment slope: tufted marsh grass encroaching up lower shoulder, rain-rilled clay, riprap toe
   float rillDark = band(0.44, 0.78, ridge2(vec2(p.x * 2.1 + 0.35 * fb2(p.xz * 0.8), p.z * 0.45)));
@@ -292,19 +335,24 @@ float blades(vec2 q, float px) {
 vec3 sky(vec3 v, vec3 sun) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = (uLight == 1) ? vec3(0.12, 0.30, 0.58) : vec3(0.09, 0.22, 0.44);
+  vec3 zenith = (uLight == 1) ? vec3(0.12, 0.30, 0.58) : vec3(0.038, 0.185, 0.39);
   vec3 warmH  = (uLight == 2) ? vec3(1.14, 0.72, 0.42) : vec3(1.04, 0.82, 0.56);
   vec3 coolH  = (uLight == 1) ? vec3(0.76, 0.84, 0.90) : vec3(0.68, 0.76, 0.82);
   vec3 horizon = mix(coolH, warmH, pow(s, 2.4));
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.46));
+  vec3 c = mix(horizon, zenith, pow(sat(y), 0.28));
   c += vec3(0.58, 0.36, 0.16) * pow(s, 6.0) * (1.0 - 0.55 * sat(y));
   vec2 q = v.xz / (y + 0.055);
-  q = R * q * vec2(0.72, 1.40) + vec2(32.0, 9.0);
-  float cloud = 0.68 * fb(q * 0.74) + 0.22 * fb(q * 3.1) + 0.10 * n(q * 11.0);
-  float vapor = band(0.46, 0.69, cloud) * band(0.01, 0.16, y);
+  q=R*q*vec2(.76,1.33)+vec2(21.,8.);
+  q+=.31*fb2(q*1.6);
+  float wind=fract(uTime/3.);
+  vec2 drift=vec2(.24,.056);
+  vec2 qa=q-wind*drift, qb=qa+drift;
+  float cloud=mix(.71*fb(qa*.74)+.22*fb(qa*3.1)+.07*n(qa*11.),
+                  .71*fb(qb*.74)+.22*fb(qb*3.1)+.07*n(qb*11.),band(0.,1.,wind));
+  float vapor = band(0.48, 0.64, cloud) * band(0.005, 0.095, y);
   vec3 cDark = mix(vec3(0.42, 0.48, 0.58), vec3(0.74, 0.64, 0.56), pow(s, 2.5));
   vec3 cLit = (uLight == 1) ? vec3(1.22, 1.22, 1.18) : vec3(1.32, 1.10, 0.84);
-  c = mix(c, mix(cDark, cLit, band(0.45, 0.68, cloud) * (0.55 + 0.45 * (s * s))), vapor * 0.90);
+  c = mix(c, mix(cDark, cLit, band(0.42, 0.64, cloud) * (.98 + 0.02 * (s * s))), vapor * 0.90);
   c += vec3(0.70, 0.48, 0.22) * pow(s, 24.0) + vec3(3.2, 2.5, 1.7) * band(0.99965, 0.99995, s);
   return c;
 }
@@ -370,9 +418,85 @@ vec3 debugTopology(vec2 q, float ground, float level) {
   return c;
 }
 
+// Intersect successive vertical sections of the stand from ground toward camera.
+// Each transverse root carries a fan of independently curved tapering leaves.
+vec3 stand(vec3 base,vec3 p,vec3 v,float t,vec3 sun,float px){
+  if(t>66. || v.y>-.006)return base;
+  bool swapAxis=abs(v.x)>abs(v.z);
+  vec2 d=swapAxis?v.zx:v.xz, x=swapAxis?p.zx:p.xz;
+  float pitch=.075;
+  float sy=sign(d.y);
+  float row=floor(x.y/pitch)+(.5-.5*sy);
+  float phase=6.2831853*fract(uTime/3.);
+  float fade=(1.-band(29.,66.,t))*band(.006,.049,-v.y);
+  for(int i=0;i<52;i++,row-=sy){
+    float z=pitch*(row+.98*hash(vec2(row,2.)));
+    float back=(x.y-z)/d.y;
+    float y=p.y-v.y*back;
+    if(back>t || y>2.14)break;
+    if(back<0. || y<.45)continue;
+    float at=x.x-back*d.x;
+    float shift=hash(vec2(row,61.));
+    float spacing=.077+.037*hash(vec2(row,94.));
+    float cell=floor(at/spacing+shift);
+    vec2 root=vec2(at,z);
+    vec2 q=swapAxis?root.yx:root;
+    if(y>1.62 && leveeDist(q)>4.4)continue;
+    float h=height(q);
+    float dy=y-h;
+    if(h<.46 || dy<0. || dy>.73)continue;
+    float patchiness=fb2(R*q*1.17);
+    float colony=fb2(q*vec2(.48,.89)+7.4);
+    float shelter=band(.19,.69,colony);
+    float edge=leveeDist(q);
+    float verge=band(.81,1.64,edge+.68*(patchiness-.5)+.29*(colony-.5));
+    float median=(1.-band(.02,.41,edge))*.26*band(.35,.68,patchiness);
+    float growth=band(.48,.85,h)*(verge+median);
+    float stalk=min(.56,(.1+.46*patchiness)*growth*(.66+.61*shelter));
+    if(dy>1.71*stalk)continue;
+    float season=fb2(q*.187+3.8);
+    vec3 grass=mix(vec3(.042,.108,.079),vec3(.433,.301,.137),band(.22,.81,.72*season+.38*colony));
+    grass=mix(grass,vec3(.335,.071,.024),band(.62,.84,fb2(q*.42+41.))*(1.-band(.9,1.27,h)));
+    float light=band(-.18,.27,dy-.24*fb2((q+sun.xz*.35)*1.17));
+    grass*=vec3(.62,.71,.84)+vec3(.85,.65,.36)*light;
+    float gust=.49*sin(phase-dot(q,vec2(1.6,.72)))+.18*sin(2.*phase-q.y*2.5);
+    for(int j=-1;j<=1;j++){
+      vec2 id=vec2(cell+float(j),row);
+      float a=hash(id);
+      float center=spacing*(id.x+.08+.84*a-shift);
+      float lodged=band(.45,.73,n(q*2.2+R*q*.45))*(1.-shelter*.7);
+      float vigor=hash(id+7.);
+      float u=dy/max(.001,stalk*(.49+.74*vigor)*(1.-.48*lodged));
+      // Sparse flowering culms extend above the folded leaves.
+      float flower=band(.34,.61,colony+.26*(patchiness-.5))*(1.-lodged);
+      if(vigor>.90-.36*flower && u<1.38 && season>.39){
+        float stem=at-center-(.046*gust+.061*a-.015)*u*u;
+        float tip=u*(.99+.23*hash(id+41.));
+        float bloom=band(.97,1.21,tip)*(1.-band(1.21,1.35,tip));
+        float radius=.0017+.0065*bloom;
+        float opacity=sat(.5+(radius-abs(stem))/(1.76*px))*min(1.,radius/px)
+                     *fade*(.24+.76*flower)*(1.-band(1.28,1.36,tip))*band(.0,.16,dy)*band(.39,.58,season);
+        base=mix(base,mix(grass*.73,vec3(.76,.48,.24)*(.6+.7*a),bloom),opacity);
+      }
+      if(u>1.)continue;
+      for(int k=0;k<5;k++){
+        float b=hash(id+float(k)*13.+21.);
+        float bend=(b-.5)*.126+(gust+.28)*.068+lodged*.073-.046*season;
+        float s=at-center-bend*u*u-(b-.5)*.053*u;
+        float w=(.003+.006*hash(id+b))*(1.-.87*u);
+        float aa=1.03*px;
+        float cover=sat(.5+(w-abs(s))/(2.*aa))*min(1.,w/aa+.09)*band(0.,.056,dy);
+        vec3 col=grass*(.29+u*.92)*(.55+.8*a)*(.66+.67*b);
+        base=mix(base,col,fade*cover*(1.-band(.88,1.,u)));
+      }
+    }
+  }
+  return base;
+}
+
 void main() {
   vec3 eye = EYE, look = LOOK;
-  if (uView == 1) {
+  if (uView == 1 || uCamMode == 1) {
     eye = CLOSE;
     look = CLOOK;
   }
@@ -392,8 +516,9 @@ void main() {
   vec3 up = cross(f, right);
   eye += uSlide * right;
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / uResolution.y;
-  vec3 v = normalize(f + 0.50 * (uv.x * right + uv.y * up));
-  vec3 sun = normalize(uLight == 1 ? vec3(0.32, 0.90, -0.30)
+  vec3 v = normalize(f + 0.56 * (uv.x * right + uv.y * up));
+  vec3 sun = normalize(uLightMode==2 ? vec3(-.9,.15,-.22) :
+                          uLightMode==3 ? vec3(.44,.31,.9) : uLight == 1 ? vec3(0.32, 0.90, -0.30)
                                    : uLight == 2 ? vec3(0.84, 0.16, 0.48) : SUN);
 
   float t = 0.0, lo = 0.0, gap = 0.0;
@@ -403,9 +528,9 @@ void main() {
   if (above > 0.0)
     t = v.y < -1e-4 ? above / (-v.y) : FAR + 1.0;
 
-  int maxSteps = uReference ? 900 : 420;
+  int maxSteps = uReference ? 1400 : 800;
   float slopeBound = uReference ? SLOPE * 1.65 : SLOPE;
-  for (int i = 0; i < 900; i++) {
+  for (int i = 0; i < 1400; i++) {
     if (i >= maxSteps || t > FAR) break;
     vec3 p = eye + t * v;
     if (p.y > ceiling + 0.02 && v.y >= 0.0) {
@@ -418,15 +543,40 @@ void main() {
       break;
     }
     lo = t;
-    float minSt = (uReference ? 0.5 : 1.0) * max(0.022, t * 0.0022);
+    float minSt = (uReference ? 0.5 : 1.0) * max(0.003, t * 0.00085);
     float safeSt = gap / (0.16 + max(0.0, -v.y) + slopeBound * length(v.xz));
+    // Empty-air bound outside the raised fill. The apron tops out below 1.12 m.
+    float outside=max(abs(p.z)-7.1,0.);
+    if(p.y>1.12) safeSt=max(safeSt,min(outside,(p.y-1.12)/max(.001,-v.y)));
+    minSt=max(minSt,band(22.,90.,t)*t*(uReference?.0016:.0036));
     t += max(minSt, min(safeSt, FAR * 0.014));
   }
 
   vec3 sunCol = uLight == 1 ? vec3(1.62, 1.58, 1.48)
                             : uLight == 2 ? vec3(2.55, 1.48, 0.76) : vec3(2.35, 1.62, 0.96);
-  vec3 skyAmb = uLight == 1 ? vec3(0.30, 0.38, 0.50) : vec3(0.22, 0.32, 0.46);
+  vec3 skyAmb = uLight == 1 ? vec3(0.30, 0.38, 0.50) : vec3(0.34, 0.45, 0.61);
   vec3 color = sky(v, sun);
+  // Across the estuary, receding wooded headlands
+  if(uDebug==0){
+    float a=v.x-.32*v.z+.31;
+    for(int k=0;k<3;k++){
+      float j=float(k);
+      // Low coastal saddle, an isolated wooded bluff, then open estuary.
+      float headland=band(-.46,.38,v.z);
+      float hill=(a-.91)/.31;
+      float spur=(a-.624)/.103;
+      float peak=.004+.015*fb2(vec2(a*4.4,21.+j*15.))-.011*j;
+      if(k==0)peak+=headland*(.041*exp(-hill*hill)+.018*exp(-spur*spur));
+      if(k==1)peak+=headland*(.034*band(.51,.71,a)*(1.-band(.73,.88,a))+.018*band(.99,1.26,a));
+      if(k==2)peak+=headland*(.025*band(.44,.61,a)*(1.-band(.63,.76,a)));
+      float copse=fb2(vec2(a*38.,j*33.));
+      peak+=(.002+.012*copse)*fb2(vec2(a*135.,j))+.002*n(vec2(a*404.,j));
+      vec3 woods=mix(vec3(.385,.49,.6),vec3(.094,.168,.181),j*.41);
+      woods*=.88+.23*fb2(vec2(a*65.,v.y*121.)+j);
+      woods=mix(vec3(.534,.547,.54),woods,band(-.006,.025,v.y));
+      color=mix(color,woods,1.-band(peak-.0018,peak+.0018,v.y));
+    }
+  }
 
   if (hit) {
     for (int i = 0; i < 7; i++) {
@@ -439,7 +589,7 @@ void main() {
     vec2 q = p.xz;
     float ground = height(q), level = water(q), depth = max(0.0, level - ground);
     float footprint = max(0.0001, t / uResolution.y);
-    float e = max(0.028, footprint * 0.72);
+    float e = max(0.014, footprint * 0.72);
     vec2 dx = vec2(e, 0.0);
     float hx = height(q + dx) - height(q - dx);
     float hz = height(q + dx.yx) - height(q - dx.yx);
@@ -474,7 +624,7 @@ void main() {
       vec2 b = q / bumpScale + vec2(p.y / bumpScale * 0.55, 0.0);
       float fade = 1.0 - band(0.10, 0.80, footprint / bumpScale);
 
-      float me = max(0.032, footprint * 1.1);
+      float me = max(0.019, footprint * 1.1);
       float mx = microSurfaceHeight(q + vec2(me, 0.0), ground, level, dLv, lw) -
                  microSurfaceHeight(q - vec2(me, 0.0), ground, level, dLv, lw);
       float mz = microSurfaceHeight(q + vec2(0.0, me), ground, level, dLv, lw) -
@@ -487,7 +637,7 @@ void main() {
       albedo *= 1.0 + 0.78 * blades(q, footprint) * band(0.50, 0.80, p.y) * (1.0 - band(0.55, 0.90, lw));
 
       float vis = 1.0;
-      float reach = 0.22;
+      float reach = 0.083;
       for (int i = 0; i < 48; i++) {
         vec3 a = p + sun * reach;
         if (a.y > ceiling + 0.04) break;
@@ -497,7 +647,7 @@ void main() {
         reach += clamp(g * 0.58, reach * 0.10 + 0.07, reach * 0.26 + 0.65);
       }
       float nd = max(dot(normal, sun), 0.0);
-      vec3 illum = skyAmb * (0.44 + 0.56 * normal.y) + sunCol * nd * vis;
+      vec3 illum = skyAmb * (0.62 + 0.38 * normal.y) + sunCol * nd * vis;
       color = albedo * illum;
 
       // Glossy wet mud & levee-toe seepage specular + subtle dry shell-gravel sparkle on crown
@@ -505,8 +655,8 @@ void main() {
       float mudSpec = pow(max(dot(normal, hv), 0.0), mix(36.0, 96.0, wetMask));
       float mudFres = 0.03 + 0.45 * pow(1.0 - sat(dot(-v, normal)), 4.0);
       vec3 mudSkyRefl = sky(reflect(v, normal), sun);
-      vec3 wetMudColor = color + sunCol * mudSpec * wetMask * vis * 0.80 +
-                         mudSkyRefl * mudFres * wetMask * (0.14 + 0.22 * vis);
+      vec3 wetMudColor = color + sunCol * mudSpec * wetMask * vis * 0.095 +
+                         mudSkyRefl * mudFres * wetMask * ((0.19 + 0.38 * vis)*band(.0,.07,ground-level));
       // Subtle sun glint off compacted gravel/shell-hash grains on dry levee crown
       float crownMask = band(0.72, 0.95, lw);
       float shellGlint = pow(max(dot(normal, hv), 0.0), 28.0) * crownMask * vis * 0.14;
@@ -516,33 +666,45 @@ void main() {
       color = wetMudColor;
 
       if (depth > 0.0) {
-        vec2 w = q / WAVE;
-        float w1 = w.x * 1.15 + w.y * 1.72 + 2.8 * n(w * 0.16) - uTime * 1.20;
-        float w2 = -w.x * 2.40 + w.y * 1.42 + 2.1 * n(R * w * 0.31 + 4.0) + uTime * 1.60;
-        float w3 = (R * w).x * 4.5 + (R * w).y * 3.0 - uTime * 2.25;
-        float shoreRipple = sin(depth * 26.0 - uTime * 2.4) * exp(-depth * 4.2) * 0.026;
-        float amp = 0.25 * (1.0 - band(0.08, 0.72, footprint / WAVE));
-        float fineAmp = 0.14 * (1.0 - band(0.012, 0.14, footprint));
-        vec3 wn = normalize(vec3(
-            (0.026 * cos(w1) - 0.018 * sin(w2) + 0.022 * (n(w * 2.4) - 0.5) + shoreRipple * normal.x) * amp +
-            (0.016 * cos(w3) + 0.018 * (n(w * 6.8 + uTime * 0.4) - 0.5)) * fineAmp,
-            1.0,
-            (0.034 * cos(w1) + 0.016 * cos(w2) + 0.020 * (n(w * 2.6 + 3.0) - 0.5) + shoreRipple * normal.z) * amp +
-            (0.014 * sin(w3) + 0.018 * (n(w * 7.2 - uTime * 0.35) - 0.5)) * fineAmp));
-        vec3 refl = reflect(v, wn);
-        vec3 reflected = sky(refl, sun);
-        float fres = 0.03 + 0.93 * pow(1.0 - sat(dot(-v, wn)), 5.0);
-        vec3 shallowTint = vec3(0.10, 0.17, 0.13) * (skyAmb + sunCol * 0.38);
-        vec3 deepTint    = WATERC * (skyAmb + sunCol * 0.34);
-        vec3 waterBody   = mix(shallowTint, deepTint, 1.0 - exp(-depth / 0.44));
-        vec3 refracted   = mix((albedo * illum) * 0.64, waterBody, 1.0 - exp(-depth / WDEPTH));
-        vec3 waterCol = mix(refracted, reflected * (0.74 + 0.26 * vis), fres) +
-                        sunCol * pow(max(dot(refl, sun), 0.0), 540.0) * vis * 1.55;
-        color = mix(wetMudColor, waterCol, band(0.0, 0.055, depth));
+        float phase=6.2831853*fract(uTime/3.);
+        vec2 slope=vec2(0.);
+        float envelope=fb2(q*.95);
+        for(int i=0;i<10;i++){
+          float j=float(i);
+          float ang=.49+1.21*sin(j*3.78);
+          vec2 dir=vec2(cos(ang),sin(ang));
+          float k=9.5+j*j*.86;
+          float crest=k*dot(q,dir)+6.8*fb2(q*(.64+.34*j)+j)-phase*(4.+floor(j*.72));
+          slope+=dir*cos(crest)*(.021-.0007*j)*(.32+1.21*n(q*.63+j))*(1.-band(.62,2.8,footprint*k/max(.16,-v.y)));
+        }
+        slope*= (1.-.74*band(29.,62.,t))*(.51+envelope)*band(.0,.31,depth);
+        vec3 wn=normalize(vec3(slope.x,1.,slope.y));
+        vec3 refl=reflect(v,wn);
+        // Capillary waves blur reflected cloud structure.
+        vec3 reflected=mix(sky(normalize(mix(reflect(v,vec3(0.,1.,0.)),refl,.24)),sun),
+                           vec3(.46,.56,.64),.23);
+        float clearSky=1.;
+        float r=.23;
+        for(int i=0;i<14;i++){
+          vec2 bank=q+r*refl.xz;
+          float bh=height(bank);
+          clearSky=min(clearSky,band(-.16,.25,level+refl.y*r-bh-.21*band(.5,.8,bh)));
+          if(clearSky<.01 || level+refl.y*r>2.)break;
+          r*=1.39;
+        }
+        reflected=mix(vec3(.075,.084,.046),reflected,clearSky);
+        float fres=.074+.88*pow(1.-sat(dot(-v,wn)),4.);
+        vec3 body=mix(vec3(.083,.115,.077),vec3(.018,.059,.059),band(.02,.92,depth));
+        color=mix(color,mix(body*(.51+.49*vis),reflected,fres)+sunCol*pow(sat(dot(refl,sun)),230.)*vis*(1.-.6*band(31.,67.,t)),band(0.,.052,depth));
       }
 
-      float haze = 1.0 - exp(-t / HAZE);
-      color = mix(color, sky(vec3(v.x, 0.035, v.z), sun) * 0.90, haze);
+      color*=1.-.62*band(.57,.83,p.y)*band(.77,1.28,dLv)*(1.-band(22.,53.,t));
+      color=stand(color,p,v,t,sun,footprint);
+      // Cloud shadow over the far salt flats.
+      float shade=band(.34,.67,fb2(q*.043+vec2(.3,2.)));
+      color*=mix(vec3(1.),vec3(.45,.58,.76),shade*band(12.,37.,t));
+      float haze = 1.0 - exp(-t*t / (HAZE*(76.+.32*t)));
+      color = mix(color, vec3(.534,.547,.54), haze);
     }
   } else if (uDebug == 1) {
     float gSky = mix(0.72, 0.36, pow(sat(max(v.y, 0.0)), 0.55));
@@ -553,5 +715,6 @@ void main() {
 
   if (uDebug == 0)
     color = aces(color * 1.05);
+  if(uLightMode==1) color=vec3(dot(color,vec3(.2126,.7152,.0722)));
   fragColor = vec4(pow(max(color, 0.0), vec3(1.0 / 2.2)), 1.0);
 }

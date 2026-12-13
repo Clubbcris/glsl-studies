@@ -21,156 +21,156 @@ float noise2(vec2 p){
 float grain(vec2 p){return .52*noise2(p)+.30*noise2(3.7*p)+.18*noise2(12.6*p);}
 vec2 screen(){return (2.*gl_FragCoord.xy-uResolution)/min(uResolution.y,.95*uResolution.x);}
 float pixel(){return 2./min(uResolution.y,.95*uResolution.x);}
-vec3 softLight(vec3 paint,vec3 n,vec3 view,vec3 key,float spec,float polish,float shadow){
-    float lit=max(0.,dot(n,key));
-    vec3 halfVector=normalize(key+view);
-    vec3 ambient=mix(vec3(.22,.22,.24),vec3(.56,.59,.60),.5+.5*n.z);
-    vec3 light=ambient+vec3(.79,.72,.61)*lit*shadow;
-    float glint=pow(max(0.,dot(n,halfVector)),polish)*spec*shadow;
-    return paint*light+glint*vec3(1.,.93,.80);
+uniform float uTime;
+float sq(float x){return x*x;}
+const float B=.18, F=.32271898;
+float oval(float r,float z,float R){
+    return length(vec2(r-.60*R,z*1.04))-.40*R;
 }
-
-const vec3 KEY=vec3(-.65,-.46,.78);
-vec3 chart(vec3 p){
-    vec2 q=spin(.10)*(p.xy-vec2(-.12,.08));q.y/=.93;
-    float a=mod(atan(q.y,q.x)+TAU,TAU),r=max(.002,length(q));
-    float mouth=1.27*exp(.168*(a-TAU));
-    return vec3(r,a,log(r/mouth)/(.168*TAU));
-}
-vec4 shellSection(vec3 p){
-    vec2 xy=spin(.10)*(p.xy-vec2(-.12,.08));xy.y/=.93;
-    float r=max(.002,length(xy));
-    float top=.17+.011*sin(1.8*p.x+.9*p.y);
-    // At high z the solid lip sets the distance. For every turn
-    // cutLip <= .5*r and mouth >= .44, so both lateral terms lie
-    // below the top plane. The chamber floor cannot be higher.
-    if(p.z-top>=max(.5*r,r-.44))return vec4((p.z-top)*.42,top,0.,0.);
-    float a=mod(atan(xy.y,xy.x)+TAU,TAU);
-    float mouth=1.27*exp(.168*(a-TAU));
-    float radial=r-mouth-.009;
-    // If the ground already wins, skip the whorl and septum fields.
-    if(.42*radial>=p.z+.32)return vec4(.42*radial,top,0.,0.);
-    float turn=log(r/mouth)/(.168*TAU),w=fract(turn);
-    float progress=a/TAU+floor(turn)+1.;
-    // In the open body chamber aperture is already one. No septum
-    // phase, fractional power or interpolation can change the result.
-    if(progress*18.9>11.58){
-        float lip=min(w,1.-w)*r-(.0017+.010*r);
-        float wall=max(max(radial,p.z-top),max(lip,-.04-p.z));
-        float h=sqrt(max(0.,sin(PI*w)));
-        wall=max(wall,(-.033-.42*r*h)-p.z);
-        float sheet=max(p.z-(top-.46*r*h),(-.031-.39*r*h)-p.z);
-        return vec4(min(max(sheet,(r-mouth)-.003),wall)*.42,top,w,1.);
-    }
-    float arc=sin(PI*w);
-    float h=sqrt(max(0.,arc));
-    float septum=progress*18.9+.47*arc+.08*w;
-    float aperture=smoothstep(11.42,11.57,septum);
-    float cavity=h;
-    if(aperture<1.){
-        float chamber=pow(max(0.,sin(PI*fract(septum))),.43);
-        cavity*=mix(chamber,1.,aperture);
-    }
-    float floorZ=top-.46*r*cavity;
-    float sheet=max(p.z-floorZ,(-.031-.39*r*h)-p.z);
-    // A solid outer wall provides a continuous band beneath the polished section.
-    float exterior=max(max((r-mouth)-.009,p.z-top),(-.033-.42*r*h)-p.z);
-    float d=max(sheet,(r-mouth)-.003);
-    float cutLip=min(w,1.-w)*r;
-    float sept=abs(fract(septum+.5)-.5)*r;
-    float solid=max(exterior,max(min(cutLip-(.0017+.010*r),(sept-(.0018+.014*r))*(1.-aperture)+aperture),-.04-p.z));
-    return vec4(min(d,solid)*.42,top,w,aperture);
-}
-vec2 field(vec3 p){
-    vec4 s=shellSection(p);float floorD=p.z+.32;
-    return s.x<floorD?vec2(s.x,1.):vec2(floorD,0.);
-}
-vec3 backdrop(vec2 uv){return vec3(.18,.19,.185);}
-vec3 colorHit(vec3 p,vec3 n,vec3 v,vec3 l,float sh,float id){
-    if(id<.5)return softLight(vec3(.23,.245,.23)*(.92+.09*grain(p.xy*18.)),n,v,l,.02,16.,sh);
-    vec3 q=chart(p);vec4 s=shellSection(p);
-    float top=s.y;float depth=top-p.z, r=q.x,w=s.z;
-    float edge=1.-smoothstep(.003,.022,abs(depth));
-    float nacre=.5+.5*sin(3.2*q.y+11.*w+6.*p.z+noise2(p.xy*12.));
-    float lightBand=.5+.5*sin(25.*w+2.*sin(4.*q.y)-4.*p.z);
-    vec3 inside=mix(vec3(.47,.413,.350),vec3(.89,.843,.734),.46+.35*nacre);
-    inside+=vec3(-.070,.040,.095)*lightBand*nacre;
-    // Faint nacre growth fronts follow the whorl. Fade the highest
-    // frequency as the spiral tightens towards the centre.
-    float bands=sin(191.*w+7.*noise2(8.*p.xy)+4.*q.y);
-    inside+=smoothstep(.25,.72,r)*bands*vec3(.013,.010,.007);
-    inside+=.035*nacre*cos(vec3(.0,2.1,4.2)+8.*dot(n,v)+15.*w);
-    float stripes=pow(sat(.5+.5*cos(18.*q.y+3.4*p.z+1.5*sin(4.*q.y))),1.65);
-    vec3 rind=mix(vec3(.88,.80,.65),vec3(.52,.236,.125),stripes*.87);
-    vec3 paint=mix(inside,rind,smoothstep(-.11,-.018,q.z)*smoothstep(.02,.12,depth));
-    paint=mix(paint,vec3(.96,.887,.718),edge*.94);
-    paint+=vec3(.048,.057,.067)*s.w*pow(max(0.,dot(n,normalize(l+v))),9.);
-    paint*=.95+.065*grain(p.xy*39.);
-    return softLight(paint,n,v,l,.145,40.,sh);
-}
-// visibility uses the clearance / travel penumbra estimate described by Inigo Quilez in his softshadow() article (archived at https://vodacek.zvb.cz/archiv/102.html).
-// Orthographic macro camera with a depth-tested surface and a finite contact shadow.
-vec3 surfaceNormal(vec3 p,float e){
-    vec3 a=vec3(e,0,0);
-    vec3 gradient=vec3(field(p+a).x-field(p-a).x,field(p+a.yxy).x-field(p-a.yxy).x,field(p+a.yyx).x-field(p-a.yyx).x);
-    return dot(gradient,gradient)>1e-15?normalize(gradient):vec3(0.,0.,1.);
-}
-float visibility(vec3 p,vec3 light,float bias){
-    float travel=bias,illumination=1.;
-    for(int j=0;j<28;j++){
-        // At z > .76, clearance > .24 and 13 * .24 > 1.65.
-        // The upward ray cannot darken the penumbra any further.
-        vec3 probe=p+light*travel;
-        if(probe.z>.76)break;
-        float clearance=field(probe).x;
-        // Across the angular seam the polar chart switches turns.
-        // Include the exposed end face when approaching from outside.
-        vec2 xy=spin(.10)*(probe.xy-vec2(-.12,.08));
-        if(xy.x>.38 && xy.y>0. && xy.y<clearance){
-            vec2 face=probe.xy-spin(-.10)*vec2(0.,xy.y+.00001);
-            clearance=min(clearance,max(xy.y,field(vec3(face,probe.z)).x));
+// Accreting lip, with the preceding coil forming the dorsal wall.
+vec4 shell(vec3 p){
+    float r=max(.00001,length(p.xy));
+    float a=atan(p.y,p.x+1.e-9);
+    if(a>0.)a-=TAU;
+    float R=1.22*exp(B*a);
+    vec4 best=vec4(length(p)-.030,0.,0.,0.);
+    for(int j=-1;j<4;j++){
+        float t=a-TAU*float(j);
+        float end=-1.;
+        if(j==-1){
+            if(t>1.57)continue;
+            end=p.y;
+            t=0.;R=1.22;
+        }else if(j==0)R=1.22*exp(B*a);
+        float d=oval(r,p.z,R);
+        float prev=oval(r,p.z,R*F);
+        float thick=.0014+(.017+.0016*sin(6.*t)+.0007*sin(17.*t))*R;
+        if(max(d,max(-prev,end))<best.x){
+            float wall=-d-thick;
+            float sept=1.;
+            if(t< -1.88){
+                float w=(r/R-F)/(1.-F);
+                float bow=(w-.51)*(w-.51)*4.+sq(p.z/(.37*R));
+                float s=(t+2.29)*2.91+.083*sq(min(t+8.,0.))+.087*sin(4.3*t)+.032*sin(8.7*t)
+                        +.51-.56*bow+.18*w+.065*sin(w*5.+t);
+                sept=(s-min(0.,floor(s+.5)));
+                sept=abs(sept)*.275*max(r,.22*R)-(.00072+(.0049+.00085*sin(7.*t)+.001*w)*R);
+            }
+            float blend=.002+.012*R;
+            float join=min(wall,sept)-.25*blend*sq(max(0.,1.-abs(wall-sept)/blend));
+            float solid=max(max(d,-prev-.0006),max(end,join));
+            if(solid<best.x)best=vec4(solid,R,t,wall);
         }
-        illumination=min(illumination,13.*max(0.,clearance)/travel);
-        travel+=clamp(clearance*.83,.008,.20);
-        if(travel>1.65||illumination<.02)break;
+        R*=F;
+        if(R<.020||r-R>best.x)break;
     }
-    return mix(.38,1.,sat(illumination));
+    // Close the juvenile core around a single hollow first chamber.
+    best.x=max(max(best.x,.024-length(p)),p.z);
+    return best;
 }
-vec3 traceScene(vec2 uv,vec3 eye,vec3 target,float zoom){
-    vec3 view=normalize(eye-target);
-    vec3 right=normalize(cross(vec3(0,0,1),view)),up=cross(view,right);
-    vec3 origin=target+view*3.7+zoom*(uv.x*right+uv.y*up);
-    float travel=0.; vec2 hit=vec2(1.,0.);
-    // Above z=1.48 the lower bound .42*(z-.181) guarantees
-    // the maximum step. Count each advance against the same budget.
-    int i=0;
-    for(;i<12 && origin.z-view.z*travel>1.48;i++)travel+=.40;
-    for(;i<210;i++){
-        hit=field(origin-view*travel);
-        if(hit.x<.0008||travel>13.)break;
-        travel+=clamp(hit.x*.74,.0006,.40);
+float floorDist(vec3 p){return (p.z+.165632*p.x-.03*p.y+.354899)*.986;}
+float map(vec3 p){return min(shell(p).x,floorDist(p));}
+vec3 normalAt(vec3 p){
+    vec2 k=vec2(1.,-1.);
+    float h=.00054;
+    vec3 g=k.xyy*map(p+k.xyy*h)+k.yyx*map(p+k.yyx*h)+k.yxy*map(p+k.yxy*h)+k.xxx*map(p+k.xxx*h);
+    return g*inversesqrt(max(1.e-15,dot(g,g)));
+}
+// Penumbra estimate after Inigo Quilez, softshadow().
+float visibility(vec3 p,vec3 l){
+    float t=.002,sh=1.;
+    for(int j=0;j<48;j++){
+        vec3 q=p+l*t;
+        if(q.z>.55||t>1.6)break;
+        float d=shell(q).x;
+        sh=min(sh,2.8*max(d,0.)/t);
+        if(sh<.008)break;
+        t+=clamp(.78*d,.001,.16);
     }
-    vec3 p=origin-view*travel;
-    if(travel>13.)return backdrop(uv);
-    vec3 normal=surfaceNormal(p,.0018);
-    vec3 key=normalize(uLightMode==2?vec3(-.94,-.25,.16):
-                       uLightMode==3?vec3(.32,.87,.36):KEY);
-    float shadow=visibility(p+normal*.004,key,.013);
-    return colorHit(p,normal,view,key,shadow,hit.y);
+    return sh;
 }
-
-vec3 sampleFrame(vec2 uvScreen){return traceScene(spin(.18)*uvScreen,vec3(1.25,-1.82,3.65),vec3(-.05,-.02,-.02),.96);}
+vec3 shade(vec3 p,vec3 v,vec3 l){
+    bool floorHit=floorDist(p)<.00035;
+    vec3 n=floorHit?normalize(vec3(.165632,-.03,1)):normalAt(p);
+    float sh=visibility(p+n*.0014,l);
+    float ao=0.;
+    for(int j=1;j<=5;j++){
+        float t=.009*float(j*j);
+        ao+=sat(map(p+t*n)/t);
+    }
+    ao*=.2;
+    if(floorHit){
+        float stone=grain(9.*p.xy)+.35*grain(123.*p.xy);
+        return vec3(.037,.056,.067)*(.50+.67*stone+.24*(grain(p.xy*335.)-.5))*(.28+.72*sh)*(.32+.68*ao);
+    }
+    vec4 m=shell(p);
+    float R=max(.04,m.y);
+    float r=length(p.xy);
+    float cut=smoothstep(-.0018,.0001,p.z);
+    float rind=smoothstep(-TAU,-TAU+.12,m.z)*(1.-smoothstep(-.015*R-.001,-.006*R,m.w));
+    float f=grain(7.*p.xy+3.*p.z);
+    float w=(r/R-F)/(1.-F);
+    // Mantle marks lag across the curved flank as the aperture advances.
+    float growth=m.z+.36*p.z/R+.083*sin(8.*p.z/R)+.026*f;
+    float phi=growth*18.+3.1*noise2(vec2(7.*growth,5.*p.z))+.72*sin(7.*growth);
+    float rib=noise2(vec2(growth*192.,p.z*7.))-.5;
+    float stain=smoothstep(.14,.61,cos(phi)+.8*(f-.5)+.71*rib+.4*sin(13.*growth));
+    vec3 bark=mix(vec3(.84,.60,.37),vec3(.28,.053,.013),stain);
+    float front=w+.031*f+.09*p.z/R+.018*sin(5.*m.z+8.*w);
+    float layer=noise2(vec2(68.*front,m.z*3.))-.5;
+    float fleck=grain(93.*p.xy+32.*p.z)-.5;
+    float seam=pow(sat(.5+.5*sin(front*292.+layer*3.)),6.)*smoothstep(.23,.89,R);
+    float micro=grain(vec2(282.*front,m.z*16.))-.5;
+    vec3 radial=vec3(p.xy/max(r,.0001),0.);
+    vec3 tangent=vec3(-radial.y,radial.x,0.);
+    vec3 ripple=mix(radial*(layer*.10+micro*.078+.033*seam),tangent*rib*.14,rind);
+    n=normalize(n+(1.-cut)*ripple+(.028+.045*cut)*radial*fleck);
+    float nv=sat(dot(v,n));
+    float film=8.*nv+2.*sat(dot(n,l))+8.*f+17.*front+layer+.55*micro+fleck;
+    vec3 opal=cos(film+vec3(.3,2.35,4.4));
+    vec3 pearl=vec3(.61,.51,.42)+.064*opal;
+    vec3 albedo=mix(mix(pearl,bark,rind),vec3(.85,.67,.43),cut);
+    albedo*=.80+.29*f+.11*layer+.08*micro+.13*fleck-.035*seam;
+    float sky=sat(.5+.5*n.z);
+    vec3 light=mix(vec3(.20,.115,.072),vec3(.26,.32,.39),sky)*ao*(.17+.83*ao)+
+        vec3(1.35,1.16,.98)*sat(dot(n,l))*sh;
+    vec3 refl=reflect(-v,n);
+    float spec=sat(dot(refl,l));
+    float glint=1.26*pow(spec,58.)+.52*pow(spec,9.);
+    vec3 env=normalize(refl+.46*p);
+    float panel=exp(-sq((env.x-.39)/.12)-sq((env.y+.47)/.62))*sat(env.z);
+    float window=exp(-sq((refl.x+.38)/.21)-sq((refl.y-.22)/.74))*sat(refl.z);
+    vec3 nacre=mix(vec3(.57)+.24*opal,vec3(.42),max(rind,cut));
+    vec3 col=albedo*light+nacre*(glint*sh+(.8*window+1.3*panel)*ao*ao);
+    col+=vec3(.18,.116,.073)*sq(1.-nv)*ao;
+    return col;
+}
+vec3 render(vec2 uv){
+    float phase=TAU*fract(uTime/3.);
+    vec3 v=normalize(vec3(.39,-.53,1.));
+    vec3 right=normalize(cross(vec3(0,0,1),v)),up=cross(v,right);
+    vec3 p=vec3(.18,-.18,-.06)+.916*(right*uv.x+up*uv.y);
+    float t=p.z/v.z;
+    for(int i=0;i<155;i++){
+        float d=map(p-v*t);
+        if(d<.00020)break;
+        t+=d*.65;
+    }
+    vec3 l=normalize(vec3(-.75+.69*sin(phase),.66+.79*cos(phase),.88));
+    if(uLightMode==2)l=normalize(vec3(-1.,-.35,.28+.08*cos(phase)));
+    if(uLightMode==3)l=normalize(vec3(.48+.5*sin(phase),1.,.32));
+    return shade(p-v*t,v,l);
+}
 void main(){
-    vec2 uv=screen();
-    if(uCamMode==1)uv=uv*.40+vec2(-.02,.27);
+    vec2 uv=spin(-.06)*screen();
+    float scale=uCamMode==1?.4:1.;
+    if(uCamMode==1)uv=uv*.4+vec2(-.12,.17);
     const vec2 taps[4]=vec2[4](vec2(-.36,-.13),vec2(.13,-.36),vec2(.36,.13),vec2(-.13,.36));
-    vec3 sum=vec3(0.);
-    for(int i=0;i<4;i++)sum+=sampleFrame(uv+(uCamMode==1?.4:1.)*pixel()*taps[i]);
-    // Roll off highlights after resolving all four taps. Leave
-    // midtones and shadows untouched and keep neutral output exact.
-    vec3 rgb=max(.25*sum,vec3(0.));
-    vec3 high=max(rgb-.72,vec3(0.));
-    rgb=min(rgb,vec3(.72))+.27*(1.-exp(-high/.27));
-    if(uLightMode==1)rgb=vec3(dot(rgb,vec3(.2126,.7152,.0722)));
-    fragColor=vec4(rgb,1.);
+    vec3 c=vec3(0.);
+    for(int i=0;i<4;i++)c+=.25*render(uv+scale*pixel()*taps[i]);
+    // Narkowicz ACES fitted curve, followed by display encoding.
+    c*=.82;
+    c=sqrt(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

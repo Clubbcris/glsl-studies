@@ -4,11 +4,17 @@
 // Flemish bond | stepped solid wall with raked lime mortar.
 // WebGL2: draw a full-screen triangle and set uResolution to the framebuffer size.
 precision highp float;
+precision highp int;
+uniform float uTime;
+uniform float uOpen;
+uniform int uCamMode;
+uniform int uLightMode;
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
 uniform vec2 uResolution;
 out vec4 fragColor;
 
 const float PI=3.14159265359;
-const float GROUND=-0.005;
+const float GROUND=0.0;
 float pixelSize;
 
 struct Hit {float d; int id;};
@@ -29,88 +35,87 @@ float box3(vec3 p,vec3 c,vec3 h,float r){
     vec3 q=abs(p-c)-h+r;
     return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.)-r;
 }
-float slab(float d,float v,float h){
-    vec2 q=vec2(d,abs(v)-h);
-    return min(max(q.x,q.y),0.)+length(max(q,0.));
-}
-mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
-Finish finish(vec3 pigment,float rough,float metal,float relief){
-    return Finish(clamp(pigment,.006,1.),rough,metal,relief);
-}
-// Full headers pass through the thickness of the wall. Two stretchers occupy
-// the same depth on the intervening units. The cut-back end reveals the bond above.
-const float COURSE=.337;
-const float MODULE=1.26;
-float rightEnd(int row){
-    if(row<2)return 2.29;
-    if(row<4)return 1.88;
-    if(row<6)return 1.25;
-    return .62;
-}
+// 56.25 mm grid. Four units per stretcher, two per header,
+// one per queen closer. Ten mm joints, 75 mm course pitch.
+const float U=.225,C=.30,A=-2.475;
+float width(int r){return 22.-3.*floor(float(r)*.5);}
 Hit course(vec3 p,int row){
-    float y=(float(row)+.5)*COURSE;
-    float right=rightEnd(row),left=-2.20;
-    float off=left+.63*float(row%2);
-    float sampleX=clamp(p.x,left+.001,right-.001);
-    float cell=floor((sampleX-off)/MODULE);
-    float start=off+cell*MODULE;
-    float phase=sampleX-start;
-    bool header=phase>=.84;
-    float x0=max(left,start+(header?.84:0.)),x1=min(right,start+(header?1.26:.84));
-    float which=p.z>0.?1.:-1.;
-    float z=header?0.:.214*which,halfZ=header?.411:.198;
-    float seed=hash(vec2(cell*3.+(header?1.:which*.17),float(row)));
-    vec3 c=vec3(.5*(x0+x1),y,z);
-    vec3 h=vec3(max(.008,.5*(x1-x0)-.016),COURSE*.5-.017,halfZ+.008*seed);
-    vec3 brickPoint=p-c;
-    // Hand-moulded arrises wander slightly and acquire individual corner chips.
-    brickPoint.y+=.0048*sin(brickPoint.x*17.+seed*37.)+
-                  .0035*sin(brickPoint.z*24.+seed*18.);
-    brickPoint.z+=.005*sin(brickPoint.x*18.+seed*14.)*cos(brickPoint.y*12.);
-    float d=box3(brickPoint,vec3(0.),h,.018+.011*seed);
-    vec3 nick=vec3(seed>.48?1.:-1.,1.,1.);
-    float chip=(dot(brickPoint,nick)-dot(h,vec3(1.))+.061*seed)*.57735;
-    d=max(d,chip);
-    // Recessed mortar has its own face, bed and vertical joints.
-    float mortar=box3(p,vec3(.5*(left+right),y-.025,0.),
-                     vec3(.5*(right-left)-.032,COURSE*.5-.029,.390),.009);
-    float bed=box3(p,vec3(.5*(left+right),y-COURSE*.5+.001,0.),
-                   vec3(.5*(right-left)-.032,.019,.390),.006);
-    mortar=min(mortar,bed);
-    return nearer(Hit(d,(header?101:1)+int(seed*90.)),Hit(mortar,200));
+    float y=(float(row)+.5)*C, w=width(row), B=A+w*U;
+    float x=clamp((p.x-A)/U,.001,w-.001);
+    float start=3.*float(row%2);
+    float a=start+6.*floor((x-start)/6.);
+    float size=4.;
+    if(x<start){a=x<2.?0.:2.;size=x<2.?2.:1.;}
+    else if(mod(w-start,6.)==1. && x>=w-3.){
+        a=x<w-2.?w-3.:w-2.;size=x<w-2.?1.:2.;
+    }else if(x>=a+4.){a+=4.;size=2.;}
+    bool through=size<4.;
+    float side=through?0.:(p.z>0.?1.:-1.);
+    float seed=hash(vec2(a+side*.31,float(row)+13.));
+    vec3 b=vec3(.5*size*U-.020,.130,through?.43:.205);
+    vec3 q=p-vec3(A+(a+.5*size)*U,y,side*U);
+    // Small mould distortions and broken edges, bounded inside the joint.
+    vec2 uv=vec2(p.x+.74*p.z,p.y-.67*p.z)+seed*17.;
+    float lump=noise(uv*10.)-.5;
+    q.z+=.015*(seed-.5)+.016*lump;
+    q.y+=.013*lump+.005*(seed-.5);
+    q.x+=.012*lump;
+    float bevel=.009+.009*seed;
+    vec3 dist=abs(q)-b;
+    float edge=max(min(dist.x,dist.y),min(dist.z,max(dist.x,dist.y)));
+    if(edge>-.055){
+        float scar=noise(uv*34.);
+        bevel+=smoothstep(-.055,-.018,edge)*(.005*scar+.018*smoothstep(.7,.97,scar+.32*lump));
+    }
+    float brick=box3(q,vec3(0),b,bevel);
+    // Continuous bedding below the foot and across each course, raked back
+    // from the exposed sides and the upper faces of the steps.
+    vec2 rake=vec2(p.x+.84*p.z,p.y-.42*p.z);
+    float skim=.046+.007*(noise(rake*29.)-.5)+.006*(noise(rake*8.)-.5);
+    float low=row==0?0.:float(row)*C-.056;
+    float high=y+.15-skim;
+    float mortar=box3(p,vec3(.5*(A+B),.5*(low+high),0),
+                 vec3(.5*w*U-skim,.5*(high-low),.45-skim),.005);
+    return nearer(Hit(brick,(through?101:1)+int(seed*99.)),Hit(mortar,200));
 }
 Hit model(vec3 p){
-    int r=clamp(int(floor(p.y/COURSE)),0,6);
+    int r=clamp(int(floor(p.y/C)),0,7);
     Hit h=course(p,r);
-    if(r>0)h=nearer(h,course(p,r-1));
-    if(r<6)h=nearer(h,course(p,r+1));
-    // The stair end is open above the shorter courses. Include the bounding
-    // distance to their nearest lower step to avoid overstepping its nose.
-    if(r>=3 && p.x>rightEnd(r))h=nearer(h,course(p,1));
-    if(r>=5 && p.x>rightEnd(r))h=nearer(h,course(p,3));
+    for(int i=0;i<8;i++){
+        if(i==r)continue;
+        vec3 v=max(vec3(max(A-p.x,p.x-A-width(i)*U),
+                     abs(p.y-(float(i)+.5)*C)-.207,abs(p.z)-.445),0.);
+        if(dot(v,v)<h.d*h.d)h=nearer(h,course(p,i));
+    }
     return h;
 }
-Finish sampleFinish(vec3 p,vec3 n,int id){
-    vec2 uv=abs(n.y)>.65?p.xz:(abs(n.x)>.65?p.zy:p.xy);
-    float sand=noise(uv*142.),coarse=grainNoise(uv*23.);
+// Relief in object space. Fine sand, dragged clay laminae and open pores.
+Finish material(vec2 uv,int id){
+    float seed=float(id%100)*.01;
+    vec2 s=uv+seed*29.;
+    float mottling=grainNoise(s*6.3);
+    float grit=noise(s*163.);
+    float sand=noise(s*315.+2.);
+    float body=grainNoise(s*33.+mottling);
     if(id==200){
-        float shell=smoothstep(.74,.89,sand);
-        return finish(vec3(.72,.665,.535)*(.80+.20*coarse)+.09*shell,.91,0.,.55*sand+.32*coarse);
+        float aggregate=.45*body+.36*grit+.19*sand;
+        return Finish(vec3(.43,.37,.295)*(.38+1.23*aggregate),.96,0.,aggregate);
     }
-    float seed=float(id%100)/90.;
-    float fire=grainNoise(uv*4.3+seed*21.);
-    float drag=noise(vec2(uv.x*13.,uv.y*79.+3.4*noise(uv*4.)));
-    vec3 clay=mix(vec3(.59,.236,.132),vec3(.80,.465,.273),.52*seed+.48*fire);
-    if(id>100)clay=mix(clay,vec3(.30,.252,.236),.24+.51*fire);
-    float inclusions=smoothstep(.76,.89,sand)*smoothstep(.37,.66,coarse);
-    float pits=smoothstep(.70,.87,coarse+.12*sand);
-    clay*=.78+.19*fire+.11*drag+.08*sand-.17*pits;
-    return finish(clay+.14*inclusions,.77+.13*coarse,0.,.30*sand+.31*coarse+.24*drag);
+    float drag=noise(vec2(s.x*12.,s.y*94.+4.*mottling+body*1.7));
+    float pits=smoothstep(.64,.82,.53*noise(s*71.)+.29*grit+.18*body);
+    float fleck=smoothstep(.77,.96,sand+.13*(grit-.5));
+    float heat=.39*seed+.61*mottling;
+    vec3 clay=mix(vec3(.205,.034,.018),vec3(.52,.125,.05),heat);
+    if(id>100)clay=mix(clay,vec3(.048,.029,.032),smoothstep(.08,.84,heat)*.94);
+    float bloom=smoothstep(.62,.85,.52*mottling+.28*body+.20*grit);
+    clay=mix(clay,vec3(.61,.39,.25),.66*bloom);
+    clay*=max(.16,1.+.64*(body-.5)+.43*(grit-.5)+.24*(drag-.5)+.28*(sand-.5)-.68*pits);
+    return Finish(clay+vec3(.076,.058,.047)*fleck,.85,0.,
+                  .55*body+.19*drag+.22*grit+.12*sand-.23*pits);
 }
-// Bounds limit intersection work and preserve silhouette detail against the floor.
 bool interval(vec3 ro,vec3 rd,float margin,out float enter,out float leave){
     vec3 safeDir=mix(vec3(.000001),rd,greaterThan(abs(rd),vec3(.000001)));
-    vec3 a=(vec3(-2.35,-.10,-.58)-margin-ro)/safeDir,b=(vec3(2.45,2.5,.58)+margin-ro)/safeDir;
+    vec3 a=(vec3(-2.55,-.10,-.58)-margin-ro)/safeDir,b=(vec3(2.55,2.5,.58)+margin-ro)/safeDir;
     vec3 lo=min(a,b),hi=max(a,b);
     enter=max(0.,max(lo.x,max(lo.y,lo.z)));
     leave=min(hi.x,min(hi.y,hi.z));
@@ -118,19 +123,19 @@ bool interval(vec3 ro,vec3 rd,float margin,out float enter,out float leave){
 }
 vec3 surfaceNormal(vec3 p){
     float e=max(.0007,pixelSize*.12);
-    vec2 k=vec2(1.,-1.)*e;
-    return normalize(k.xyy*model(p+k.xyy).d+k.yyx*model(p+k.yyx).d+
-                     k.yxy*model(p+k.yxy).d+k.xxx*model(p+k.xxx).d);
+    vec2 k=vec2(1.,-1.);
+    return normalize(k.xyy*model(p+k.xyy*e).d+k.yyx*model(p+k.yyx*e).d+
+                     k.yxy*model(p+k.yxy*e).d+k.xxx*model(p+k.xxx*e).d);
 }
 float shadow(vec3 p,vec3 l){
     float start,end;
     if(!interval(p,l,.95,start,end))return 1.;
-    float t=max(.018,start),visible=1.;
+    float t=max(.008,start),visible=1.;
     for(int i=0;i<76;i++){
         if(t>end)break;
         float d=model(p+l*t).d;
         if(d<.001)return 0.;
-        visible=min(visible,4.0*d/max(.025,t));
+        visible=min(visible,5.5*d/max(.009,t));
         t+=clamp(d*.9,.009,.48);
     }
     return smoothstep(.0,1.,visible);
@@ -144,81 +149,66 @@ float occlusion(vec3 p,vec3 n){
     }
     return clamp(1.-.43*blocked,.28,1.);
 }
-// Large light cards and a dark studio horizon make metal curvature legible.
-vec3 studio(vec3 r,float rough){
-    float sky=smoothstep(-.25,.91,r.y);
-    vec3 env=mix(vec3(.10,.095,.099),vec3(.63,.72,.84),sky);
-    float card=dot(r,normalize(vec3(-.75,.75,.50)));
-    float edge=.085+.45*rough;
-    env+=vec3(2.6,2.25,1.78)*smoothstep(.52-edge,.52+edge,card)*
-         (1.-smoothstep(.65-edge,.65+edge,abs(r.x+.38*r.z)));
-    env+=vec3(1.55,1.75,2.1)*smoothstep(.70-edge,.70+edge,dot(r,normalize(vec3(.8,.42,-.56))));
-    return env;
-}
-vec3 renderSample(vec2 screen){
-    vec3 eye=normalize(vec3(3.25,3.35,8.7)),right=normalize(cross(vec3(0,1,0),eye)),up=cross(eye,right);
-    vec3 film=clamp(uResolution.y/max(1.,uResolution.x),.85,1.)*2.20*(screen.x*right+screen.y*up);
-    vec3 ro=vec3(-.02,1.06,.0)+eye*9.+film;
-    vec3 rd=normalize(-eye+film*.019);
-    float floorT=(GROUND-ro.y)/rd.y;
-    float nearT,farT,t=0.;bool found=false;Hit hit=Hit(1.,0);
-    if(interval(ro,rd,0.,nearT,farT)){
-        t=nearT;
-        for(int i=0;i<156;i++){
-            if(t>min(floorT,farT))break;
+vec3 render(vec2 coord){
+    float phase=6.28318530718*fract(uTime/3.);
+    float az=.425+.305*sin(phase-2.5),el=.42+.145*cos(phase-2.5);
+    vec3 eye=vec3(sin(az)*cos(el),sin(el),cos(az)*cos(el));
+    vec3 right=vec3(cos(az),0,-sin(az)),up=cross(eye,right);
+    vec2 uv=(coord-uResolution*.5)*pixelSize;
+    vec3 target=uCamMode==1?vec3(.36,1.73,.26):vec3(-.035,1.14,0.);
+    vec3 ro=target+eye*9.+right*uv.x+up*uv.y,rd=-eye;
+    float floorT=-ro.y/rd.y,lo,hi;
+    bool found=false;
+    Hit hit=Hit(1.,0);
+    float t=0.;
+    if(interval(ro,rd,0.,lo,hi)){
+        t=lo;
+        for(int i=0;i<160;i++){
+            if(t>min(floorT,hi))break;
             hit=model(ro+t*rd);
-            if(hit.d<max(.00075,pixelSize*.10)){found=true;break;}
-            t+=max(.0006,hit.d*.79);
+            if(hit.d<.00042){found=true;break;}
+            t+=.64*hit.d;
         }
     }
-    vec3 p=ro+rd*(found?t:floorT),n=vec3(0,1,0);
-    Finish f;
-    float ao=1.;
-    if(found){
-        n=surfaceNormal(p);
-        f=sampleFinish(p,n,hit.id);
-        ao=occlusion(p,n);
-        // Object-space finite differences keep detail continuous at silhouettes.
-        vec3 tangent=normalize(cross(n,abs(n.y)<.8?vec3(0,1,0):vec3(1,0,0)));
-        vec3 bitangent=cross(n,tangent);
-        float delta=clamp(pixelSize*.62,.002,.016);
-        float du=sampleFinish(p+delta*tangent,n,hit.id).relief-f.relief;
-        float dv=sampleFinish(p+delta*bitangent,n,hit.id).relief-f.relief;
-        n=normalize(n-.0027*(du*tangent+dv*bitangent)/delta);
-
-    }else{
-        float grit=grainNoise(p.xz*4.3);
-        vec3 c=vec3(.495,.466,.405)*(.80+.024*grit+.21*exp(-.095*dot(p.xz+vec2(.9,-1.3),p.xz+vec2(.9,-1.3))));
-        f=finish(c,.91,0.,0.);
-        ao=1.-.16*exp(-2.7*max(0.,model(p).d));
+    vec3 p=ro+rd*(found?t:floorT);
+    vec3 light=normalize(vec3(-.85,1.,.69));
+    if(uLightMode==2)light=normalize(vec3(1.,.46,.16));
+    if(uLightMode==3)light=normalize(vec3(.37,.88,-.8));
+    if(!found){
+        vec2 q=p.xz;
+        float stone=grainNoise(q*1.8)*.62+grainNoise(q*19.)*.38;
+        float dust=noise(q*131.);
+        float contact=length(max(abs(q)-vec2(2.46,.43),0.));
+        float pool=exp(-.082*dot(q+vec2(1.,-.6),q+vec2(1.,-.6)));
+        float lit=shadow(p+vec3(0,.003,0),light);
+        return vec3(.113,.128,.14)*(.40+.99*stone+.21*dust)*(.26+.84*pool)
+               *(.24+.76*lit)*(.14+.86*smoothstep(0.,.11,contact));
     }
-    vec3 l=normalize(vec3(-4.,5.4,2.2)),v=-rd,h=normalize(l+v);
-    float nl=max(0.,dot(n,l)),nv=clamp(dot(n,v),.01,1.);
-    float vis=1.;
-    if(nl>0.){
-        vec3 origin=p+n*.006;
-        vis=.52*shadow(origin,normalize(l+vec3(-.065,0.,.055)))+
-            .48*shadow(origin,normalize(l+vec3(.075,.02,-.045)));
-    }
-    float bounce=.21+.29*max(n.y,0.)+.14*max(dot(n,normalize(vec3(.8,.1,-.6))),0.);
-    vec3 base=pow(f.pigment,vec3(2.2));
-    vec3 diffuse=base*(1.-f.metallic)*(bounce*vec3(.88,.95,1.08)*ao+
-                 nl*vis*vec3(1.12,1.02,.88)*1.10);
-    float fres=.034+.966*pow(1.-nv,5.);
-    vec3 F=mix(vec3(fres),mix(base,vec3(1.),.35*pow(1.-nv,4.)),f.metallic);
-    float nh=max(dot(n,h),0.),rough=f.roughness;
-    vec3 reflected=studio(reflect(rd,n),rough);
-    vec3 spec=F*(reflected*mix(.26,1.,f.metallic)*mix(.48,1.,ao)
-                 +vis*nl*(1.4-rough)*pow(nh,mix(130.,9.,rough)));
-    return diffuse+spec;
+    vec3 n=surfaceNormal(p);
+    float ao=occlusion(p,n);
+    float vis=shadow(p+n*.003,light);
+    vec3 Uaxis=abs(n.x)>.72?vec3(0,0,1):vec3(1,0,0);
+    vec3 Vaxis=abs(n.y)>.70?vec3(0,0,1):vec3(0,1,0);
+    vec2 st=vec2(dot(p,Uaxis),dot(p,Vaxis));
+    Finish f=material(st,hit.id);
+    float d=max(.0016,pixelSize*.56);
+    vec2 grad=vec2(material(st+vec2(d,0),hit.id).relief-f.relief,
+                   material(st+vec2(0,d),hit.id).relief-f.relief);
+    vec3 slope=(grad.x*Uaxis+grad.y*Vaxis)*(.00325/d);
+    vec3 ns=normalize(n-slope+n*dot(n,slope));
+    float nl=max(dot(ns,light),0.);
+    vec3 amb=vec3(.19,.215,.27)*(.93+.52*ns.y)
+             +vec3(.21,.146,.093)*max(0.,ns.x-.3*ns.y);
+    vec3 key=vec3(1.49,1.34,1.18)*vis*nl;
+    float spec=pow(max(0.,dot(ns,normalize(eye+light))),12.);
+    return f.pigment*(amb*ao*ao+key*mix(.46,1.,ao))+
+           .014*spec*key+.0035*ao;
 }
 void main(){
-    float shorter=max(1.,min(uResolution.x,uResolution.y));
-    pixelSize=2.*2.20/shorter;
-    vec2 uv=(2.*gl_FragCoord.xy-uResolution)/shorter;
-    vec2 jitter=vec2(.47,.27)/shorter;
-    vec3 c=.5*(renderSample(uv-jitter)+renderSample(uv+jitter));
-    // Gentle shoulder retains the pale grain and polished highlights.
-    c=c/(1.+.27*c);
-    fragColor=vec4(pow(max(c,0.),vec3(1./2.2)),1.);
+    pixelSize=max(5.78/uResolution.x,4.10/uResolution.y)*(uCamMode==1?.39:1.);
+    vec2 j=vec2(.24,-.19);
+    vec3 c=.5*(render(gl_FragCoord.xy+j)+render(gl_FragCoord.xy-j));
+    c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(c,vec3(.454545)),1.);
 }

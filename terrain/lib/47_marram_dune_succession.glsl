@@ -31,8 +31,8 @@ const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
 const float FAR   = 620.0;
-const float HAZE  = 540.0;
-const float CELL  = 3.55; // obliquely rotated multi-tuft colony cell (m); eliminates grid rows
+const float HAZE  = 325.0;
+const float CELL  = 2.52; // obliquely rotated multi-tuft colony cell (m); eliminates grid rows
 const vec2  WIND_DIR  = vec2(0.866, -0.500); // prevailing onshore wind blowing inland (+X) & obliquely north (-Z)
 const vec2  WIND_PERP = vec2(0.500, 0.866);
 
@@ -41,14 +41,14 @@ const mat2 ROT_GRID     = mat2(0.8910, 0.4540, -0.4540, 0.8910);
 const mat2 ROT_GRID_INV = mat2(0.8910, -0.4540, 0.4540, 0.8910);
 
 // Built-in camera presets (Y offsets added to local terrain elevation)
-const vec3 EYE     = vec3(5.6, 4.10, 32.5);
-const vec3 LOOK    = vec3(15.4, 2.55, -24.0);
-const vec3 CLOSE   = vec3(5.2, 1.12, 19.6);
-const vec3 CLOOK   = vec3(10.0, 0.40, 10.6);
+const vec3 EYE     = vec3(7.92, 1.34, 28.74);
+const vec3 LOOK    = vec3(-2., -5.1, -24.0);
+const vec3 CLOSE   = vec3(7.04, 1.12, 28.58);
+const vec3 CLOOK   = vec3(8.38, .365, 26.32);
 const vec3 REVERSE = vec3(25.0, 5.4, -14.0);
 const vec3 RLOOK   = vec3(4.5, 1.2, 24.0);
 
-const vec3 SUN_HERO = vec3(-0.79, 0.27, -0.55);
+const vec3 SUN_HERO = vec3(-0.86, 0.249, -0.44);
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x)  { return x * x; }
@@ -95,8 +95,8 @@ float ridge2(vec2 p) { return 1.0 - abs(2.0 * fb2(p) - 1.0); }
 // Sinuous coastline contour: returns world X of mean swash line for world Z = z
 float shoreX(float z) {
   // Curves gently inland in the distance and sweeps out to a distant coastal headland on the far bay
-  float curve = 0.00046 * z * z * sign(-z) * band(18.0, 230.0, abs(z));
-  float bayHead = -22.0 * band(-180.0, -340.0, z);
+  float curve = -47.*exp(-sq((z+242.)/56.)) + 13.*sin(z*.017)*band(60.,145.,abs(z));
+  float bayHead = -11.*band(140.,250.,-z);
   return -6.0 + 3.1 * sin(z * 0.036 + 0.3) + 1.4 * cos(z * 0.082 - 0.8) + curve + bayHead;
 }
 
@@ -104,9 +104,7 @@ float coastDist(vec2 p) {
   return p.x - shoreX(p.y);
 }
 
-// Each occupied rotated cell can hold up to 2 organically clustered marram sub-tussocks
-// (a main clump + a smaller wind-seeded satellite tuft) kept strictly inside [0.22, 0.78] of CELL
-// (margin >= 0.22 * 3.55 = 0.78 m > max radius 0.72 m -> zero DDA cell-edge clipping, zero grid rows!).
+// A founder can spread up to two daughter crowns inside a shared cell.
 struct Tussock {
   vec2  rootXZ;
   float radius;
@@ -121,15 +119,15 @@ Tussock getTussockSub(vec2 cellId, int subIdx) {
   T.vigor = 0.0; T.radius = 0.0; T.height = 0.0; T.age = 0.0; T.seed = 0.0; T.rootXZ = vec2(0.0);
 
   vec3 h = hash32(cellId + vec2(19.3 + 47.1 * float(subIdx), -7.1 - 29.3 * float(subIdx)));
-  // Wide organic placement inside safe clip-free interior [0.23, 0.77]
-  vec2 uvCell = 0.23 + 0.54 * h.xy;
-  if (subIdx == 1) {
+  // Founders use the interior forty percent.
+  vec2 uvCell = 0.30 + 0.40 * h.xy;
+  if (subIdx > 0) {
     // Keep satellite tuft offset naturally from primary clump inside same safe interior
-    vec2 h0 = 0.23 + 0.54 * hash22(cellId + vec2(19.3, -7.1));
-    vec2 sep = uvCell - h0;
-    if (length(sep) < 0.24) {
-      uvCell = clamp(h0 + normalize(sep + vec2(0.01, 0.02)) * 0.28, vec2(0.24), vec2(0.76));
-    }
+    vec2 h0 = 0.30 + 0.40 * hash32(cellId + vec2(19.3, -7.1)).xy;
+    float run=fb2(cellId*.35+4.);
+    float inland=band(11.,19.,coastDist(ROT_GRID_INV*((cellId+h0)*CELL)));
+    float angle=mix(TAU*h.y,4.7*run+1.9*(h.y-.5)+3.14*float(subIdx),inland);
+    uvCell=clamp(h0+mix(.12+.27*h.x,.095+.326*h.x*h.x,inland)*vec2(cos(angle),sin(angle)),.18,.82);
   }
   vec2 gridPos = (cellId + uvCell) * CELL;
   T.rootXZ = ROT_GRID_INV * gridPos;
@@ -145,24 +143,39 @@ Tussock getTussockSub(vec2 cellId, int subIdx) {
 
   float pioneerBand = band(4.3, 8.6, s);
   float crestBoost  = band(10.0, 17.5, s) * (1.0 - 0.30 * band(28.0, 46.0, s));
-  float density = pioneerBand * (0.26 + 0.62 * crestBoost + 0.32 * (colony - 0.35) + 0.18 * (clPatch - 0.5)) * (1.0 - 0.76 * blowout);
-  if (subIdx == 1) density *= mix(0.42, 0.88, crestBoost); // pioneers are isolated; foredunes coalesce into multi-tuft colonies!
+  float density = pioneerBand * (0.44 + 1.05 * crestBoost + 0.32 * (colony - 0.35) + 0.18 * (clPatch - 0.5)) * (1.0 - 0.76 * blowout);
+  vec2 cut=T.rootXZ-vec2(10.,18.);
+  float channel=cut.y+.51*cut.x+1.15*sin(.32*cut.x);
+  float stripped=exp(-sq(channel/2.35)-sq(cut.x/8.))*band(6.,12.,s);
+  float group=band(.27,.66,colony*.58+clPatch*.42);
+  density *= mix(.31,1.65,group)+.38*band(12.,15.,s);
+  if(subIdx>0)density*=mix(.31,1.,crestBoost)*(.94-.08*float(subIdx))*(.4+group);
+  if(subIdx>=2 && s<8.2)return T; // pioneers are isolated; foredunes coalesce into multi-tuft colonies!
 
-  // Anchor a rich natural pioneer pair in the hero/macro foreground
+  // Maintain a stand on the shoulder of the middle ridge
   if (subIdx == 0 && length(T.rootXZ - vec2(8.8, 13.6)) < 2.6) density = max(density, 0.94);
   if (subIdx == 1 && length(T.rootXZ - vec2(9.4, 14.5)) < 2.6) density = max(density, 0.85);
 
   float occHash = hash12(cellId * (1.37 + 0.51 * float(subIdx)) + vec2(51.2, 23.7));
+  density*=1.-.68*stripped;
+  density*=1.+.35*band(12.,16.,s)*group;
   if (occHash > density) return T;
 
   T.vigor = sat(0.28 + 0.72 * hash12(cellId + vec2(3.7 + 13.0 * float(subIdx), 91.4)));
   T.age   = sat((s - 5.0) / 30.0 + 0.24 * (colony - 0.5));
   float sizeVar = mix(0.52, 1.14, hash12(cellId * 1.93 + vec2(-17.4 + 21.0 * float(subIdx), 41.2)));
-  float subMul = (subIdx == 1) ? 0.76 : 1.0;
+  float subMul = subIdx>0 ? .44+.5*h.y : 1.;
   float sizeScale = mix(0.62, 1.04, band(4.8, 15.0, s)) * mix(1.0, 0.84, band(28.0, 48.0, s)) * sizeVar * subMul;
 
-  T.radius = clamp((0.34 + 0.36 * T.vigor) * sizeScale, 0.22, 0.74); // strictly < 0.22*CELL
-  T.height = (0.40 + 0.62 * T.vigor) * mix(0.70, 1.15, band(5.0, 16.0, s)) * mix(1.0, 0.78, band(29.0, 52.0, s)) * mix(0.76, 1.12, sizeVar * 0.85) * mix(1.0, 0.82, float(subIdx));
+  T.radius = clamp((0.34 + 0.36 * T.vigor) * sizeScale, 0.22, 0.74);
+  T.height = (0.40 + 0.62 * T.vigor) * mix(0.70, 1.15, band(5.0, 16.0, s)) * mix(1.0, 0.78, band(29.0, 52.0, s)) * mix(0.76, 1.12, sizeVar * 0.85) * mix(1.0, 0.82, min(1.,float(subIdx)));
+  float damage=band(.46,.75,fb2(T.rootXZ*.38+3.7));
+  T.height*=mix(.68,1.13,subMul)*(1.-.38*damage);
+  T.radius*=1.-.22*damage;
+  T.height*=1.-.31*stripped;
+  T.radius*=1.-.32*stripped;
+  T.radius*=1.+.26*crestBoost*group;
+  T.height*=1.+.16*crestBoost*group;
   return T;
 }
 
@@ -181,6 +194,7 @@ vec3 clumpSandTransport(vec2 p) {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 cid = baseCell + vec2(float(i), float(j));
+      // Newly spread shoots share the older two crowns’ sand catchment.
       for (int sub = 0; sub < 2; sub++) {
         Tussock T = getTussockSub(cid, sub);
         if (T.vigor <= 0.001) continue;
@@ -190,11 +204,12 @@ vec3 clumpSandTransport(vec2 p) {
         if (d2 > 10.5) continue;
 
         float along  = dot(rel, WIND_DIR);
+        if(abs(dot(rel,WIND_PERP))>3.8*max(T.radius,.26)) continue;
         float crossW = dot(rel, WIND_PERP);
         float r = max(T.radius, 0.26);
 
         // Soft basal contact shadow under emerging grass stems for grounded terrain contact
-        rootAO = max(rootAO, exp(-d2 / (0.36 * r * r + 0.02)) * (0.48 + 0.32 * T.vigor));
+        rootAO = max(rootAO, exp(-d2 / (0.68 * r * r + 0.025)) * (0.48 + 0.32 * T.vigor));
 
         // 1. Broad, gently sloped basal sand cushion (flattened nebkha pedestal — never a sharp cone!)
         float core = exp(-sq(along / (1.35 * r)) - sq(crossW / (1.15 * r)));
@@ -206,7 +221,7 @@ vec3 clumpSandTransport(vec2 p) {
         float leeMask = band(-0.35 * r, 0.30 * r, along) * sq(1.0 - uLee);
         float tailRidge = exp(-sq(crossW / max(tailWidth, 0.12))) * leeMask;
         // Crisp aeolian leeward crest spine
-        float spine = exp(-abs(crossW) / (0.48 * tailWidth + 0.06)) * leeMask * 0.42;
+        float spine = exp(-abs(crossW) / (0.48 * tailWidth + 0.06)) * leeMask * 0.24;
 
         // 3. Windward horseshoe deflation scour crescent eroded ahead of clump base
         float uWind = along + 1.05 * r;
@@ -214,14 +229,14 @@ vec3 clumpSandTransport(vec2 p) {
                     * (1.0 - band(-0.15 * r, 0.32 * r, along));
 
         float mobile = band(3.8, 7.2, s) * (1.0 - 0.68 * band(23.0, 38.0, s));
-        float gain = (0.14 + 0.20 * T.vigor) * mobile;
+        float gain = (0.077 + 0.116 * T.vigor) * mobile;
 
-        dH  += gain * (0.48 * core + 0.92 * tailRidge + spine - 0.56 * scour);
+        dH  += gain * (0.64 * core + 0.92 * tailRidge + spine - 0.56 * scour);
         sig += (0.90 * tailRidge + 0.42 * core - 1.22 * scour) * mobile;
       }
     }
   }
-  return vec3(dH, clamp(sig, -1.0, 1.0), sat(rootAO));
+  return vec3(.48*tanh(dH/.48), clamp(sig, -1.0, 1.0), sat(rootAO));
 }
 
 float macroHeight(vec2 p) {
@@ -234,21 +249,25 @@ float macroHeight(vec2 p) {
   float embryo = band(3.4, 12.5, s) * (1.0 - band(19.0, 30.0, s))
                * (0.45 + 0.90 * fb3(p * 0.092 + vec2(2.1, -3.4)));
 
-  float ridgeBell = exp(-sq((s - 20.5) / 8.8));
+  float ridgeBell = exp(-sq((s - 21.5 + 2.3*sin(p.y*.14)+2.*(fb2(p*.11)-.5)) / 8.8));
   float blowoutCut = band(0.56, 0.82, fb2(p * 0.042 + vec2(-9.1, 6.4)));
-  float foredune = ridgeBell * (4.1 + 2.5 * fb3(p * 0.032 + vec2(7.3, 1.8))) * (1.0 - 0.48 * blowoutCut);
+  float foredune = ridgeBell * (4.3 + 3.4 * fb3(p * 0.032 + vec2(7.3, 1.8))) * (1.0 - 0.48 * blowoutCut);
 
   float hindMask = band(21.0, 36.0, s);
   float hindDunes = hindMask * (3.6 + 5.6 * fb3(p * 0.022 + vec2(-4.2, 11.0))
                   + 2.4 * ridge2(p * 0.036 + vec2(3.5, -7.2)));
 
   // Distant coastal headland & rolling dune cape sweeping around the far bay on the horizon
-  float distHeadland = band(115.0, 330.0, length(p - vec2(22.0, -45.0)))
-                     * band(-6.0, 34.0, s)
-                     * (21.0 * sq(fb3(p * 0.0068 + vec2(1.4, -2.8))) + 8.5 * ridge2(p * 0.011));
+  float distHeadland = band(105.0, 234.0, length(p - vec2(22.0, -45.0)))
+                     * band(-1.0, 52.0, s)
+                     * (27.0 * sq(fb3(p * 0.0068 + vec2(1.4, -2.8))) + 8.5 * ridge2(p * 0.011));
 
   float h = max(-1.8, beachSlope) + berm + embryo + foredune + hindDunes + distHeadland;
-  h += 0.14 * fb2(p * 0.22) * band(2.0, 8.5, s);
+  h += (0.57*band(2.,8.,s)+band(10.,16.,s)*1.22) * fb3(p * 0.22)+.22*(fb2(p*1.27)-.5)*band(9.,16.,s) * band(2.0, 8.5, s);
+  vec2 hollow=p-vec2(10.,18.);
+  float side=hollow.y+.51*hollow.x+1.15*sin(.32*hollow.x)+1.1*(fb2(p*.23)-.5);
+  float fetch=exp(-sq(hollow.x/8.))*band(5.,14.,s);
+  h+=fetch*(1.04*exp(-sq((side+6.)/4.9))-1.52*exp(-sq(side/4.4)));
   return h;
 }
 
@@ -268,40 +287,48 @@ float wrackMask(vec2 p) {
 }
 
 float windWave(vec2 p, float phase, float gustBoost) {
-  float wave1 = sin(TAU * phase - dot(p, WIND_DIR) * 0.22 + 0.8 * sin(p.y * 0.07));
+  float wave1 = sin(TAU * phase - dot(p, WIND_DIR) * 0.52 + 0.8 * sin(p.y * 0.07));
   float wave2 = 0.45 * sin(2.0 * TAU * phase - dot(p, WIND_DIR) * 0.48 + 1.7);
-  float steady = 0.36 + 0.18 * gustBoost;
-  return steady + (0.26 + 0.14 * gustBoost) * (0.68 * wave1 + 0.32 * wave2);
+  float steady = 0.47 + 0.18 * gustBoost;
+  return steady + (0.38 + 0.14 * gustBoost) * (0.68 * wave1 + 0.32 * wave2);
 }
 
 float seaLevel(vec2 p, float phase, float openAmt) {
   float s = coastDist(p);
-  float swash = 0.068 * sin(TAU * phase + s * 0.85 + 0.5 * sin(p.y * 0.18))
-              + 0.026 * sin(2.0 * TAU * phase + s * 1.9 - p.y * 0.25);
-  float swell = 0.075 * sin(TAU * phase + s * 0.32 + 0.3 * fb2(p * 0.12)) * band(-1.0, -14.0, s);
+  float swash = 0.068 * sin(TAU * phase - s * 0.85 + 0.5 * sin(p.y * 0.18))
+              + 0.026 * sin(2.0 * TAU * phase - s * 1.9 - p.y * 0.25);
+  float swell = 0.075 * sin(TAU * phase - s * 0.32 + 0.3 * fb2(p * 0.12)) * band(1.,14.,-s);
   // Damp distant wave displacement smoothly so the far sea horizon is razor-clean with zero speckles
-  float farDamp = 1.0 - band(140.0, 320.0, length(p - vec2(0.0, 25.0)));
-  return 0.06 + 0.16 * openAmt + (swash + swell) * band(1.8, -1.5, s) * farDamp;
+  float farDamp = 1.0 - band(70.0, 234.0, length(p - vec2(0.0, 25.0)));
+  return 0.06 + 0.16 * openAmt + (swash + swell) * band(-1.8,1.5,-s) * farDamp;
 }
 
 vec3 sky(vec3 v, vec3 sun, float neutralMix, float phase) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
 
-  vec3 zenith  = vec3(0.064, 0.198, 0.445);
+  vec3 zenith  = vec3(0.015, 0.146, 0.342);
   vec3 horizon = mix(vec3(0.68, 0.76, 0.82), vec3(0.92, 0.78, 0.58), pow(s, 2.4));
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.48));
-  c += vec3(0.48, 0.32, 0.15) * pow(s, 5.5) * (1.0 - 0.52 * sat(y));
+  vec3 c = mix(horizon, zenith, pow(sat(y*1.85), 0.44));
+  c += vec3(0.24, 0.16, 0.08) * pow(s, 5.5) * (1.0 - 0.52 * sat(y));
 
-  vec2 q = v.xz / (y + 0.072);
-  q = R2 * q * vec2(0.56, 1.32) + vec2(18.0, -7.0) + vec2(0.025 * sin(TAU * phase), 0.018 * cos(TAU * phase));
-  float cl1 = 0.62 * fb3(q * 0.62) + 0.26 * fb3(q * 1.95 + vec2(4.1, -2.3)) + 0.12 * vnoise(q * 6.8);
+  vec2 q = v.xz / (y + 0.115);
+  q = R2 * q * vec2(1.1, .91) + vec2(13.7, -17.4);
+  q += .29*vec2(fb3(q*2.),fb3(q*2.+4.));
+  // Two overlapping three-second advection intervals preserve the cloud bank.
+  vec2 flow=(R2*WIND_DIR)*.47;
+  float w=band(.0,1.,phase);
+  // Advect the detail over two overlapping intervals with a smooth loop boundary.
+  float wisps=mix(fb3(q*11.-phase*flow),fb3(q*11.+(1.-phase)*flow),w);
+  float cl1 = 0.54 * fb3(q * 0.62)+.08*wisps + 0.26 * fb3(q * 1.95 + vec2(4.1, -2.3)) + 0.12 * vnoise(q * 6.8);
   float clL = 0.62 * fb3((q + sun.xz * 0.13) * 0.62) + 0.26 * fb3((q + sun.xz * 0.13) * 1.95 + vec2(4.1, -2.3));
-  float vapor = band(0.46, 0.70, cl1) * band(0.012, 0.15, y);
-  float lit = sat(0.44 + 2.0 * (cl1 - clL) + 0.38 * pow(s, 2.0));
-  vec3 cShadow = vec3(0.40, 0.48, 0.58);
+  float billow=fb3(q*4.4+wisps*.6);
+  cl1+=.21*(billow-.47)+.09*(mix(fb3(q*23.-phase*flow*2.),fb3(q*23.+(1.-phase)*flow*2.),w)-.5);
+  float vapor = band(.45,.595, cl1+.046-.29*y) * band(0.008, 0.087, y);
+  float lit = sat(0.28 + 2.35 * (cl1 - clL) + 0.32 * pow(s, 2.0));
+  vec3 cShadow = vec3(0.134, 0.201, 0.278);
   vec3 cLight  = vec3(1.22, 1.12, 0.95);
-  c = mix(c, mix(cShadow, cLight, lit), vapor * 0.82);
+  c = mix(c, mix(cShadow, cLight, lit), vapor * 0.96);
 
   if (neutralMix < 0.5) {
     c += vec3(0.58, 0.38, 0.18) * pow(s, 24.0) + vec3(2.8, 2.3, 1.7) * band(0.9995, 0.99994, s);
@@ -317,36 +344,44 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float seaY,
   float s = coastDist(q);
   float wBand = wrackMask(q);
   vec3 transp = clumpSandTransport(q);
-  contactAO = 1.0 - 0.52 * transp.z;
+  contactAO = 1.0 - 0.85 * transp.z;
 
   float alongW = dot(q, WIND_DIR);
   float acrossW = dot(q, WIND_PERP);
-  float rippleWarp = 1.8 * fb2(q * 0.55) + 0.45 * sin(acrossW * 1.7);
-  float ripplePhase = 20.0 * alongW + rippleWarp;
+  float rippleWarp = 7.8 * fb3(q * 0.7) + 2.9 * sin(acrossW * 1.7)+7.*transp.y+4.*fb2(q*1.4);
+  float ripplePhase=32.*alongW+rippleWarp;
+  float tongue=fb2(vec2(1.8*alongW,.8*acrossW)+vec2(.2,4.));
+  ripplePhase+=3.6*tongue+1.2*sin(13.*alongW+4.*acrossW);
   float dryMask = band(1.8, 5.2, s) * (1.0 - band(24.0, 38.0, s));
-  float nyqRipple = 1.0 - band(0.02, 0.14, px);
+  float duneFlow=fb2(q*.88+vec2(17.,3.));
+  dryMask*=.33+.67*band(.33,.63,duneFlow);
+  ripplePhase+=6.*fb2(vec2(acrossW*1.31,alongW*.73));
+  float nyqRipple = 1.0 - band(0.012, 0.064, px);
+  dryMask*=band(.32,.61,fb2(q*.74))*(1.-transp.z);
   float ripple = sin(ripplePhase) * dryMask * nyqRipple;
   float rippleDeriv = cos(ripplePhase) * dryMask * nyqRipple;
 
-  float microFade = 1.0 - band(0.05, 0.42, px);
+  float microFade = 1.0 - band(0.029, 0.14, px);
   // Multi-scale Nyquist-filtered quartz sand grain micro-texture & mineral sorting
   // Clearly separates loose crystalline mineral sand grains from fibrous matte marram grass!
-  float grainFade = 1.0 - band(0.008, 0.085, px);
+  float grainFade = 1.0 - band(0.004, 0.017, px);
+  float sorting=fb2(vec2(13.*alongW,4.*acrossW)+2.7*fb2(q*2.));
+  float fines=(vnoise(q*205.+vec2(31.,7.))-.5)*(1.-band(.002,.0055,px));
   float grainA = vnoise(q * 38.0 + vec2(4.1, -2.7));
   float grainB = vnoise(q * 88.0 + vec2(-9.3, 6.4));
   float grainSpec = grainA * 0.55 + grainB * 0.45;
   // Dark heavy-mineral / tiny broken shell grains concentrate subtly in ripple troughs
   float troughMask = sat(-ripple * 0.5 + 0.5);
-  float darkFleck = band(0.76, 0.92, grainB) * (0.45 + 0.55 * troughMask) * grainFade * dryMask;
+  float darkFleck = band(0.70, 0.88, grainB) * (0.45 + 0.55 * troughMask) * grainFade * dryMask;
   float quartzFleck = band(0.74, 0.91, grainA) * grainFade * dryMask;
 
-  vec2 ripGrad = WIND_DIR * (0.22 * rippleDeriv);
+  vec2 ripGrad = WIND_DIR * (-.107 * rippleDeriv*(1.+.6*sin(ripplePhase)));
   float g1 = vnoise(q * 7.2) - 0.5;
   float g2 = vnoise(q * 7.2 + vec2(3.1, -1.7)) - 0.5;
-  float grX = (vnoise(q * 48.0 + vec2(0.4, 0.0)) - grainA) * grainFade;
-  float grZ = (vnoise(q * 48.0 + vec2(0.0, 0.4)) - grainA) * grainFade;
-  N = normalize(N + vec3(ripGrad.x + 0.11 * g1 * microFade + 0.24 * grX, 0.0,
-                         ripGrad.y + 0.11 * g2 * microFade + 0.24 * grZ));
+  float grX = (vnoise(q * 88.0 + vec2(-8.9, 6.4)) - grainB) * grainFade;
+  float grZ = (vnoise(q * 88.0 + vec2(-9.3, 6.8)) - grainB) * grainFade;
+  N = normalize(N + vec3(ripGrad.x + 0.052 * g1 * microFade + 0.121 * grX, 0.0,
+                         ripGrad.y + 0.052 * g2 * microFade + 0.121 * grZ));
 
   float wetHeight = p.y - seaY;
   float wet = (1.0 - band(0.0, 0.44, wetHeight)) * (1.0 - band(2.8, 5.5, s));
@@ -354,13 +389,13 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float seaY,
   float sandVar = fb3(q * 0.18 + vec2(1.2, -3.4));
   vec3 wetSandCol = mix(vec3(0.14, 0.125, 0.102), vec3(0.23, 0.20, 0.158), sandVar);
   // Warm golden-ivory quartz dune sand with crisp grain variation & mineral sorting
-  vec3 drySandCol = mix(vec3(0.54, 0.45, 0.31), vec3(0.76, 0.66, 0.49), 0.40 + 0.44 * sandVar + 0.16 * sat(transp.y));
+  vec3 drySandCol = mix(vec3(0.395, 0.266, 0.143), vec3(0.76, 0.66, 0.49), 0.40 + 0.44 * sandVar + 0.16 * sat(transp.y));
   drySandCol = mix(drySandCol, vec3(0.36, 0.30, 0.21), sat(-transp.y) * 0.50);
   drySandCol = mix(drySandCol, vec3(0.32, 0.27, 0.20), darkFleck * 0.48);
   drySandCol = mix(drySandCol, vec3(0.86, 0.80, 0.66), quartzFleck * 0.22);
   // Subtle dry straw litter collar right around marram root crown
-  drySandCol = mix(drySandCol, vec3(0.38, 0.31, 0.19), transp.z * 0.42);
-  drySandCol *= (1.0 + 0.075 * ripple) * (0.94 + 0.12 * grainSpec * grainFade);
+  drySandCol = mix(drySandCol, vec3(0.38, 0.31, 0.19), transp.z * 0.92);
+  drySandCol *= (1.0 + 0.012 * ripple) * (1.+.42*fines+.075*(grainSpec-.5)*grainFade+.08*(sorting-.5)*microFade);
 
   vec3 baseSand = mix(drySandCol, wetSandCol, wet);
 
@@ -388,13 +423,13 @@ void terrainMaterial(vec3 p, inout vec3 N, float px, float seaY,
   fixedCover = mix(fixedCover, redFescue, band(0.50, 0.80, fb2(q * 0.11 + vec2(2.0, -5.0))) * 0.55);
 
   float coverFrac = stabZone * band(0.46, 0.84, N.y) * band(0.18, 0.58, mossPatch + 0.34 * stabZone);
-  float foreduneFarCover = band(8.5, 18.0, s) * (1.0 - stabZone) * band(0.34, 0.74, fb2(q * 0.12 + vec2(4.2, -1.9)))
-                         * band(0.64, 0.90, N.y) * 0.52;
+  float foreduneFarCover = band(10., 14., s+2.*transp.z) * (1.0 - stabZone) * band(0.23, 0.53, fb2(q * 0.18 + vec2(4.2, -1.9))+.29*(marramMat-.5)+.23*transp.z)
+                         * band(0.63, 0.87, N.y) * 0.96;
   vec3 farMarramTint = mix(vec3(0.16, 0.21, 0.12), vec3(0.38, 0.34, 0.19), marramMat);
-  col = mix(col, farMarramTint, foreduneFarCover * band(72.0, 145.0, px * 900.0));
+  col = mix(col, farMarramTint, foreduneFarCover*(.64+.36*fb2(q*12.)));
   col = mix(col, fixedCover, coverFrac * 0.92);
 
-  foamMask = exp(-sq((wetHeight - 0.015) / 0.048)) * band(1.2, -0.8, s) * band(0.25, 0.75, fb3(q * 1.8));
+  foamMask = exp(-sq((wetHeight - 0.015) / 0.048)) * band(-1.2,.8,-s) * band(0.25, 0.75, fb3(q * 1.8));
   col = mix(col, vec3(0.84, 0.86, 0.88), foamMask * 0.60);
 
   albedo = col;
@@ -416,112 +451,104 @@ bool rayEllipsoid(vec3 ro, vec3 rd, vec3 center, vec3 rad, out float t0, out flo
   return t1 > 0.0;
 }
 
-// Explicit 3D arched marram grass blades with diverse per-tussock growth silhouettes
-// (wind-combed asymmetrical pioneer sweep, sprawling multi-crowned arching dome, or tall sparse straw clump)
-// breaking repeated shuttlecock silhouettes while clearly separating glaucous-green grass from quartz sand.
-bool intersectExplicitBlades(vec3 ro, vec3 rd, vec3 rootPos, Tussock T, float wind, float tNear, float tFar,
-                             bool refMode, inout float bestT, inout vec3 bestN, inout vec3 bestCol, inout float bestOcc) {
-  bool hit = false;
-  int nBlades = refMode ? 36 : 28;
-  float maxT = min(tFar, bestT);
-
-  // Per-tussock silhouette archetype: 0 = wind-combed low sweep, 1 = sprawling multi-tier dome, 2 = ragged upright/droop clump
-  float archHash = hash12(T.rootXZ * 0.73 + vec2(T.seed * 19.0, 5.3));
-  float sweepBias = mix(0.25, 0.95, band(0.15, 0.85, archHash)); // how strongly wind combs blades downwind
-  float droopStyle = mix(0.78, 1.48, hash12(T.rootXZ * 1.17 - vec2(11.2, T.seed * 31.0)));
-  // Dominant azimuthal wind-parting gap angle unique to each tussock
-  float partAng = T.seed * TAU + 1.4 * archHash;
-
-  for (int j = 0; j < 36; j++) {
-    if (j >= nBlades) break;
-    float J = float(j);
-    float k1 = hash12(vec2(T.seed * 37.1 + J * 1.13, T.rootXZ.x * 0.7));
-    float k2 = hash12(vec2(T.seed * 71.9 - J * 2.31, T.rootXZ.y * 0.7));
-    float k3 = hash12(vec2(T.seed * 19.7 + J * 3.41, T.rootXZ.x - T.rootXZ.y));
-
-    // Irregular clumped azimuths (wind-parted & combed toward WIND_DIR rather than uniform shuttlecock wheel!)
-    float basePhi = T.seed * TAU * 7.0 + 2.39996 * J + 0.85 * (k1 - 0.5);
-    vec2 rawDir = vec2(cos(basePhi), sin(basePhi));
-    // Comb a fraction of blades preferentially downwind so silhouette is asymmetrical & wind-sculpted
-    vec2 rad2 = normalize(rawDir + WIND_DIR * (sweepBias * (0.28 + 0.58 * k3)));
-    // Skip occasional blades inside the tussock's unique wind-parted cleft for irregular silhouette gaps
-    float cleft = 0.5 + 0.5 * cos(basePhi - partAng);
-    if (cleft < 0.14 && j > 8) continue;
-
-    vec3 rad  = vec3(rad2.x, 0.0, rad2.y);
-    vec3 tanV = vec3(-rad2.y, 0.0, rad2.x);
-
-    float roll = (k2 - 0.5) * 1.24;
-    vec3 planeN = normalize(tanV * cos(roll) + vec3(0.0, sin(roll), 0.0));
-
-    // Multi-crown irregular root offsets anchored -0.07 m inside the sand
-    float rBase = T.radius * (0.02 + 0.38 * sq(k1));
-    vec3 bOrigin = rootPos + rad * rBase + vec3(0.0, -0.07, 0.0);
-
-    float denom = dot(rd, planeN);
-    if (abs(denom) < 0.020) continue;
-    float at = dot(bOrigin - ro, planeN) / denom;
-    if (at < tNear || at >= maxT) continue;
-
-    vec3 q = ro + rd * at - bOrigin;
-    float u = dot(q, rad);
-    float y = q.y;
-
-    float windAlign = dot(rad2, WIND_DIR);
-    float windBend = wind * (0.40 + 0.34 * k2) * (0.55 + 0.65 * windAlign);
-
-    // Strong inner-vs-outer tier differentiation: short upright green spears + long deeply drooping outer blades!
-    bool isInner = (j % 3 == 0);
-    float span = T.radius * (isInner ? (0.42 + 0.34 * k2) : (0.78 + 0.54 * k2));
-    float hMax = T.height * (isInner ? (0.56 + 0.42 * k1) : (0.48 + 0.58 * k1));
-
-    if (u < -0.10 || u > span * (1.35 + max(0.0, windBend)) || y < -0.06 || y > hMax * 1.20) continue;
-
-    float sGuess = sat(u / max(span * (1.0 + 0.48 * windBend), 0.08));
-    // Varied arch curvature: inner spears rise steep; outer blades droop gracefully past horizontal toward the sand!
-    float riseCoef = isInner ? (1.92 + 0.25 * k3) : (1.58 + 0.32 * k3);
-    float droopCoef = isInner ? (0.72 + 0.25 * k2) : (1.08 + 0.46 * k2) * droopStyle * 0.88;
-    float yArch = hMax * (riseCoef * sGuess - droopCoef * sGuess * sGuess)
-                - 0.20 * max(0.0, windBend) * hMax * sGuess * sGuess;
-    float dyDu = (hMax * (riseCoef - 2.0 * droopCoef * sGuess)) / max(span, 0.08);
-    float perpDist = abs(y - yArch) * inversesqrt(1.0 + dyDu * dyDu);
-
-    bool isSpike = (j < 2) && (T.age > 0.18) && (T.vigor > 0.48);
-    float baseW = isSpike ? 0.020 : (0.015 + 0.009 * k1);
-    float halfW = isSpike
-                ? baseW * (0.36 + 0.64 * band(0.58, 0.78, sGuess) * (1.0 - 0.65 * band(0.88, 1.0, sGuess)))
-                : baseW * (1.0 - 0.86 * sGuess);
-
-    if (perpDist > halfW) continue;
-
-    hit = true;
-    maxT = at;
-    bestT = at;
-
-    float sideSign = (y >= yArch) ? 1.0 : -1.0;
-    vec3 archTan = normalize(rad * span + vec3(0.0, hMax * (riseCoef - 2.0 * droopCoef * sGuess), 0.0));
-    vec3 archUp  = normalize(cross(tanV, archTan));
-    vec3 nrm = normalize(mix(planeN * (dot(planeN, rd) > 0.0 ? -1.0 : 1.0), archUp, 0.44)
-                       + sideSign * 0.26 * archUp);
-    if (dot(nrm, rd) > 0.0) nrm = -nrm;
-    bestN = nrm;
-
-    // Distinct fibrous marram palette cleanly separated from warm ivory-buff quartz sand:
-    // rich cool glaucous blue-green interior blades vs warm weathered golden-straw outer blades
-    float dryFrac = sat((isInner ? 0.08 : 0.34) + 0.48 * k2 + 0.28 * T.age + 0.24 * sGuess);
-    vec3 youngGreen = mix(vec3(0.075, 0.185, 0.095), vec3(0.165, 0.285, 0.165), k1);
-    vec3 strawGold  = mix(vec3(0.42, 0.35, 0.17), vec3(0.60, 0.50, 0.26), k2);
-    vec3 sandSheath = vec3(0.36, 0.30, 0.18);
-    vec3 spikeCol   = vec3(0.74, 0.65, 0.40);
-
-    vec3 bCol = mix(youngGreen, strawGold, band(0.38, 0.82, dryFrac));
-    bCol = mix(sandSheath, bCol, band(0.03, 0.18, sGuess));
-    if (isSpike && sGuess > 0.55) bCol = spikeCol;
-    bCol *= (0.54 + 0.46 * band(0.0, 0.42, sGuess));
-    bestCol = bCol;
-    bestOcc = sat(0.24 + 0.76 * sGuess);
+// Project short curved leaf sections onto the plane perpendicular to the ray.
+// Integrate subpixel blade area and weight front leaves preferentially.
+vec3 observer;
+float shadowFootprint=0.;
+float coverage;
+bool casting=false;
+bool intersectExplicitBlades(vec3 ro, vec3 rd, vec3 rootPos,Tussock T,float wind,float tNear,float tFar,bool refMode,out float bestT,out vec3 bestN,out vec3 bestCol,out float bestOcc){
+ vec3 sum=vec3(0), ns=vec3(0);
+ float weight=0.,os=0.,ts=0.,density=0.;
+ float dist=length(rootPos-ro);
+ float range=length(rootPos-observer);
+ float px=casting?.006+dist*.008+shadowFootprint*1.2:max(.0004,1.37*dist/uResolution.y);
+ int count=range<5.?238:range<11.?130:range<23.?85:46;
+ int steps=casting?6:dist<5.?13:dist<11.?7:4;
+ for(int j=0;j<238;j++){
+  if(j>=count)break;
+  vec3 k=hash32(vec2(float(j)+.31,T.seed*319.));
+  vec3 m=hash32(k.xy*87.3);
+  float sector=T.seed*TAU;
+  float angle=k.x*TAU+.52*sin(TAU*k.x-sector)+.26*sin(3.*TAU*k.x+sector);
+  float torn=smoothstep(.36,.98,cos(angle+sector))*(.33+.67*m.x);
+  vec2 radial=vec2(cos(angle),sin(angle));
+  bool spike=float(j)<(12.*T.seed*T.seed) && T.vigor>.52;
+  bool spent=!spike && m.z>.75-.13*torn;
+  float spread=spike?.19:mix(k.y,sqrt(k.y),T.seed);
+  float skirt=spike?0.:band(.61,.96,spread);
+  float h=T.height*mix(1.,.48,band(.76,.95,m.z)*band(.3,.88,T.seed))*(spike?1.07+.19*m.x:.51+.55*k.z);
+  if(spent){spread=1.;skirt=1.;h=T.height*(.09+.37*k.y);}
+  h*=1.-.47*torn;
+  vec2 base=radial*T.radius*(spent?.53:.57*m.z);
+  vec3 a=rootPos+vec3(base.x,-.38,base.y)-ro;
+  vec2 reach=radial*T.radius*(.16+.74*spread-.45*skirt)+WIND_DIR*h*wind*(.59+.48*m.y);
+  vec3 b=vec3(radial.x*T.radius*(.11+.72*skirt),h*(1.04+spread*.68)+.59,radial.y*T.radius*(.11+.72*skirt));
+  if(spent)b.xz*=1.55;
+  b.xz+=vec2(-radial.y,radial.x)*T.radius*(m.y-.5)*.92;
+  if(spent)reach-=WIND_DIR*.22*T.radius;
+  vec3 c=vec3(reach.x,-.21-h*(1.38*spread+.29*skirt+.13+wind*.17),reach.y);
+  if(spent)c.y-=.046+.15*m.x;
+  // Keep the full arch inside the traversal cell including gust extremes.
+  vec2 uv=fract(ROT_GRID*T.rootXZ/CELL);
+  vec2 lim=CELL*min(uv,1.-uv)-.033;
+  vec2 span;
+  vec2 bend=WIND_DIR*h*(.59+.48*m.y);
+  vec2 calm=base+b.xz+radial*T.radius*(.16+.74*spread-.45*skirt);
+  span=max(abs(ROT_GRID*base),max(abs(ROT_GRID*(base+.5*b.xz)),max(abs(ROT_GRID*calm),abs(ROT_GRID*(calm+1.16*bend)))));
+  vec2 scale=lim/max(span,vec2(.001));
+  float fit=clamp(min(scale.x,scale.y),.1,1.);
+  a.xz+=(fit-1.)*base;
+  b.xz*=fit;c.xz*=fit;
+  // Reject rays outside the quadratic control hull in ray-normal space.
+  vec3 p0=a-rd*dot(rd,a),p1=b-rd*dot(rd,b),p2=c-rd*dot(rd,c);
+  vec3 end=p0+p1+p2,ctrl=p0+.5*p1;
+  vec3 lower=min(p0,min(ctrl,end)),upper=max(p0,max(ctrl,end));
+  float pad=.011*(238./float(count))+.5*px;
+  if(any(greaterThan(lower,vec3(pad)))||any(lessThan(upper,vec3(-pad))))continue;
+  vec3 from=a;
+  float alpha=0.,dep=0.,f=0.;
+  vec3 tangent=vec3(0,1,0);
+  for(int i=1;i<=13;i++){
+   if(i>steps)break;
+   float u=float(i)/float(steps);
+   vec3 to=a+u*(b+u*c),seg=to-from;
+   vec3 proj=seg-dot(rd,seg)*rd;
+   float q=sat(-dot(from,proj)/max(dot(proj,proj),1.e-10));
+   vec3 pt=from+q*seg;
+   float t=dot(rd,pt);
+   float v=u+(q-1.)/float(steps);
+   float w=spike?.00135+(.005+.00095*sin(v*156.+k.z*9.))*band(.8,.86,v)*(1.-band(.95,1.,v)):(.0018+.0027*m.x)*(1.-.95*v*v);
+   w*=pow(238./float(count),.76);
+   float d=length(pt-rd*t);
+   float cov=sat(.5+(w-d)/px)*min(1.,2.*w/px);
+   if(cov>alpha && t>.01 && t<tFar){alpha=cov;dep=t;f=v;tangent=b+2.*v*c;}
+   from=to;
   }
-  return hit;
+  if(alpha<=0.)continue;
+  if(casting){
+    density+=alpha;
+    if(density>4.)break;
+    continue;
+  }
+  float wt=alpha*exp(9.*(dist-dep));
+  vec3 crossBlade=vec3(-radial.y,0,radial.x);
+  float twist=.9*sin(5.*f+TAU*m.x);
+  vec3 n=normalize(cross(tangent,crossBlade)+twist*crossBlade*length(tangent));
+  n=faceforward(n,rd,n);
+  float dry=spike?band(.78,.83,f):band(.52,.95,spread*.53+m.y*.43+T.age*.17+.17*f+.1*skirt);
+  if(spent)dry=1.;
+  vec3 leaf=mix(vec3(.025,.124,.064),vec3(.244,.416,.122),m.x);
+  leaf=mix(leaf,vec3(.48,.354,.174)*(1.+.38*m.x),dry);
+  if(spike)leaf*=1.-.15*sin(157.*f+19.*k.x)*band(.8,.86,f);
+  else leaf*=.90+.16*sin(14.*f+9.*k.x);
+  sum+=wt*leaf*(.45+.62*f);
+  ns+=wt*n;os+=wt*(.12+.87*f);ts+=wt*dep;weight+=wt;density+=alpha;
+ }
+ coverage=1.-exp(-1.49*density);
+ bestT=ts/max(weight,1.e-9);bestN=normalize(ns+vec3(0,1.e-9,0));
+ bestCol=sum/max(weight,1.e-9);bestOcc=os/max(weight,1.e-9);
+ return density>0.;
 }
 
 // Coverage-preserving spiky splayed-fountain aggregate proxy calibrated to match explicit blades
@@ -608,7 +635,7 @@ struct GrassHit {
   vec2  rootXZ;
 };
 
-// 2D Amanatides-Woo DDA traversal in obliquely rotated lattice space (evaluates up to 2 clustered sub-tussocks/cell)
+// 2D Amanatides-Woo DDA traversal in obliquely rotated lattice space (evaluates up to 4 clustered sub-tussocks/cell)
 GrassHit traceTussocks(vec3 ro, vec3 rd, float maxT, float phase, float gustBoost, bool refMode) {
   GrassHit G;
   G.hit = false; G.t = maxT; G.normal = vec3(0.0, 1.0, 0.0); G.albedo = vec3(0.0);
@@ -640,16 +667,16 @@ GrassHit traceTussocks(vec3 ro, vec3 rd, float maxT, float phase, float gustBoos
   for (int stepIdx = 0; stepIdx < 62; stepIdx++) {
     if (stepIdx >= maxCells || tCell >= min(tLim, G.t)) break;
 
-    for (int sub = 0; sub < 2; sub++) {
+    for (int sub = 0; sub < 3; sub++) {
       Tussock T = getTussockSub(cell, sub);
       if (T.vigor <= 0.001) continue;
 
       float rootY = height(T.rootXZ);
-      float wind = windWave(T.rootXZ, phase, gustBoost);
+      float wind = windWave(T.rootXZ, phase, gustBoost)*(1.-.21*T.age);
       vec3 rootPos = vec3(T.rootXZ.x, rootY, T.rootXZ.y);
 
       vec3 domCenter = rootPos + vec3(WIND_DIR.x * wind * 0.22 * T.height, 0.44 * T.height, WIND_DIR.y * wind * 0.22 * T.height);
-      vec3 domRad = vec3(T.radius * 1.20, T.height * 0.64, T.radius * 1.20);
+      vec3 domRad = vec3(T.radius * 2.13+.12, T.height * 1.38+.105, T.radius * 2.13+.12);
 
       float e0, e1;
       if (rayEllipsoid(ro, rd, domCenter, domRad, e0, e1)) {
@@ -673,8 +700,16 @@ GrassHit traceTussocks(vec3 ro, vec3 rd, float maxT, float phase, float gustBoos
           }
 
           if (lodW <= 0.02 && bHit) {
+            if(G.hit){
+              float behind=G.cov*(1.-coverage);
+              float w=behind/max(.0001,behind+coverage);
+              bC=mix(bC,G.albedo,w);
+              bO=mix(bO,G.occl,w);
+              bN=normalize(mix(bN,G.normal,w)+vec3(.00001));
+              coverage+=behind;
+            }
             G.hit = true; G.t = bT; G.normal = bN; G.albedo = bC; G.occl = bO;
-            G.lodW = 0.0; G.cov = 1.0; G.seed = T.seed; G.rootXZ = T.rootXZ;
+            G.lodW = 0.0; G.cov = coverage; G.seed = T.seed; G.rootXZ = T.rootXZ;
           } else if (lodW >= 0.98 && pHit) {
             if (pT < G.t) {
               G.hit = true; G.t = pT; G.normal = pN; G.albedo = pC; G.occl = pO;
@@ -682,7 +717,7 @@ GrassHit traceTussocks(vec3 ro, vec3 rd, float maxT, float phase, float gustBoos
             }
           } else if (bHit || pHit) {
             float useT = (bHit && pHit) ? mix(bT, pT, lodW) : (bHit ? bT : pT);
-            float covEff = bHit ? mix(1.0, max(pCov, 0.58), lodW) : pCov * lodW;
+            float covEff = bHit ? mix(coverage, max(pCov, 0.58), lodW) : pCov * lodW;
             if (covEff > 0.20 && useT < G.t) {
               G.hit = true; G.t = useT;
               G.normal = (bHit && pHit) ? normalize(mix(bN, pN, lodW)) : (bHit ? bN : pN);
@@ -710,18 +745,23 @@ float tussockShadow(vec3 p, vec3 sun, float phase, float gustBoost) {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 cid = baseCell + vec2(float(i), float(j));
-      for (int sub = 0; sub < 2; sub++) {
+      for (int sub = 0; sub < 3; sub++) {
         Tussock T = getTussockSub(cid, sub);
         if (T.vigor <= 0.001) continue;
+        vec2 delta=T.rootXZ-p.xz;
+        if(abs(dot(delta,vec2(-sun.z,sun.x)))>T.radius*2.13+.12)continue;
         float rootY = height(T.rootXZ);
-        float wind = windWave(T.rootXZ, phase, gustBoost);
+        float wind = windWave(T.rootXZ, phase, gustBoost)*(1.-.21*T.age);
         vec3 domC = vec3(T.rootXZ.x + WIND_DIR.x * wind * 0.16 * T.height, rootY + 0.42 * T.height,
                          T.rootXZ.y + WIND_DIR.y * wind * 0.16 * T.height);
-        vec3 domR = vec3(T.radius * 0.92, T.height * 0.48, T.radius * 0.92);
+        vec3 domR = vec3(T.radius * 2.13+.12, T.height * 1.34+.08, T.radius * 2.13+.12);
         float e0, e1;
         if (rayEllipsoid(p + vec3(0.0, 0.03, 0.0), sun, domC, domR, e0, e1)) {
-          float chord = max(0.0, e1 - max(0.02, e0));
-          sh *= exp(-chord * (1.45 + 0.75 * T.vigor));
+          float bt,bo;vec3 bn,bc;
+          casting=true;
+          if(intersectExplicitBlades(p+vec3(0,.003,0),sun,vec3(T.rootXZ.x,rootY,T.rootXZ.y),T,wind,.01,e1,false,bt,bn,bc,bo))
+            sh*=1.-.90*coverage;
+          casting=false;
         }
       }
     }
@@ -763,9 +803,10 @@ void main() {
   vec3 right = normalize(cross(abs(f.y) > 0.999 ? vec3(0, 0, 1) : vec3(0, 1, 0), f));
   vec3 up = cross(f, right);
   eye += uSlide * right;
+  observer=eye;
 
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(1.0, uResolution.y);
-  float fovScale = (camSel == 1) ? 0.44 : 0.52;
+  float fovScale = (camSel == 1) ? 0.40 : 0.58;
   vec3 v = normalize(f + fovScale * (uv.x * right + uv.y * up));
 
   vec3 sun = normalize(SUN_HERO);
@@ -778,16 +819,16 @@ void main() {
               : lightMode == 2   ? vec3(2.45, 1.52, 0.84)
               : lightMode == 3   ? vec3(2.25, 1.68, 1.15)
               : uLight == 1      ? vec3(1.86, 1.82, 1.74)
-                                 : vec3(2.26, 1.78, 1.24);
+                                 : vec3(2.42, 1.86, 1.27);
   vec3 skyAmb = neutral          ? vec3(0.32)
               : lightMode == 2   ? vec3(0.17, 0.27, 0.44)
-                                 : vec3(0.21, 0.33, 0.49);
+                                 : vec3(0.163, 0.263, 0.414);
   vec3 bounceCol = neutral ? vec3(0.18) : vec3(0.24, 0.20, 0.14);
 
   float t = 0.0, lo = 0.0;
   bool hit = false;
   bool hitSea = false;
-  float ceiling = 48.0;
+  float ceiling = 84.0;
   if (eye.y > ceiling) {
     t = v.y < 0.0 ? (eye.y - ceiling) / -v.y : FAR + 1.0;
   }
@@ -798,13 +839,23 @@ void main() {
     if (i >= maxSteps || t > FAR) break;
     vec3 p = eye + t * v;
     if (p.y > ceiling + 0.05 && v.y >= 0.0) { t = FAR + 1.0; break; }
-    float hSurf = max(height(p.xz), seaLevel(p.xz, phase, openAmt));
+    float inland=coastDist(p.xz);
+    float hSurf=seaLevel(p.xz,phase,openAmt);
+    if(inland>=-4.){
+      float base=macroHeight(p.xz);
+      float deposit=p.y-base>.85?.48:clumpSandTransport(p.xz).x;
+      hSurf=max(hSurf,base+deposit);
+    }
     float gap = p.y - hSurf;
     if (gap <= 0.0) { hit = true; break; }
     lo = t;
     float hitEps = max(0.004, t * 0.0010);
-    float minStep = max(0.42 * hitEps, t * 0.0030 * band(70.0, 180.0, t) * band(0.08, 0.30, gap));
+    float minStep = max(0.36 * hitEps, t * 0.0030 * band(70.0, 180.0, t) * band(0.08, 0.30, gap));
     float bound = gap / (0.24 + max(0.0, -v.y) + (uReference ? 2.4 : 1.75) * length(v.xz));
+    if(inland< -5.) {
+      t+=max(minStep,min(-.34*inland,gap/(max(.001,-v.y)+.25*(1.-band(72.,270.,t)))));
+      continue;
+    }
     t += max(minStep, min(bound * stepMul, max(0.26, t * 0.036)));
   }
 
@@ -827,32 +878,32 @@ void main() {
     hitSea = (hSea >= hTerr - 0.002);
 
     float footprint = max(0.0005, t / max(1.0, uResolution.y));
-    float e = max(0.012, footprint * 0.75);
+    float e = max(0.013, footprint * 1.6);
 
     if (hitSea) {
       float s = coastDist(q);
       // Attenuate wave normals smoothly with distance so the far sea horizon is silky-clean (zero speckles)
-      float waveFade = 1.0 - band(70.0, 260.0, t);
+      float waveFade = 1.0 - band(26.0, 95.0, t);
       vec2 wq = q * 0.65 + vec2(0.0, 0.2 * sin(TAU * phase));
       float w1 = fb3(wq * 1.4 + vec2(0.45 * sin(TAU * phase), 0.35 * cos(TAU * phase)));
       float w2 = fb3(wq * 3.8 - vec2(0.35 * cos(TAU * phase), 0.45 * sin(TAU * phase)));
-      float shoreRipple = cos(TAU * phase + s * 1.65 + 1.8 * fb2(q * 0.14)) * band(-16.0, -0.5, s);
+      float shoreRipple = cos(TAU * phase - s * 1.65 + 1.8 * fb2(q * 0.14)) * band(-16.0, -0.5, s);
       vec3 wN = normalize(vec3(
-        (0.16 * (w1 - 0.5) + 0.08 * (w2 - 0.5) + 0.09 * shoreRipple) * waveFade,
+        (0.097 * (w1 - 0.5) + 0.08 * (w2 - 0.5) + 0.09 * shoreRipple) * waveFade,
         1.0,
-        (0.16 * (w2 - 0.5) - 0.06 * (w1 - 0.5)) * waveFade
+        (0.097 * (w2 - 0.5) - 0.035 * (w1 - 0.5)) * waveFade
       ));
       float depth = max(0.0, hSea - hTerr);
       vec3 refl = sky(reflect(v, wN), sun, neutral ? 1.0 : 0.0, phase);
-      float fres = 0.03 + 0.97 * pow(max(1.0 - max(dot(wN, -v), 0.0), 1e-6), 4.6);
+      float fres = 0.03 + 0.32 * pow(max(1.0 - max(dot(wN, -v), 0.0), 1e-6), 4.6);
 
-      vec3 deepSea = vec3(0.032, 0.095, 0.135);
-      vec3 shallow = vec3(0.13, 0.19, 0.16);
+      vec3 deepSea = vec3(0.009, 0.072, 0.129);
+      vec3 shallow = vec3(0.028, 0.194, 0.196);
       vec3 waterBody = mix(shallow, deepSea, band(0.02, 0.85, depth));
 
-      float surfWave = band(0.45, 0.92, sin(TAU * phase + s * 1.15 + 1.6 * fb2(q * 0.12)));
+      float surfWave = band(0.45, 0.92, sin(TAU * phase - s * 1.15 + 5.3 * fb2(q * 0.19)+.65*fb2(q*1.2)));
       float foam = band(0.48, 0.78, fb3(q * 1.6 + vec2(0.0, 0.3 * sin(TAU * phase))))
-                 * (exp(-depth * 4.5) * 0.95 + surfWave * band(-12.0, -1.2, s) * 0.65) * waveFade;
+                 * (exp(-depth * 4.5) * 0.95 + surfWave * band(1.2,12.,-s)*(1.-band(15.,36.,-s)) * 0.65) * waveFade;
 
       // Refraction exposes the same wet sand and shell flecks through the swash.
       // A thin film picks up reflection continuously as its thickness increases.
@@ -876,7 +927,7 @@ void main() {
       vec3 hV = normalize(sun - v);
       float spec = pow(max(dot(wN, hV), 0.0), 140.0) * 1.45 * waveFade;
       groundCol = mix(transmitted, refl, fres * film) + sunCol * spec * film * (1.0 - 0.6 * foam);
-      groundCol = mix(groundCol, vec3(0.82, 0.86, 0.88) * (skyAmb + sunCol * 0.62), sat(foam * film * 0.73));
+      groundCol = mix(groundCol, vec3(0.82, 0.86, 0.88) * (skyAmb + sunCol * 0.62), sat(foam*1.32 + exp(-depth*15.)*(.11+.77*fb2(q*4.)) + .78*surfWave*band(.28,.69,fb2(q*2.4)+.28*(fb2(q*6.)-.5))*band(0.,.14,depth)*(1.-band(.2,.76,depth))));
     } else {
       float hx = height(q + vec2(e, 0.0)) - height(q - vec2(e, 0.0));
       float hz = height(q + vec2(0.0, e)) - height(q - vec2(0.0, e));
@@ -899,12 +950,13 @@ void main() {
       }
       vis = sat(vis);
       if (vis > 0.02 && t < 115.0) {
+        shadowFootprint=footprint;
         vis *= tussockShadow(p, sun, phase, openAmt);
       }
 
       float nd = max(dot(normal, sun), 0.0);
       vec3 illum = (skyAmb * (0.44 + 0.56 * normal.y) + bounceCol * (0.50 - 0.50 * normal.y)) * contactAO
-                 + sunCol * nd * vis * (0.72 + 0.28 * contactAO);
+                 + sunCol * nd * vis * (0.19 + 0.81 * contactAO);
       groundCol = albedo * illum;
 
       vec3 hV = normalize(sun - v);
@@ -918,16 +970,16 @@ void main() {
                   * band(2.2, 5.8, coastDist(q)) * (1.0 - band(24.0, 34.0, coastDist(q))) * vis * 0.75;
       groundCol += sunCol * (spec + glint);
 
-      if (rough < 0.45) {
+      if (rough < 0.65) {
         float fres = 0.04 + 0.96 * pow(max(1.0 - max(dot(normal, -v), 0.0), 1e-6), 4.5);
         vec3 refl = sky(reflect(v, normal), sun, neutral ? 1.0 : 0.0, phase);
-        groundCol = mix(groundCol, refl, fres * (1.0 - rough) * 0.65);
+        groundCol = mix(groundCol, refl, fres * (1.0 - rough) * 0.65*(1.-band(.25,.65,rough)));
       }
     }
 
     // Smooth coastal atmospheric haze + horizon sea-sky blend near FAR
     float haze = 1.0 - exp(-t / HAZE);
-    if (hitSea) haze = max(haze, band(240.0, FAR * 0.92, t));
+    if (hitSea) haze = max(haze, band(350.0, FAR * 0.99, t));
     vec3 fogCol = mix(vec3(0.64, 0.71, 0.76), sky(vec3(v.x, 0.032, v.z), sun, neutral ? 1.0 : 0.0, phase) * 0.90, 0.68);
     if (neutral) fogCol = vec3(dot(fogCol, vec3(0.2126, 0.7152, 0.0722)));
     color = mix(groundCol, fogCol, haze);

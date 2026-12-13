@@ -1,4 +1,7 @@
 #version 300 es
+// Jacob's ladder | thermal/05 | original study 095539c
+// Hoskins hash, Quilez distances, smooth union and normal, Narkowicz filmic curve.
+// See credit.md and THIRD_PARTY_NOTICES.md in glsl-studies.
 precision highp float;
 precision highp int;
 
@@ -115,195 +118,151 @@ float sdHexPrism(vec3 p, vec2 h) {
     return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
 }
 
-float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
-    vec3 pa = p - a, ba = b - a;
-    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-    return length(pa - ba * h) - r;
-}
-
 float smin(float a, float b, float k) {
     float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
-// ============================================================================
-// Jacob's Ladder Electrode & Plasma Arc Kinematics
-// ============================================================================
-// Returns horizontal offset (+x) of the right copper electrode centerline at height y
-float electrodeX(float y) {
-    if (y <= 0.88) {
-        // S-bend inward from insulator terminal (x=0.19 at y=0.64) to narrow ignition throat (x=0.058 at y=0.88)
-        float t = clamp((y - 0.64) / 0.24, 0.0, 1.0);
-        float s = t * t * (3.0 - 2.0 * t);
-        return mix(0.19, 0.058, s);
-    } else {
-        // Classic diverging horn-gap climbing from y=0.88 to y=2.28
-        float t = clamp((y - 0.88) / 1.40, 0.0, 1.0);
-        // Smooth concave-to-flared horn divergence
-        return 0.058 + 0.26 * pow(t, 1.28) + 0.14 * t * t * t;
-    }
+// One continuous centerline shared by the copper, roots and contact light.
+const float rod=.027, throat=1.03;
+float axis(float y){
+    float h=max(y-throat,0.);
+    return .067+.21*(1.-smoothstep(.70,throat,y))+.54*h*h-.104*h*h*h;
 }
-
-float getArcPhase() {
-    if (uOpen > 0.0001) {
-        return clamp(uOpen, 0.0, 1.0);
-    }
-    return fract(0.46 + uTime * 0.14);
+float slope(float y){
+    float b=clamp((y-.70)/.33,0.,1.),h=max(y-throat,0.);
+    return -(.21*6./.33)*b*(1.-b)+h*(1.08-.312*h);
 }
-
-float getArcY(float phase) {
-    // Climbs from ignition throat (0.91) to upper horn release (2.19)
-    return mix(0.91, 2.19, phase);
+float age,clockAngle,powerArc;
+vec3 leftRoot,rightRoot;
+vec3 root(float side){
+    float y=throat+1.19*age+.028*side*sin(3.*clockAngle+.4)*age;
+    return vec3(side*(axis(y)-rod*sqrt(1.+slope(y)*slope(y))+.001),y,0.);
 }
-
-// Evaluates 3D point on the primary buoyant plasma arc for normalized parameter u in [-1, 1]
-vec3 evalArcPoint(float u, float arcY, float phase, float tAnim) {
-    float halfSpan = electrodeX(arcY) - 0.021;
-    float env = max(0.0, 1.0 - u * u);
-    float bowHeight = (0.08 + 0.30 * pow(phase, 1.2)) * env;
-
-    // Multi-frequency ionized plasma writhe pinned to electrodes at u = +-1
-    float w1 = sin(u * 4.5 - tAnim * 6.5) * 0.018;
-    float w2 = sin(u * 11.3 + tAnim * 13.7 + phase * 9.0) * 0.008;
-    float w3 = sin(u * 23.0 - tAnim * 21.0) * 0.003;
-    float dy = bowHeight + env * (w1 + w2 + w3) * (0.55 + 0.85 * phase);
-
-    float z1 = sin(u * 3.8 + tAnim * 5.2) * 0.024;
-    float z2 = cos(u * 9.7 - tAnim * 11.4 + phase * 6.0) * 0.010;
-    float dz = env * (z1 + z2) * (0.45 + 0.85 * phase);
-
-    return vec3(u * halfSpan, arcY + dy, dz);
+void discharge(){
+    clockAngle=TAU*fract(uTime/3.);
+    float t=fract(uTime/3.+.287);
+    age=min(t/.956,1.);
+    powerArc=smoothstep(0.,.026,t)*(1.-smoothstep(.913,.965,t));
+    if(uOpen>.0001){age=clamp(uOpen,0.,1.);powerArc=1.;}
+    leftRoot=root(-1.); rightRoot=root(1.);
 }
-
-// Evaluates secondary braided filament offset slightly from main arc
-vec3 evalArcSecondary(float u, float arcY, float phase, float tAnim) {
-    vec3 p = evalArcPoint(u, arcY, phase, tAnim);
-    float env = max(0.0, 1.0 - u * u);
-    p.y += env * (0.014 + 0.016 * sin(u * 7.5 + tAnim * 14.0));
-    p.z += env * (0.014 * cos(u * 8.2 - tAnim * 12.5));
+// Heated air entrains the center of the channel while metal cools the feet.
+vec3 channel(float f){
+    float u=f*2.-1.,e=4.*f*(1.-f),a=clockAngle;
+    vec3 p=mix(leftRoot,rightRoot,f);
+    float swirl=sin(5.*u+3.*a)+.54*sin(12.*u-5.*a+.8*sin(4.*u+a));
+    float fine=sin(24.*u+8.*a+swirl)+.55*sin(49.*u-7.*a+swirl*2.);
+    float k=e*age;
+    p.y+=e*(.008+.28*age)+k*(.047*swirl+.012*fine*smoothstep(.06,.55,age));
+    p.x+=k*(.048*cos(6.*u-3.*a)+.012*sin(17.*u+5.*a));
+    p.z+=k*(.045*sin(8.*u+4.*a)+.009*fine);
     return p;
 }
-
-// Distance from 3D point p to the primary plasma arc curve
-float distToArc(vec3 p, float arcY, float phase, float tAnim, out float uOut) {
-    float halfSpan = max(electrodeX(arcY) - 0.021, 0.02);
-    float u = clamp(p.x / halfSpan, -1.0, 1.0);
-    // Two-step local projection refinement along the bowed curve
-    for (int i = 0; i < 2; i++) {
-        vec3 c = evalArcPoint(u, arcY, phase, tAnim);
-        vec3 c2 = evalArcPoint(clamp(u + 0.02, -1.0, 1.0), arcY, phase, tAnim);
-        vec3 tang = c2 - c;
-        float denom = dot(tang, tang) + 1e-6;
-        float du = dot(p - c, tang) / denom * 0.02;
-        u = clamp(u + du, -1.0, 1.0);
+float sq(float x){return x*x;}
+// Closest projected segment supplies radial coordinate for an optically thin
+// Gaussian filament. Its line-of-sight integral is Gaussian as well.
+vec3 radiation(vec3 ro,vec3 rd,float stop){
+    if(powerArc<=0.)return vec3(0);
+    vec3 q=ro-rd*(ro.z/rd.z);
+    float bound=length(vec2(max(abs(q.x)-rightRoot.x-.09,0.),max(abs(q.y-leftRoot.y-.15)-.31,0.)));
+    if(bound>.64)return vec3(0);
+    float best=1.e4,f=0.,z=0.;
+    vec3 haze=vec3(0);
+    vec2 wind=q.xy*vec2(12.,6.)+vec2(.55*sin(clockAngle),-8.*age);
+    float eddy=fbm2(wind+2.4*fbm2(wind*.74));
+    vec3 plume=vec3((eddy-.5)*.103,.047+.06*eddy,0.);
+    plume-=rd*dot(plume,rd);
+    vec3 prev=leftRoot-ro;
+    for(int i=1;i<=96;i++){
+        vec3 curr=channel(float(i)/96.)-ro;
+        vec3 v=curr-prev;
+        vec3 d=v-dot(v,rd)*rd,b=prev-dot(prev,rd)*rd;
+        float t=clamp(-dot(b,d)/max(dot(d,d),1.e-12),0.,1.);
+        vec3 mid=b+.5*d;
+        float dl=length(d);
+        float rho=length(mid);
+        haze.x+=dl*exp(-rho*7.);
+        haze.y+=dl*exp(-rho*31.);
+        haze.z+=dl*exp(-length(mid+plume)*26.);
+        float r=dot(b+t*d,b+t*d);
+        if(r<best){best=r;f=(float(i-1)+t)/96.;z=dot(prev+t*v,rd);}
+        prev=curr;
     }
-    uOut = u;
-    return length(p - evalArcPoint(u, arcY, phase, tAnim));
+    float r=sqrt(best);
+    float tex=fbm2(q.xy*vec2(32,16)+vec2(sin(clockAngle),-4.*age));
+    float w=.0023+.0035*tex+.0011*smoothstep(.15,.68,age)*sin(f*42.+clockAngle*5.);
+    float core=exp(-sq(r/w))*smoothstep(-.002,.003,stop-z);
+    float feet=min(length(cross(leftRoot-ro,rd)),length(cross(rightRoot-ro,rd)));
+    float halo=1.-smoothstep(.36,.62,bound);
+    vec3 c=vec3(4.7,5.6,7.)*core+vec3(.31,.21,1.25)*exp(-r*86.)
+          +halo*(vec3(.095,.125,.56)*haze.x+vec3(1.8,.68,4.3)*haze.y
+          +vec3(.77,.54,3.1)*haze.z*smoothstep(.32,.72,eddy));
+    c+=vec3(1.,.255,.021)*3.3*exp(-feet*77.);
+    if(uLightMode==1)c=vec3(.32*core+.04*exp(-r*55.));
+    return powerArc*c;
 }
-
-// ============================================================================
-// Hero Apparatus SDF
-// ============================================================================
 float sdInsulatorColumn(vec3 p) {
     // Central cylindrical porcelain core (y = 0.09..0.58)
-    float core = sdCylinder(p - vec3(0.0, 0.335, 0.0), 0.072, 0.245);
+    float core = sdCylinder(p - vec3(0.0, 0.335, 0.0), 0.088, 0.245);
 
     // 5 overhanging glazed ceramic petticoat ribs/sheds
     float sheds = 1e5;
     for (int i = 0; i < 5; i++) {
         float fi = float(i);
         float cy = 0.165 + fi * 0.088;
-        float rOuter = 0.132 - fi * 0.004;
-        float rTop = 0.076;
+        float rOuter = 0.161 - fi * 0.004;
+        float rTop = 0.091;
         // Asymmetric rain-shed profile: sloped top cone + undercut lower lip
-        float topCone = sdCappedCone(p - vec3(0.0, cy + 0.012, 0.0), 0.024, rOuter, rTop) - 0.008;
-        float dripLip = sdCappedCone(p - vec3(0.0, cy - 0.012, 0.0), 0.010, rOuter * 0.84, rOuter) - 0.006;
+        float topCone = sdCappedCone(p - vec3(0.0, cy + 0.012, 0.0), 0.024, rOuter, rTop) - 0.012;
+        float dripLip = sdCappedCone(p - vec3(0.0, cy - 0.012, 0.0), 0.010, rOuter * 0.84, rOuter) - 0.009;
         float shed = smin(topCone, dripLip, 0.010);
         sheds = min(sheds, shed);
     }
 
     // Bottom ceramic mounting skirt
-    float skirt = sdCappedCone(p - vec3(0.0, 0.115, 0.0), 0.028, 0.118, 0.092) - 0.007;
+    float skirt = sdCappedCone(p - vec3(0.0, 0.115, 0.0), 0.028, 0.141, 0.102) - 0.007;
 
     float d = smin(core, sheds, 0.012);
     d = smin(d, skirt, 0.010);
     return d;
 }
 
-float sdCopperElectrodes(vec3 p) {
-    // Symmetric in X
-    vec3 q = vec3(abs(p.x), p.y, p.z);
-    float d = 1e5;
-
-    // 10 exact capsules along electrodeX(y) from y=0.62 to y=2.28
-    const float yStart = 0.62;
-    const float yEnd = 2.28;
-    const float dy = (yEnd - yStart) / 10.0;
-    const float rodR = 0.0235;
-
-    vec3 prevP = vec3(electrodeX(yStart), yStart, 0.0);
-    for (int i = 1; i <= 10; i++) {
-        float yn = yStart + float(i) * dy;
-        vec3 nextP = vec3(electrodeX(yn), yn, 0.0);
-        d = min(d, sdCapsule(q, prevP, nextP, rodR));
-        prevP = nextP;
+float wire(vec3 p){
+    float y=clamp(p.y,.665,2.34);
+    float x=p.x-axis(y);
+    if(abs(x)>.14)return length(vec2(.72*abs(x),p.z))-rod;
+    for(int i=0;i<3;i++){
+        float m=slope(y);
+        y=clamp(y+((p.x-axis(y))*m+p.y-y)/(1.+m*m),.665,2.34);
     }
-
-    // Subtle rounded tip bead at top of each rod
-    vec3 tipP = vec3(electrodeX(yEnd), yEnd, 0.0);
-    d = smin(d, length(q - tipP) - 0.0255, 0.008);
+    return .84*(length(p-vec3(axis(y),y,0.))-rod);
+}
+float mapHeroMat(vec3 p,out int id){
+    vec3 q=vec3(abs(p.x),p.y,p.z);
+    float d=wire(q); id=MAT_COPPER;
+    if(p.y-.72>d)return d;
+    float base=min(sdRoundBox(p-vec3(0,.047,0),vec3(.68,.031,.32),.016),
+                   sdRoundBox(p-vec3(0,.097,0),vec3(.647,.011,.29),.007));
+    // Insulator foot rings and the seam between the two plinth castings
+    base=min(base,sdCylinder(q-vec3(.277,.125,0),.143,.009)-.002);
+    if(base<d){id=MAT_BASEPLATE;d=base;}
+    vec3 a=q-vec3(.277,0,0);
+    float pot=sdInsulatorColumn(a);
+    if(pot<d){id=MAT_CERAMIC;d=pot;}
+    float brass=sdCylinder(a-vec3(0,.592,0),.083,.014)-.004;
+    brass=min(brass,sdHexPrism(a-vec3(0,.637,0),vec2(.061,.025))-.004);
+    brass=min(brass,sdCylinder(a-vec3(0,.677,0),.043,.013)-.003);
+    vec3 screw=a-vec3(.083,.637,0);
+    brass=min(brass,sdCylinder(screw.yxz,.016,.026)-.002);
+    brass=min(brass,sdCylinder((screw-vec3(.023,0,0)).yxz,.032,.012)-.003);
+    vec3 slot=screw-vec3(.038,.0,.0);
+    brass=max(brass,-sdRoundBox(slot,vec3(.006,.004,.04),.001));
+    vec3 b=vec3(q.x-.561,p.y-.124,abs(p.z)-.212);
+    brass=min(brass,min(sdCylinder(b,.046,.007)-.002,sdHexPrism(b-vec3(0,.018,0),vec2(.029,.012))-.002));
+    if(brass<d){id=MAT_BRASS;d=brass;}
     return d;
 }
-
-float mapHeroMat(vec3 p, out int matId) {
-    matId = MAT_BASEPLATE;
-    float d = 1e5;
-
-    // 1. Heavy laboratory cast-iron / anodized baseplate (y = 0.0..0.095)
-    float baseMain = sdRoundBox(p - vec3(0.0, 0.044, 0.0), vec3(0.50, 0.032, 0.25), 0.012);
-    float baseStep = sdRoundBox(p - vec3(0.0, 0.080, 0.0), vec3(0.45, 0.016, 0.205), 0.009);
-    float dBase = smin(baseMain, baseStep, 0.008);
-    if (dBase < d) { d = dBase; matId = MAT_BASEPLATE; }
-
-    // 2. Ribbed brown ceramic high-voltage insulator assembly (twin ribbed towers + central ceramic saddle)
-    vec3 pSym = vec3(abs(p.x), p.y, p.z);
-    float dTowers = sdInsulatorColumn(pSym - vec3(0.19, 0.0, 0.0));
-    // Glazed ceramic bridging saddle joining the lower base of the twin insulators
-    float dSaddle = sdRoundBox(p - vec3(0.0, 0.145, 0.0), vec3(0.16, 0.042, 0.085), 0.018);
-    float dCeramic = smin(dTowers, dSaddle, 0.018);
-    if (dCeramic < d) { d = dCeramic; matId = MAT_CERAMIC; }
-
-    // 3. Machined brass hardware: terminal collars, hex clamping nuts, set screws, corner bolts, nameplate
-    float dBrass = 1e5;
-    // Insulator top brass cap & electrode clamp collar at x = +-0.19, y = 0.58..0.67
-    vec3 pCol = pSym - vec3(0.19, 0.615, 0.0);
-    float capCyl = sdCylinder(pCol + vec3(0.0, 0.018, 0.0), 0.064, 0.022) - 0.004;
-    float hexNut = sdHexPrism(pCol - vec3(0.0, 0.024, 0.0), vec2(0.046, 0.024)) - 0.003;
-    float clampCol = sdCylinder(pCol - vec3(0.0, 0.052, 0.0), 0.036, 0.016) - 0.003;
-    // Lateral brass binding post thumbscrew facing outward
-    vec3 pScrew = pSym - vec3(0.245, 0.635, 0.0);
-    float screw = sdCylinder(pScrew.yxz, 0.015, 0.024) - 0.002;
-    dBrass = min(dBrass, min(min(capCyl, hexNut), min(clampCol, screw)));
-
-    // 4 brass corner mounting hex bolts on baseplate
-    vec3 pBolt = vec3(abs(p.x) - 0.425, p.y - 0.094, abs(p.z) - 0.175);
-    float bolt = sdHexPrism(pBolt, vec2(0.022, 0.014)) - 0.002;
-    float washer = sdCylinder(pBolt + vec3(0.0, 0.010, 0.0), 0.030, 0.004);
-    dBrass = min(dBrass, min(bolt, washer));
-
-    // Front brass voltage warning plaque on base bevel
-    float plaque = sdRoundBox(p - vec3(0.0, 0.048, 0.258), vec3(0.12, 0.022, 0.005), 0.002);
-    dBrass = min(dBrass, plaque);
-
-    if (dBrass < d) { d = dBrass; matId = MAT_BRASS; }
-
-    // 4. Diverging brushed copper rod electrodes
-    float dCopper = sdCopperElectrodes(p);
-    if (dCopper < d) { d = dCopper; matId = MAT_COPPER; }
-
-    return d;
-}
-
 float mapHero(vec3 p) {
     int dummy;
     return mapHeroMat(p, dummy);
@@ -352,75 +311,6 @@ float calcAO(vec3 p, vec3 N) {
 }
 
 // ============================================================================
-// Studio Sky Environment (Softboxes + Negative-Fill Flags)
-// ============================================================================
-vec3 evalStudioEnv(vec3 rd, int lightMode) {
-    float up = clamp(rd.y, -1.0, 1.0);
-
-    // Base studio cyclorama gradient
-    vec3 botCol = vec3(0.008, 0.009, 0.013);
-    vec3 horCol = vec3(0.022, 0.025, 0.034);
-    vec3 topCol = vec3(0.011, 0.013, 0.020);
-
-    if (lightMode == 1) {
-        // Pure neutral grayscale studio
-        botCol = vec3(0.09);
-        horCol = vec3(0.18);
-        topCol = vec3(0.14);
-    } else if (lightMode == 2) {
-        // Grazing moody dark studio
-        botCol = vec3(0.007, 0.008, 0.011);
-        horCol = vec3(0.018, 0.020, 0.028);
-        topCol = vec3(0.010, 0.012, 0.017);
-    } else if (lightMode == 3) {
-        // Backlit dramatic studio
-        botCol = vec3(0.009, 0.010, 0.014);
-        horCol = vec3(0.024, 0.027, 0.036);
-        topCol = vec3(0.013, 0.015, 0.022);
-    }
-
-    vec3 col = mix(horCol, topCol, smoothstep(0.0, 0.75, up));
-    col = mix(col, botCol, smoothstep(0.0, -0.45, up));
-
-    // Overhead diffused studio softbox
-    float topBox = smoothstep(0.62, 0.86, rd.y) * smoothstep(0.55, 0.25, abs(rd.x)) * smoothstep(0.65, 0.30, abs(rd.z));
-    vec3 topBoxCol = (lightMode == 1) ? vec3(0.95) : vec3(0.75, 0.80, 0.90);
-    col += topBox * topBoxCol * ((lightMode == 0) ? 0.55 : (lightMode == 1 ? 0.85 : 0.30));
-
-    // Left key softbox
-    vec3 keyDir = normalize(vec3(-0.68, 0.52, 0.52));
-    float keySpot = smoothstep(0.76, 0.94, dot(rd, keyDir));
-    vec3 keyCol = (lightMode == 1) ? vec3(1.15) : vec3(1.10, 1.03, 0.95);
-    float keyGain = (lightMode == 0) ? 0.85 : (lightMode == 1 ? 0.95 : (lightMode == 2 ? 0.20 : 0.25));
-    col += keySpot * keyCol * keyGain;
-
-    // Right rim / grazing softbox
-    vec3 rimDir = (lightMode == 2)
-        ? normalize(vec3(0.94, 0.18, 0.28))
-        : normalize(vec3(0.74, 0.38, -0.55));
-    float rimSpot = smoothstep(0.78, 0.96, dot(rd, rimDir));
-    vec3 rimCol = (lightMode == 1) ? vec3(0.85) : vec3(0.78, 0.88, 1.08);
-    float rimGain = (lightMode == 2) ? 1.65 : ((lightMode == 0) ? 0.75 : 0.55);
-    col += rimSpot * rimCol * rimGain;
-
-    // Backlight softbox (strong in mode 3)
-    vec3 backDir = normalize(vec3(-0.12, 0.34, -0.93));
-    float backSpot = smoothstep(0.70, 0.94, dot(rd, backDir));
-    vec3 backCol = (lightMode == 1) ? vec3(0.70) : vec3(0.92, 0.95, 1.06);
-    col += backSpot * backCol * ((lightMode == 3) ? 2.10 : 0.18);
-
-    // Negative-fill studio flags (crisp dark vertical strips on left/right flanks for specular contrast)
-    float flagR = smoothstep(0.68, 0.88, rd.x) * smoothstep(0.45, 0.10, abs(rd.y - 0.08)) * smoothstep(0.55, 0.15, abs(rd.z - 0.12));
-    float flagL = smoothstep(0.74, 0.92, -rd.x) * smoothstep(0.42, 0.10, abs(rd.y - 0.05)) * smoothstep(0.55, 0.15, abs(rd.z + 0.18));
-    float flagMask = (lightMode == 2) ? flagL : max(flagR, flagL * 0.65);
-    col *= (1.0 - 0.68 * flagMask);
-
-    return col;
-}
-
-// ============================================================================
-// GGX Microfacet BRDF
-// ============================================================================
 float D_GGX(float NoH, float a) {
     float a2 = a * a;
     float d = (NoH * NoH) * (a2 - 1.0) + 1.0;
@@ -458,237 +348,6 @@ vec3 evalPBR(vec3 N, vec3 V, vec3 L, vec3 lightCol, vec3 albedo, float rough, fl
     return (kd * albedo / PI + spec) * lightCol * NoL;
 }
 
-// ============================================================================
-// Material Evaluation
-// ============================================================================
-void getMaterial(
-    vec3 p, vec3 N, int matId, float arcY, float phase,
-    out vec3 albedo, out float rough, out float metallic, out float clearcoat,
-    out vec3 emissive, out vec3 Nmod
-) {
-    Nmod = N;
-    clearcoat = 0.0;
-    emissive = vec3(0.0);
-
-    if (matId == MAT_BENCH) {
-        // Dark satin laboratory phenolic resin / slate benchtop
-        float g1 = fbm2(p.xz * 3.5);
-        float g2 = noise2D(p.xz * 26.0);
-        float micro = noise2D(p.xz * 95.0);
-        albedo = mix(vec3(0.055, 0.060, 0.068), vec3(0.085, 0.092, 0.104), g1 * 0.7 + g2 * 0.3);
-        rough = clamp(0.32 + 0.14 * g1 + 0.06 * micro, 0.24, 0.55);
-        metallic = 0.0;
-        // Subtle bench micro-normal perturbation
-        vec2 eps = vec2(0.015, 0.0);
-        float h0 = fbm2(p.xz * 14.0);
-        float hx = fbm2((p.xz + eps.xy) * 14.0);
-        float hz = fbm2((p.xz + eps.yx) * 14.0);
-        Nmod = normalize(N + vec3(h0 - hx, 0.0, h0 - hz) * 0.28);
-    } else if (matId == MAT_BASEPLATE) {
-        // Crinkle-finish dark cast-iron laboratory plinth
-        float crinkle = noise3D(p * 65.0) * 0.6 + noise3D(p * 140.0) * 0.4;
-        albedo = mix(vec3(0.07, 0.075, 0.085), vec3(0.115, 0.122, 0.135), crinkle);
-        rough = 0.42 + 0.14 * crinkle;
-        metallic = 0.62;
-    } else if (matId == MAT_CERAMIC) {
-        // Glazed high-voltage chestnut/mahogany brown electrical porcelain
-        float glazeVar = noise3D(p * 18.0);
-        float ribBand = smoothstep(0.10, 0.56, p.y);
-        vec3 deepBrown = vec3(0.17, 0.058, 0.028);
-        vec3 warmChestnut = vec3(0.34, 0.125, 0.055);
-        // Subtle glaze pooling: slightly lighter amber-brown on convex shed tops, darker in undercuts
-        float shedTone = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-        albedo = mix(deepBrown, warmChestnut, 0.35 + 0.45 * shedTone + 0.20 * glazeVar);
-        albedo *= mix(0.88, 1.05, ribBand);
-        rough = 0.14 + 0.06 * glazeVar;
-        metallic = 0.0;
-        clearcoat = 0.92;
-    } else if (matId == MAT_BRASS) {
-        // Turned brushed laboratory brass hardware
-        float brush = noise3D(vec3(p.x * 12.0, p.y * 160.0, p.z * 12.0));
-        albedo = mix(vec3(0.76, 0.58, 0.25), vec3(0.88, 0.71, 0.36), brush);
-        rough = 0.24 + 0.10 * brush;
-        metallic = 0.94;
-    } else {
-        // MAT_COPPER: Brushed copper rod electrodes with heat-tarnished tips & arc contact glow
-        vec3 q = vec3(abs(p.x), p.y, p.z);
-        float cx = electrodeX(p.y);
-        float ang = atan(q.z, q.x - cx);
-        // Fine circumferential + longitudinal brushed copper grain
-        float brushFine = noise2D(vec2(ang * 14.0, p.y * 110.0));
-        float brushLong = noise2D(vec2(ang * 48.0, p.y * 12.0));
-        float grain = 0.65 * brushFine + 0.35 * brushLong;
-
-        vec3 pureCopper = mix(vec3(0.88, 0.48, 0.32), vec3(0.97, 0.60, 0.42), grain);
-
-        // Heat-tarnished oxidation gradient toward the upper tips (thin-film thermal temper colors)
-        float heatZone = smoothstep(1.55, 2.26, p.y);
-        vec3 strawGold = vec3(0.74, 0.50, 0.26);
-        vec3 temperViolet = vec3(0.36, 0.22, 0.34);
-        vec3 gunmetalTip = vec3(0.20, 0.22, 0.28);
-
-        vec3 tarnished = mix(pureCopper, strawGold, smoothstep(0.0, 0.35, heatZone));
-        tarnished = mix(tarnished, temperViolet, smoothstep(0.30, 0.70, heatZone));
-        tarnished = mix(tarnished, gunmetalTip, smoothstep(0.68, 1.0, heatZone));
-
-        // Subtle arc-track darkening on the inner facing side of the rods
-        float innerFace = smoothstep(0.015, -0.015, q.x - cx);
-        float arcTrack = innerFace * smoothstep(0.84, 1.05, p.y) * (0.45 + 0.55 * noise2D(vec2(p.y * 28.0, q.z * 35.0)));
-        albedo = mix(tarnished, tarnished * vec3(0.55, 0.50, 0.58), arcTrack * 0.42);
-
-        rough = clamp(0.18 + 0.11 * grain + 0.18 * heatZone + 0.08 * arcTrack, 0.14, 0.54);
-        metallic = mix(0.96, 0.76, heatZone * 0.65);
-
-        // Incandescent cathode/anode contact spot where the plasma arc bridges the rod
-        if (uLightMode != 1) {
-            vec3 contactPt = vec3(electrodeX(arcY) - 0.022, arcY, 0.0);
-            float dContact = length(q - contactPt);
-            float spotCore = exp(-dContact * dContact / (0.014 * 0.014));
-            float spotGlow = exp(-dContact * dContact / (0.042 * 0.042));
-            emissive += vec3(1.0, 0.88, 1.0) * spotCore * 3.2;
-            emissive += vec3(0.95, 0.42, 0.16) * spotGlow * 0.9;
-        }
-    }
-
-    // LightMode 1: Pure neutral grayscale material override so geometry & silhouette read cleanly
-    if (uLightMode == 1) {
-        float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
-        if (matId == MAT_BENCH) {
-            albedo = vec3(0.14);
-        } else if (matId == MAT_BASEPLATE) {
-            albedo = vec3(0.20);
-        } else if (matId == MAT_CERAMIC) {
-            albedo = vec3(mix(0.28, 0.42, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)));
-            clearcoat = 0.55;
-        } else if (matId == MAT_BRASS) {
-            albedo = vec3(0.58);
-            metallic = 0.65;
-        } else {
-            albedo = vec3(mix(0.68, 0.46, smoothstep(1.65, 2.26, p.y)));
-            metallic = 0.75;
-        }
-        albedo = mix(vec3(lum), albedo, 0.65);
-        emissive = vec3(0.0);
-    }
-}
-
-// ============================================================================
-// Volumetric Ionized Plasma Arc Integration
-// ============================================================================
-void marchPlasmaArc(
-    vec3 ro, vec3 rd, float tHit, float arcY, float phase, float tAnim,
-    out vec3 plasmaLight, out float plasmaAlpha
-) {
-    plasmaLight = vec3(0.0);
-    plasmaAlpha = 0.0;
-
-    // Tight bounding sphere around the active arc for fast early-out
-    vec3 arcCenter = vec3(0.0, arcY + 0.14 * phase + 0.06, 0.0);
-    float arcBoundR = electrodeX(arcY) + 0.36;
-
-    vec3 oc = ro - arcCenter;
-    float b = dot(oc, rd);
-    float c = dot(oc, oc) - arcBoundR * arcBoundR;
-    float disc = b * b - c;
-    if (disc < 0.0) return;
-
-    float sq = sqrt(disc);
-    float t0 = max(0.05, -b - sq);
-    float t1 = min(tHit, -b + sq);
-    if (t1 <= t0) return;
-
-    const int STEPS = 44;
-    float dt = (t1 - t0) / float(STEPS);
-    // Subtle blue-noise-like jitter along ray to eliminate banding
-    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-    float t = t0 + dt * jitter;
-
-    // Subtle high-frequency electrical flicker
-    float flicker = 0.92 + 0.08 * sin(tAnim * 37.0) * cos(tAnim * 19.0);
-    // Slight fade-out right at top release (phase > 0.94)
-    float releaseEnv = 1.0 - smoothstep(0.93, 1.0, phase) * 0.45;
-    float intensity = flicker * releaseEnv;
-
-    for (int i = 0; i < STEPS; i++) {
-        vec3 p = ro + rd * t;
-        float u;
-        float d1 = distToArc(p, arcY, phase, tAnim, u);
-
-        // Secondary faint braided filament
-        vec3 pSec = evalArcSecondary(u, arcY, phase, tAnim);
-        float d2 = length(p - pSec);
-
-        // Core width slightly tapers at the hottest apex
-        float rCore = 0.0085 + 0.003 * (1.0 - u * u);
-        float rInner = 0.026;
-        float rOuter = 0.095;
-
-        float core = exp(-d1 * d1 / (rCore * rCore));
-        float secCore = exp(-d2 * d2 / (0.0065 * 0.0065)) * 0.38;
-        float sheath = 1.0 / (1.0 + (d1 * d1) / (rInner * rInner));
-        float corona = exp(-d1 / rOuter) / (1.0 + d1 * 6.5);
-
-        // Rising ionized afterglow plume directly above the arc
-        vec3 cPt = evalArcPoint(u, arcY, phase, tAnim);
-        float above = max(0.0, p.y - cPt.y);
-        float plumeDist = length(vec2(p.x - cPt.x, p.z - cPt.z));
-        float plume = exp(-plumeDist * 14.0) * exp(-above * 6.5) * smoothstep(0.0, 0.03, above) * 0.16;
-
-        if (uLightMode == 1) {
-            // Muted clean neutral grayscale filament for silhouette/form QA
-            float neut = (core * 1.15 + secCore * 0.45 + sheath * 0.18);
-            plasmaLight += vec3(0.76) * neut * dt * 11.0;
-            plasmaAlpha += (core * 0.85 + sheath * 0.12) * dt * 12.0;
-        } else {
-            // Brilliant white-violet core + electric lavender-blue corona sheath
-            vec3 coreCol   = vec3(1.00, 0.96, 1.00);
-            vec3 sheathCol = vec3(0.64, 0.36, 1.00);
-            vec3 coronaCol = vec3(0.22, 0.42, 1.00);
-            vec3 plumeCol  = vec3(0.36, 0.26, 0.88);
-
-            vec3 stepEm =
-                coreCol   * (core * 44.0 + secCore * 22.0) +
-                sheathCol * (sheath * 6.2) +
-                coronaCol * (corona * 2.15) +
-                plumeCol  * (plume * 2.2);
-
-            plasmaLight += stepEm * intensity * dt;
-            plasmaAlpha += (core * 0.9 + sheath * 0.15) * dt * 8.0;
-        }
-        t += dt;
-    }
-    plasmaAlpha = clamp(plasmaAlpha, 0.0, 0.92);
-}
-
-// ============================================================================
-// Camera Ray Setup
-// ============================================================================
-void getCamera(vec2 uv, float arcY, out vec3 ro, out vec3 rd) {
-    vec3 ta;
-    float fl;
-
-    if (uCamMode == 1) {
-        // ~2.5x macro framing centered on the active plasma arc & copper rod contact zone
-        float focusY = clamp(arcY + 0.08, 1.02, 2.08);
-        ta = vec3(0.0, focusY, 0.0);
-        ro = vec3(0.24, focusY + 0.08, 1.38);
-        fl = 2.65;
-    } else {
-        // Hero full-apparatus studio view
-        ta = vec3(0.0, 1.12, 0.0);
-        ro = vec3(0.75, 1.38, 4.95);
-        fl = 1.85;
-    }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    rd = normalize(uv.x * cu + uv.y * cv + fl * cw);
-}
-
-// ============================================================================
-// ACES Filmic Tone Mapping (Zero-clipping, Zero-pure-black studio curve)
-// ============================================================================
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -697,220 +356,122 @@ vec3 acesToneMap(vec3 x) {
     const float e = 0.14;
     vec3 mapped = (x * (a * x + b)) / (x * (c * x + d) + e);
     // Gentle shoulder so peak plasma never hard-clips to 255 while preserving crisp brilliance
-    mapped = mapped / (1.0 + 0.12 * mapped);
-    return clamp(mapped, 0.0, 0.92);
+    mapped = mapped / (1.0 + 0.042 * mapped);
+    return clamp(mapped, 0.0, 0.977);
 }
 
-// ============================================================================
-// Main Shader Entry
-// ============================================================================
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
-
-    float phase = getArcPhase();
-    float arcY = getArcY(phase);
-    float tAnim = uTime + uOpen * 4.5;
-
-    vec3 ro, rd;
-    getCamera(uv, arcY, ro, rd);
-
-    // Raymarch scene (bench plane at y=0 + hero apparatus)
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    for (int i = 0; i < 128; i++) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-        float d = min(p.y, dHero);
-        if (d < 0.0007) {
-            hit = true;
-            break;
-        }
-        t += d;
-        if (t > tMax) break;
+vec3 cards(vec3 r,float rough){
+    float m=rough*.66;
+    vec3 c=vec3(.024,.029,.047)*(.9+.45*r.y);
+    c+=vec3(1.45,1.21,.93)*exp(-sq((r.x+.82)/(.14+m))-.9*sq(r.y))*smoothstep(-.1,.32,r.z);
+    c+=vec3(.56,.82,1.36)*exp(-sq((r.z+.37)/(.09+m))-sq(r.y/.86))*smoothstep(.0,.5,r.x);
+    c+=vec3(.5,.57,.77)*smoothstep(.79-m,.96,r.y);
+    c+=vec3(.54,.38,.27)*exp(-sq((r.x-.57)/(.04+m*.6)))*smoothstep(.1,.6,r.z);
+    return c;
+}
+vec3 shade(vec3 p,vec3 n,vec3 v,int id){
+    float ao=calcAO(p,n);
+    vec3 l=normalize(uLightMode==2?vec3(.96,.14,.1):uLightMode==3?vec3(-.4,.5,-1.):vec3(-.85,.95,.38));
+    float shadow=calcSoftShadow(p,n,l,4.,id==MAT_CERAMIC?3.:7.);
+    if(id==MAT_CERAMIC){
+        vec3 lo=normalize(l-vec3(0,.45,0));
+        vec3 hi=normalize(l+vec3(0,.47,0));
+        shadow=.4*shadow+.30*calcSoftShadow(p,n,lo,2.,3.)+.30*calcSoftShadow(p,n,hi,2.,3.);
     }
-
-    vec3 col;
-    float tHit = hit ? t : tMax;
-
-    if (!hit) {
-        // Clean studio cyclorama background
-        col = evalStudioEnv(rd, uLightMode);
-        // Subtle atmospheric plasma scatter in background air around arc
-        if (uLightMode != 1) {
-            vec3 arcCenter = vec3(0.0, arcY + 0.12 * phase + 0.05, 0.0);
-            float tClosest = max(0.0, dot(arcCenter - ro, rd));
-            float dRay = length(ro + rd * tClosest - arcCenter);
-            col += vec3(0.14, 0.18, 0.45) * exp(-dRay * 2.4) * 0.24;
+    vec3 rim=normalize(vec3(.85,.62,-.62));
+    float back=calcSoftShadow(p,n,rim,4.,11.);
+    float grain=noise3D(p*185.)-.5;
+    vec3 tint=vec3(.042,.055,.068);
+    float metal=.62,rough=.42;
+    if(id==MAT_BASEPLATE && p.y>.114 && length(vec2(abs(p.x)-.277,p.z))<.15){
+        tint=vec3(.023,.02,.019);metal=.19;rough=.49;
+    }
+    if(id==MAT_BENCH){
+        tint=vec3(.026,.041,.064)*(.8+.4*fbm2(p.xz*4.)+.28*grain);
+        metal=.02;rough=.58;
+        ao*=.35+.65*smoothstep(.0,.29,length(max(abs(p.xz)-vec2(.69,.33),0.)));
+    }else if(id==MAT_CERAMIC){
+        tint=mix(vec3(.165,.122,.087),vec3(.80,.73,.57),.46+.32*n.y+.2*noise3D(p*23.));
+        metal=.0;rough=.21;
+        ao*=.39+.61*smoothstep(-.52,.55,n.y);
+    }else if(id==MAT_BRASS){
+        tint=vec3(.78,.441,.122)*(.71+.43*noise3D(p*vec3(20,228,20)));
+        metal=.91;rough=.27;
+    }else if(id==MAT_COPPER){
+        float a=atan(p.z,abs(p.x)-axis(p.y)+1.e-7);
+        float brush=noise2D(vec2(a*29.,p.y*15.));
+        float oxide=fbm2(vec2(a*2.4,p.y*14.))+.19*grain;
+        float hot=smoothstep(.37,1.06,oxide+.51*smoothstep(1.33,2.37,p.y)+.36*max(0.,-n.x*sign(p.x)));
+        tint=mix(vec3(.94,.342,.138),vec3(.078,.044,.075),hot)*(.69+.43*brush);
+        metal=.96-.28*hot;rough=.19+.15*hot+.074*brush;
+        n=normalize(n+vec3((.04+.17*hot)*(brush-.5),(.04+.16*hot)*grain,.0));
+    }else tint*=.94+.45*grain;
+    vec3 r=reflect(-v,n);
+    vec3 env=cards(r,rough);
+    if(id==MAT_CERAMIC){
+        env+=vec3(2.7,3.,3.8)*exp(-sq((r.x+.64)/.105)-sq((r.y-.25)/.62))*smoothstep(-.2,.35,r.z);
+        env+=vec3(.7,.82,1.4)*exp(-sq((r.x-.91)/.045)-sq((r.y-.15)/.75));
+    }
+    if(id==MAT_BENCH)env*=.15;
+    if(id==MAT_BRASS && p.y>.595 && abs(p.x)>.367){
+        float flute=sin(27.*atan(p.z,p.y-.637+1.e-7));
+        env*=.79+.21*flute;
+    }
+    vec3 c=(tint*(1.-metal)*.105+env*F_Schlick(max(dot(n,v),0.),mix(vec3(.044),tint,metal)))*ao;
+    c+=evalPBR(n,v,l,vec3(1.22,1.04,.86)*shadow,tint,rough,metal);
+    c+=evalPBR(n,v,rim,vec3(.47,.73,1.16)*back,tint,rough,metal);
+    if(uLightMode!=1){
+        for(int i=0;i<7;i++){
+            vec3 delta=channel(float(i)/6.)-p;
+            float dist=length(delta);
+            vec3 dir=delta/max(dist,.00001);
+            float vis=id==MAT_COPPER?1.:calcSoftShadow(p,n,dir,dist,6.);
+            vec3 energy=vec3(.42,.38,1.)*(.059+.15*age)*powerArc*vis/(.013+dist*dist);
+            c+=evalPBR(n,v,dir,energy,tint,max(.38,rough),metal);
         }
-    } else {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-
-        // Rule (2): Exact bench vs hero classification
-        bool isBench = (p.y <= dHero + 0.001);
-
-        int matId = MAT_BENCH;
-        vec3 N;
-        if (isBench) {
-            matId = MAT_BENCH;
-            N = vec3(0.0, 1.0, 0.0);
-        } else {
-            mapHeroMat(p, matId);
-            N = calcHeroNormal(p);
-        }
-
-        vec3 V = -rd;
-        vec3 albedo, emissive, Nmod;
-        float rough, metallic, clearcoat;
-        getMaterial(p, N, matId, arcY, phase, albedo, rough, metallic, clearcoat, emissive, Nmod);
-
-        float ao = calcAO(p, N);
-
-        // Studio Key & Rim Lights per uLightMode
-        vec3 keyDir, keyCol;
-        vec3 rimDir, rimCol;
-        vec3 fillDir, fillCol;
-
-        if (uLightMode == 1) {
-            // Pure neutral grayscale studio lighting
-            keyDir  = normalize(vec3(-0.62, 0.72, 0.56));
-            keyCol  = vec3(2.35);
-            rimDir  = normalize(vec3(0.75, 0.45, -0.52));
-            rimCol  = vec3(1.45);
-            fillDir = normalize(vec3(0.45, 0.35, 0.82));
-            fillCol = vec3(0.65);
-        } else if (uLightMode == 2) {
-            // Grazing raking light
-            keyDir  = normalize(vec3(0.92, 0.20, 0.33));
-            keyCol  = vec3(2.85, 2.72, 2.55);
-            rimDir  = normalize(vec3(-0.84, 0.26, -0.48));
-            rimCol  = vec3(0.95, 1.12, 1.38);
-            fillDir = normalize(vec3(-0.25, 0.55, 0.80));
-            fillCol = vec3(0.28, 0.32, 0.40);
-        } else if (uLightMode == 3) {
-            // Backlit rim studio
-            keyDir  = normalize(vec3(-0.14, 0.42, -0.90));
-            keyCol  = vec3(3.40, 3.45, 3.70);
-            rimDir  = normalize(vec3(0.78, 0.48, -0.40));
-            rimCol  = vec3(1.60, 1.72, 1.95);
-            fillDir = normalize(vec3(-0.35, 0.55, 0.76));
-            fillCol = vec3(0.52, 0.54, 0.60);
-        } else {
-            // Hero laboratory lighting (mode 0)
-            keyDir  = normalize(vec3(-0.60, 0.74, 0.55));
-            keyCol  = vec3(2.15, 2.02, 1.88);
-            rimDir  = normalize(vec3(0.76, 0.44, -0.50));
-            rimCol  = vec3(1.25, 1.38, 1.62);
-            fillDir = normalize(vec3(0.38, 0.40, 0.84));
-            fillCol = vec3(0.36, 0.40, 0.48);
-        }
-
-        float shKey = calcSoftShadow(p, N, keyDir, 5.0, 14.0);
-        float shRim = calcSoftShadow(p, N, rimDir, 5.0, 10.0);
-
-        col = vec3(0.0);
-        col += evalPBR(Nmod, V, keyDir, keyCol * shKey, albedo, rough, metallic);
-        col += evalPBR(Nmod, V, rimDir, rimCol * shRim, albedo, rough, metallic);
-        col += evalPBR(Nmod, V, fillDir, fillCol * ao, albedo, rough, metallic);
-
-        // Ceramic glossy clearcoat specular lobe from studio lights
-        if (clearcoat > 0.01) {
-            col += evalPBR(N, V, keyDir, keyCol * shKey, vec3(0.04), 0.08, 0.0) * clearcoat;
-            col += evalPBR(N, V, rimDir, rimCol * shRim, vec3(0.04), 0.08, 0.0) * clearcoat;
-        }
-
-        // Studio IBL reflections & ambient fill
-        vec3 R = reflect(-V, Nmod);
-        vec3 envRefl = evalStudioEnv(R, uLightMode);
-        vec3 envDiff = evalStudioEnv(Nmod, uLightMode);
-        vec3 F0 = mix(vec3(0.04), albedo, metallic);
-        vec3 F_env = F_Schlick(max(dot(Nmod, V), 0.0), F0);
-
-        float specOcc = clamp(ao * 0.8 + 0.2, 0.0, 1.0);
-        vec3 iblDiff = (1.0 - F_env) * (1.0 - metallic) * albedo * envDiff * ao * 0.95;
-        vec3 iblSpec = F_env * envRefl * mix(1.0, 0.35, rough) * specOcc * 1.15;
-        col += iblDiff + iblSpec;
-
-        if (clearcoat > 0.01) {
-            vec3 Rcc = reflect(-V, N);
-            float Fcc = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-            col += evalStudioEnv(Rcc, uLightMode) * Fcc * clearcoat * specOcc * 1.1;
-        }
-
-        // Dynamic vivid blue-violet illumination from the plasma arc (3-sample segment light)
-        if (uLightMode != 1) {
-            float plasmaGain = (uLightMode == 0) ? 1.0 : ((uLightMode == 2) ? 0.78 : 0.85);
-            vec3 arcPts[3];
-            arcPts[0] = evalArcPoint(-0.72, arcY, phase, tAnim);
-            arcPts[1] = evalArcPoint( 0.00, arcY, phase, tAnim);
-            arcPts[2] = evalArcPoint( 0.72, arcY, phase, tAnim);
-
-            vec3 arcCols[3];
-            arcCols[0] = vec3(0.60, 0.44, 1.00) * 2.15 * plasmaGain;
-            arcCols[1] = vec3(0.46, 0.56, 1.00) * 3.25 * plasmaGain;
-            arcCols[2] = vec3(0.60, 0.44, 1.00) * 2.15 * plasmaGain;
-
-            for (int li = 0; li < 3; li++) {
-                vec3 toL = arcPts[li] - p;
-                float dist = length(toL);
-                vec3 L = toL / (dist + 1e-5);
-                float atten = 1.0 / (0.14 + dist * dist * 1.35);
-
-                // Only shadow the bench & lower base from the arc (rods themselves self-receive cleanly)
-                float shArc = 1.0;
-                if (isBench || matId == MAT_BASEPLATE) {
-                    shArc = calcSoftShadow(p, N, L, max(dist - 0.06, 0.05), 8.0);
-                }
-
-                // Slightly broaden specular on curved copper rods for vivid electric blue-violet streaks
-                float arcRough = (matId == MAT_COPPER) ? max(rough * 0.82, 0.14) : rough;
-                col += evalPBR(Nmod, V, L, arcCols[li] * atten * shArc, albedo, arcRough, metallic);
-
-                if (clearcoat > 0.01) {
-                    col += evalPBR(N, V, L, arcCols[li] * atten * shArc, vec3(0.05), 0.10, 0.0) * clearcoat * 1.35;
-                }
-            }
-        }
-
-        col += emissive;
-
-        // Subtle studio bench radial vignette so bench blends seamlessly into studio horizon
-        if (isBench) {
-            float rBench = length(p.xz);
-            float fade = smoothstep(2.2, 7.5, rBench);
-            col = mix(col, evalStudioEnv(rd, uLightMode), fade);
+        if(id==MAT_COPPER){
+            float d=min(length(p-leftRoot),length(p-rightRoot));
+            c+=vec3(1.,.165,.027)*powerArc*exp(-d*53.)*2.;
+            float stripe=exp(-sq((r.y-.18)/.46))*max(0.,-r.x*sign(p.x));
+            c+=vec3(.22,.24,1.)*stripe*powerArc*exp(-d*8.)*2.4;
         }
     }
-
-    // Volumetric ionized plasma arc pass (composite over scene up to tHit)
-    vec3 plasmaLight;
-    float plasmaAlpha;
-    marchPlasmaArc(ro, rd, tHit, arcY, phase, tAnim, plasmaLight, plasmaAlpha);
-
-    if (uLightMode == 1) {
-        // Muted neutral filament blend
-        col = mix(col, vec3(0.55), plasmaAlpha * 0.65) + plasmaLight * 0.35;
-    } else {
-        col = col * (1.0 - plasmaAlpha * 0.35) + plasmaLight;
+    return c;
+}
+vec3 render(vec2 uv){
+    vec3 target=vec3(0,1.26,0),ro=vec3(1.27,2.05,5.35);
+    float lens=1.815;
+    if(uCamMode==1){
+        target=vec3(0,1.76,0);
+        ro=target+vec3(-.52,.18,2.34);lens=1.36;
     }
-
-    // Ensure studio ambient floor avoids pure 0 black while keeping deep rich contrast
-    col = max(col, vec3(0.0036));
-
-    // ACES Filmic Tone Mapping + sRGB Gamma
-    col = acesToneMap(col);
-    col = pow(col, vec3(1.0 / 2.2));
-
-    // Subtle optical vignette
-    float vig = 1.0 - 0.14 * dot(uv, uv);
-    col *= clamp(vig, 0.80, 1.0);
-
-    // Pure achromatic guarantee in uLightMode == 1
-    if (uLightMode == 1) {
-        float g = dot(col, vec3(0.299, 0.587, 0.114));
-        col = vec3(g);
+    vec3 f=normalize(target-ro),right=normalize(cross(f,vec3(0,1,0)));
+    vec3 rd=normalize(f*lens+right*uv.x+cross(right,f)*uv.y);
+    float floorT=ro.y/max(.00001,-rd.y);
+    float t=(-.4+ro.z)/(-rd.z),limit=min(floorT,(.4+ro.z)/(-rd.z));
+    vec3 c=vec3(.003,.005,.012)+vec3(.018,.028,.044)*exp(-sq(1.38*uv.x+.51)-sq(uv.y*2.5+.48));
+    int id=0;
+    bool hit=false;
+    for(int i=0;i<110;i++){
+        if(t>limit)break;
+        float d=mapHeroMat(ro+t*rd,id);
+        if(d<.00019){hit=true;break;}
+        t+=d;
     }
-
-    fragColor = vec4(col, 1.0);
+    if(hit){
+        vec3 p=ro+t*rd;
+        c=shade(p,calcHeroNormal(p),-rd,id);
+    }else{
+        t=floorT;
+        if(t<10.)c=mix(shade(ro+t*rd,vec3(0,1,0),-rd,0),c,smoothstep(6.,10.,t));
+    }
+    c+=radiation(ro,rd,t);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.3,.59,.11))*1.7+.032);
+    return pow(acesToneMap(max(vec3(.003),c)),vec3(1./2.2));
+}
+void main(){
+    discharge();
+    vec2 p=gl_FragCoord.xy-.5*uResolution;
+    float h=min(uResolution.x,uResolution.y);
+    fragColor=vec4(.5*(render((p+vec2(.23,.24))/h)+render((p-vec2(.23,.24))/h)),1);
 }

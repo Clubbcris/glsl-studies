@@ -1,4 +1,8 @@
 #version 300 es
+// Directional solidification | cutaway, enlarged microstructure
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-metals-lib-11-dendritic-solidification-front
+// Hoskins hash, Quilez distance blends / primitives / normals, Narkowicz filmic fit.
+// See THIRD_PARTY_NOTICES.md.
 precision highp float;
 precision highp int;
 
@@ -135,189 +139,65 @@ float sdOctPrism(vec3 p, float r, float h) {
 // Competing columnar grain colonies with [100] primary trunks, organic coarsening
 // secondary arms, tertiary buds, and active mushy-zone solidification tips.
 // -----------------------------------------------------------------------------
-struct DendriteData {
-    float trunkMask;     // 0..1 primary dendrite core
-    float armMask;       // 0..1 secondary & tertiary dendrite arms
-    float solidMask;     // 0..1 total solid dendritic crystal (vs interdendritic eutectic)
-    float frontPos;      // height of advancing solidification front at this x
-    float meltFrac;      // 0 = fully solid, 0..1 = mushy zone, 1 = liquid pool
-    float colonyId;      // grain colony hash ID (for crystallographic specular glint)
-    float colonyAngle;   // grain orientation tilt (radians)
-    float boundaryMask;  // 1 near grain colony boundary (solid zone only)
-    float relief;        // signed geometric relief in meters (used in SDF & normal)
-};
-
-// Front height profile across sectioned face width x
-float getFrontHeight(float x) {
-    float phase = getPhase();
-    float wave = 0.024 * sin(x * 4.8 + TAU * phase)
-               + 0.015 * cos(x * 10.6 - TAU * phase)
-               + 0.032 * (fbm2(vec2(x * 3.1 + 4.1, 1.3)) - 0.5);
-    // Thermal meniscus curves slightly higher near cooled outer crucible wall
-    float wallChill = 0.075 * (x * x) / (0.62 * 0.62);
-    float openShift = mix(0.0, -0.07, clamp(uOpen, 0.0, 1.0));
-    return 0.76 + wallChill + wave + openShift;
+// Thermal cycle with a weak horizontal phase lag and chilled edges.
+float front(float x){
+    return .645+.31*x*x-.113*cos(TAU*getPhase()+.9*x)-.07*clamp(uOpen,0.,1.)
+         +.032*sin(12.*x+1.);
 }
-
-// Evaluate columnar dendrite colonies on the sectioned plane (x, y)
-DendriteData evalDendrites(vec2 xy) {
-    DendriteData dd;
-    float x = xy.x;
-    float y = xy.y;
-    float frontY = getFrontHeight(x);
-    dd.frontPos = frontY;
-
-    // 1. Organic competing columnar grain colonies (domain-warped 2D elongated Voronoi)
-    vec2 warp = vec2(fbm2(xy * 5.0 + vec2(1.7, 4.2)) - 0.5, fbm2(xy * 4.2 + vec2(8.1, 2.3)) - 0.5);
-    vec2 gPos = vec2(x / (1.0 + 0.24 * max(y - 0.12, 0.0)), y * 0.26) * 3.6 + warp * 0.34;
-    vec2 gi = floor(gPos);
-    vec2 gf = gPos - gi;
-
-    float bestD = 1e5;
-    float secondD = 1e5;
-    vec2 winCell = vec2(0.0);
-    vec2 winSeed = vec2(0.0);
-
-    for (int ky = -1; ky <= 1; ky++) {
-        for (int kx = -1; kx <= 1; kx++) {
-            vec2 g = vec2(float(kx), float(ky));
-            vec2 cell = gi + g;
-            vec2 rnd = hash22(cell + vec2(3.71, 9.13));
-            vec2 diff = g + 0.15 + 0.70 * rnd - gf;
-            float dist = dot(diff, diff);
-            if (dist < bestD) {
-                secondD = bestD;
-                bestD = dist;
-                winCell = cell;
-                winSeed = rnd;
-            } else if (dist < secondD) {
-                secondD = dist;
-            }
+float sq(float x){return x*x;}
+// Signed depth inside the crystal. Fixed sidearm sites, variable growth lengths.
+float section(vec2 p){
+    p+=.006*(vec2(fbm2(p*51.),fbm2(p*47.+8.))-.47);
+    float best=-.07;
+    for(int i=-7;i<=7;i++){
+        float id=float(i);
+        vec2 seed=hash22(vec2(id,17.4));
+        float foot=id*.081+(seed.x-.5)*.033;
+        float tilt=.136*sin(foot*6.+1.2)+.043*(seed.y-.5);
+        float dx=p.x-foot-tilt*(p.y-.44);
+        if(abs(dx)>.102) continue;
+        float tip=front(foot)+.158*(seed.y-.46)-.067*(1.-smoothstep(.09,.31,seed.x));
+        float age=tip-p.y;
+        float mature=smoothstep(.05,.48,age);
+        float w=.005+.009*mature+.004*noise2(vec2(id,p.y*36.));
+        float stem=w*sqrt(clamp(age/.046,0.,1.))-abs(dx);
+        stem=min(stem,age);
+        float side=sign(dx), x=abs(dx);
+        vec2 other=hash22(vec2(id+side,17.4));
+        float root=(id+side)*.081+(other.x-.5)*.033;
+        float lean=.136*sin(root*6.+1.2)+.043*(other.y-.5);
+        float space=abs(root-foot+(lean-tilt)*(p.y-.44));
+        float stepY=.018+.009*seed.x;
+        float v=p.y+tilt*dx;
+        float row=v/stepY+seed.y*8.+side*.21;
+        float arms=-.1;
+        for(int j=-2;j<=2;j++){
+            float k=floor(row+.5)+float(j);
+            vec2 h=hash22(vec2(k+side*18.,id+9.83));
+            float dy=(row-k+.45*(h.x-.5))*stepY;
+            float depth=tip-v+dy;
+            float reach=min(.069,space*(.39+.21*h.y))*(.3+.7*smoothstep(.12,.64,h.x));
+            float lengthArm=min(max(depth-.01,0.)*.45,reach);
+            float thick=(.003+.003*h.y+.005*mature)*smoothstep(.014,.045,depth);
+            float sweep=dy-x*(.05+.16*h.y);
+            float arm=thick*(1.-.32*smoothstep(.006,.04,x))-length(vec2(max(x-lengthArm,0.),sweep));
+            float b=.014+.019*h.x;
+            float growth=smoothstep(b,b+.014,lengthArm);
+            float bud=.0034-length(vec2(x-b, sweep-clamp(sweep,-.009*h.x*h.x*growth,.017*h.y*h.y*growth)));
+            bud=min(bud,lengthArm-b-.002);
+            arm=min(arm,depth-.015);
+            arms=max(arms,-smin(-arm,-bud,.002));
         }
+        best=max(best,-smin(-stem,-arms,.005));
     }
-
-    float edgeDist = sqrt(secondD) - sqrt(bestD);
-    dd.colonyId = hash12(winCell + vec2(17.4, 5.2));
-
-    // Each columnar colony has a crystallographic [100] growth angle within +/- 24 deg
-    float baseFan = atan(x * 0.22, 1.0);
-    float crysTilt = (winSeed.x - 0.5) * 0.68;
-    dd.colonyAngle = baseFan + crysTilt;
-
-    // Transform into colony's crystal-aligned coordinate frame
-    vec2 colOrigin = vec2((winCell.x + 0.5) / 3.6, 0.12);
-    vec2 cr = rot2(-dd.colonyAngle) * (xy - colOrigin);
-
-    // Subtle organic solute-convection stem curvature
-    float wobble = 0.008 * sin(cr.y * 14.0 + dd.colonyId * TAU)
-                 + 0.004 * (fbm2(cr * 11.0 + dd.colonyId * 7.0) - 0.5);
-    float u = cr.x + wobble;
-    float v = cr.y;
-
-    // 2. Primary dendrite trunks within each colony (varied spacing ~0.075..0.105m)
-    float trunkSpacing = mix(0.074, 0.104, winSeed.y);
-    float trunkCoord = u / trunkSpacing;
-    float trunkIdx = floor(trunkCoord + 0.5);
-    float trunkHash = hash12(vec2(trunkIdx + winCell.x * 11.0, winCell.y * 7.0 + 5.19));
-    float trunkOff = (trunkHash - 0.5) * 0.24 * trunkSpacing;
-    float du = (trunkCoord - trunkIdx) * trunkSpacing - trunkOff;
-
-    // Advancing parabolic Ivantsov dendrite tip height around the solidification front
-    float phase = getPhase();
-    float tipPulse = 0.022 * sin(TAU * phase + trunkHash * TAU);
-    float tipHeight = frontY + (trunkHash - 0.32) * 0.17 + tipPulse;
-    float belowTip = tipHeight - y;
-
-    // Rounded parabolic tip taper
-    float tipTaper = smoothstep(-0.014, 0.085, belowTip);
-    // Slight natural necking/coarsening down the primary stem
-    float stemMod = 0.85 + 0.30 * noise2(vec2(v * 28.0, trunkHash * 19.0));
-    float trunkHalfW = (0.011 + 0.006 * smoothstep(0.06, 0.55, belowTip)) * tipTaper * stemMod;
-
-    // Smooth cylindrical profile for primary trunk (not a flat box!)
-    float trunkNorm = abs(du) / max(trunkHalfW, 0.0008);
-    float trunkCore = pow(max(1.0 - trunkNorm * trunkNorm, 0.0), 0.75) * smoothstep(-0.012, 0.024, belowTip);
-
-    // 3. Secondary dendrite arms (organic cubic [010] side branches with Ostwald ripening)
-    float sdas = mix(0.026, 0.038, smoothstep(0.0, 0.60, belowTip));
-    float sideSign = (du >= 0.0) ? 1.0 : -1.0;
-    float vStagger = v + 0.38 * sdas * sideSign + trunkHash * 0.14;
-    float armIdx = floor(vStagger / sdas + 0.5);
-    float armHash = hash12(vec2(trunkIdx * 17.3 + armIdx, dd.colonyId * 31.1 + sideSign * 3.7));
-    // Some arms coarsen and win over neighbors (realistic competitive Ostwald ripening)
-    float armVitality = smoothstep(0.12, 0.88, armHash);
-    float dv = vStagger - armIdx * sdas - (armHash - 0.5) * 0.24 * sdas;
-
-    // Parabolic dendrite envelope: arms grow longer behind the advancing tip
-    float armReach = clamp((belowTip - 0.020) * 0.58, 0.0, trunkSpacing * 0.54) * mix(0.45, 1.18, armVitality);
-    float distAlongArm = abs(du);
-    float armFrac = clamp(distAlongArm / max(armReach, 0.002), 0.0, 1.0);
-    // Slight bulb at the growing tip of secondary arms + smooth upward sweep
-    float tipBulb = 1.0 + 0.22 * exp(-18.0 * (armFrac - 0.82) * (armFrac - 0.82));
-    float armHalfW = mix(0.0082, 0.0044, armFrac) * tipBulb * mix(0.75, 1.15, armVitality) * smoothstep(0.012, 0.06, belowTip);
-
-    float dvSwept = dv - distAlongArm * mix(0.10, 0.24, armHash);
-    float armRadial = abs(dvSwept) / max(armHalfW, 0.0008);
-    float secArm = pow(max(1.0 - armRadial * armRadial, 0.0), 0.72)
-                 * smoothstep(armReach + 0.006, max(armReach - 0.010, 0.0), distAlongArm)
-                 * smoothstep(0.014, 0.050, belowTip);
-
-    // 4. Tertiary dendrite buds sprouting off mature secondary arms (clear in Macro C=1)
-    float tertSpacing = 0.015;
-    float tCoord = distAlongArm / tertSpacing;
-    float tIdx = floor(tCoord + 0.5);
-    float tHash = hash12(vec2(armIdx * 13.7 + tIdx, trunkIdx * 5.3 + sideSign));
-    float dt = (tCoord - tIdx) * tertSpacing - (tHash - 0.5) * 0.22 * tertSpacing;
-    float tertLen = clamp((belowTip - 0.10) * 0.16, 0.0, sdas * 0.42) * (1.0 - armFrac * 0.55) * mix(0.5, 1.15, tHash);
-    float tRad = abs(dt) / 0.0036;
-    float tertMask = pow(max(1.0 - tRad * tRad, 0.0), 0.75)
-                   * smoothstep(tertLen + 0.003, max(tertLen * 0.15, 0.0), abs(dvSwept))
-                   * smoothstep(0.010, 0.020, distAlongArm)
-                   * smoothstep(0.08, 0.22, belowTip);
-
-    // 5. Fine chilled equiaxed zone right against copper chill plate (y < 0.20)
-    float chillBlend = 1.0 - smoothstep(0.12, 0.23, y);
-    float chillGrains = smoothstep(0.30, 0.72, fbm2(xy * 32.0 + vec2(3.1, 1.7)));
-
-    // Smooth-max capillary fillet blending between primary trunk and secondary/tertiary arms
-    float armsCombined = max(secArm, tertMask * 0.85);
-    float aVal = trunkCore;
-    float bVal = armsCombined * 0.94;
-    float hFillet = clamp(0.5 + 0.5 * (bVal - aVal) / 0.16, 0.0, 1.0);
-    float solidCrystal = mix(aVal, bVal, hFillet) + 0.16 * hFillet * (1.0 - hFillet);
-    // Coalescence deeper in solid ingot (arms thicken and partially merge via Ostwald ripening)
-    float deepSolid = smoothstep(0.28, 0.72, belowTip);
-    solidCrystal = clamp(solidCrystal + 0.16 * deepSolid * smoothstep(0.25, 0.75, fbm2(xy * 26.0)), 0.0, 1.0);
-    solidCrystal = mix(solidCrystal, max(solidCrystal, chillGrains * 0.82), chillBlend * 0.65);
-
-    // Melt fraction: 0 below solidus, 0..1 inside mushy zone, 1 in open liquid pool above tips
-    float mushBand = smoothstep(frontY - 0.17, frontY + 0.08, y);
-    float localMelt = clamp(mushBand * (1.0 - solidCrystal * 0.88), 0.0, 1.0);
-    localMelt = max(localMelt, smoothstep(frontY + 0.09, frontY + 0.17, y));
-
-    // Grain colony boundary only exists in the solid/mushy regions (NEVER inside open liquid!)
-    float rawBound = (1.0 - smoothstep(0.015, 0.065, edgeDist)) * (1.0 - localMelt);
-    dd.boundaryMask = rawBound * (1.0 - chillBlend * 0.7);
-    solidCrystal *= mix(1.0, 0.62, dd.boundaryMask);
-
-    dd.trunkMask = trunkCore;
-    dd.armMask = armsCombined;
-    dd.solidMask = clamp(solidCrystal, 0.0, 1.0);
-    dd.meltFrac = localMelt;
-
-    // Physical 3D relief:
-    // - Below front: smooth etched relief (+7.5mm proud dendrite arms vs recessed interdendritic eutectic)
-    // - At mushy front: dramatic 3D protruding dendrite tips (+20mm) emerging from recessed molten meniscus
-    float mushZoneMask = smoothstep(frontY - 0.18, frontY - 0.02, y) * (1.0 - smoothstep(frontY + 0.10, frontY + 0.20, y));
-    float poolRecess = -0.024 * smoothstep(frontY - 0.05, frontY + 0.12, y);
-    float etchedRelief = 0.0080 * dd.solidMask - 0.0025 * dd.boundaryMask;
-    float mushProtrusion = 0.022 * dd.solidMask * mushZoneMask;
-    dd.relief = poolRecess + etchedRelief + mushProtrusion;
-
-    return dd;
+    return best + .003*(fbm2(p*135.)-.46);
 }
-
-// -----------------------------------------------------------------------------
+float eddies(vec2 p){
+    vec2 t=vec2(cos(TAU*getPhase()),sin(TAU*getPhase()));
+    p*=5.;
+    vec2 bend=vec2(fbm2(p+.32*t),fbm2(p-.25*t+13.));
+    return fbm2(p+2.6*bend+.24*t);
+}
 // Hero Geometry: Sectioned Directional-Solidification Ingot on Copper Chill Base
 // Grounded on studio bench at y = 0.0
 // -----------------------------------------------------------------------------
@@ -351,29 +231,25 @@ vec2 mapHeroMat(vec3 pWorld) {
 
     // 1. Machined Octagonal Copper Chill Base Plinth (y = 0.0 .. CHILL_H)
     vec3 pChill = p - vec3(0.0, CHILL_H * 0.5, 0.0);
-    float dChill = sdOctPrism(pChill, 0.74, CHILL_H * 0.5 - 0.014) - 0.014;
+    float dChill = sdOctPrism(pChill, 0.773, CHILL_H * 0.5 - 0.014) - 0.014;
     // Recessed circular seating channel around ingot base
-    float dRingGroove = abs(length(p.xz) - 0.635) - 0.013;
+    float dRingGroove = abs(length(p.xz) - 0.622) - 0.009;
     float dGrooveBox = max(dRingGroove, CHILL_H - 0.015 - p.y);
     dChill = smax(dChill, -dGrooveBox, 0.004);
     // Four perimeter thermocouple / clamp bolt pockets on chill plate corners
     vec2 pBolt = abs(p.xz);
-    float dClampHole = max(length(pBolt - vec2(0.49, 0.49)) - 0.036, CHILL_H - 0.042 - p.y);
+    float dClampHole = max(length(pBolt - vec2(0.5, 0.5)) - 0.031, CHILL_H - 0.042 - p.y);
     dChill = smax(dChill, -dClampHole, 0.004);
     dChill = max(dChill, -p.y);
 
     // 2. Main Cylindrical Alloy Ingot Body (y = CHILL_H .. INGOT_TOP)
-    float hNorm = clamp((p.y - CHILL_H) / (INGOT_TOP - CHILL_H), 0.0, 1.0);
-    float rDraft = INGOT_R * (0.96 + 0.05 * hNorm);
+    float rDraft = .565 + .022*(p.y-CHILL_H);
     vec3 pIng = p - vec3(0.0, 0.5 * (CHILL_H + INGOT_TOP), 0.0);
     float dCyl = sdCylinder(pIng, rDraft - 0.018, 0.5 * (INGOT_TOP - CHILL_H) - 0.018) - 0.018;
-    // Outer ceramic-mold casting rings / micro-stipple
-    dCyl += 0.0020 * sin(p.y * 44.0) + 0.0022 * (noise3(p * 16.0) - 0.5);
-
     // 3. Top molten meniscus depression inside crucible rim
     float rTop = length(p.xz);
     float rimWidth = 0.068;
-    float insideRim = smoothstep(rDraft - rimWidth + 0.012, rDraft - rimWidth - 0.042, rTop);
+    float insideRim = smoothstep(-.012, .042, rDraft-rimWidth-rTop);
     float phase = getPhase();
     float poolRipple = 0.0045 * sin(rTop * 24.0 - TAU * phase) * insideRim
                      + 0.0035 * (fbm2(p.xz * 7.0 + vec2(0.20 * sin(TAU * phase), 0.20 * cos(TAU * phase))) - 0.5) * insideRim;
@@ -382,17 +258,7 @@ vec2 mapHeroMat(vec3 pWorld) {
     // 4. Front Cutaway Plane exposing the 3D Dendritic Solidification Front
     float cutPlaneZ = CUT_Z - 0.065 * (p.y - CHILL_H);
 
-    float relief = 0.0;
-    float dCutRaw = p.z - cutPlaneZ;
-    if (abs(dCutRaw) < 0.08 && p.y > CHILL_H - 0.03 && p.y < INGOT_TOP + 0.04 && abs(p.x) < 0.68) {
-        DendriteData dd = evalDendrites(p.xy);
-        float rimFeather = smoothstep(rDraft - 0.01, rDraft - 0.072, abs(p.x))
-                         * smoothstep(CHILL_H, CHILL_H + 0.035, p.y)
-                         * smoothstep(INGOT_TOP + 0.01, INGOT_TOP - 0.045, p.y);
-        relief = dd.relief * rimFeather;
-    }
-
-    float dCut = p.z - (cutPlaneZ + relief);
+    float dCut = p.z - cutPlaneZ;
     float dIngot = smax(dCyl, dCut, 0.008);
     dIngot = smax(dIngot, dPoolDish, 0.012);
 
@@ -479,9 +345,9 @@ vec3 sampleStudioEnv(vec3 dir, float rough, int lightMode) {
     vec3 d = normalize(dir);
     float y = d.y;
 
-    vec3 botCol = vec3(0.036, 0.039, 0.046);
-    vec3 midCol = vec3(0.105, 0.115, 0.132);
-    vec3 topCol = vec3(0.24, 0.26, 0.30);
+    vec3 botCol = vec3(0.013, 0.015, 0.018);
+    vec3 midCol = vec3(0.038, 0.047, 0.065);
+    vec3 topCol = vec3(0.135, 0.16, 0.21);
 
     vec3 env = mix(botCol, midCol, smoothstep(-0.25, 0.15, y));
     env = mix(env, topCol, smoothstep(0.12, 0.85, y));
@@ -569,20 +435,20 @@ vec3 acesToneMap(vec3 x) {
 void main() {
     vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
     float phase = getPhase();
-    float drift = sin(TAU * phase) * 0.065;
+    float drift = 0.0;
 
     vec3 ro, ta;
     float fov;
     if (uCamMode == 1) {
         // ~2.5x macro close-up locked onto the advancing dendritic solidification front
         ro = vec3(0.46 + drift * 0.45, 0.86, 1.18 - drift * 0.25);
-        ta = vec3(-0.02, 0.70, 0.05);
+        ta = vec3(-0.02, 0.674, 0.08);
         fov = 2.75;
     } else {
         // True 3/4 establishing view showing curved outer ingot shell, full chill plinth & cutaway dendrites
-        ro = vec3(1.54 + drift, 1.58, 2.58 - drift * 0.35);
-        ta = vec3(0.0, 0.48, 0.0);
-        fov = 1.88;
+        ro = vec3(1.76 + drift, 1.58, 2.58 - drift * 0.35);
+        ta = vec3(0.0, 0.396, 0.0);
+        fov = 1.79;
     }
 
     vec3 ww = normalize(ta - ro);
@@ -622,6 +488,7 @@ void main() {
     float vig = 1.0 - 0.24 * dot(uv, uv);
     vec3 col = bgCol * clamp(vig, 0.58, 1.0);
 
+    col=vec3(.009,.012,.018);
     if (hit) {
         vec3 p = ro + rd * t;
         vec2 hm = mapHeroMat(p);
@@ -670,31 +537,12 @@ void main() {
         float ao = calcAO(p, N);
 
         if (isBench) {
-            float g1 = fbm2(p.xz * 3.8 + vec2(2.4, 5.1));
-            float g2 = noise2(p.xz * 34.0);
-            vec3 benchCol = vec3(0.050, 0.053, 0.060) * mix(0.82, 1.18, g1) * mix(0.92, 1.08, g2);
-            float rough = clamp(0.42 + (g1 - 0.5) * 0.12, 0.30, 0.56);
-            vec3 F0 = vec3(0.04);
-
-            vec3 lit = evalDirectLight(N, V, keyDir, keyCol * shKey, benchCol, F0, rough, 0.0)
-                     + evalDirectLight(N, V, fillDir, fillCol * shFill, benchCol, F0, rough, 0.0)
-                     + evalDirectLight(N, V, rimDir, rimCol * (0.35 + 0.65 * shKey), benchCol, F0, rough, 0.0);
-
-            if (uLightMode != 1) {
-                float dGlow = length(p - vec3(0.14, 0.0, 0.45));
-                float bounce = 0.20 / (0.45 + dGlow * dGlow * 1.4);
-                lit += benchCol * vec3(1.6, 0.52, 0.10) * bounce * ao;
-            }
-
-            vec3 R = reflect(-V, N);
-            vec3 envSpec = sampleStudioEnv(R, rough, uLightMode);
-            vec3 envDiff = sampleStudioEnv(N, 0.92, uLightMode);
-            vec3 F = F_Schlick(max(dot(N, V), 0.0), F0);
-            float prox = smoothstep(0.0, 0.55, dHero);
-            lit += benchCol * envDiff * ao * 0.72 + envSpec * F * ao * mix(0.20, 0.52, prox);
-
-            float fog = 1.0 - exp(-0.020 * t * t);
-            col = mix(lit, bgCol, clamp(fog, 0.0, 1.0));
+            float grain=fbm2(p.xz*17.)+.25*noise2(p.xz*290.);
+            float contact=smoothstep(.0,.25,dHero);
+            vec2 dp=p.xz+vec2(1.8,.1);
+            col=vec3(.018,.028,.041)*(.38+grain)*(.36+1.6*exp(-.41*dot(dp,dp)))*(.32+.68*shKey)*(.28+.72*contact);
+            col+=vec3(.003,.004,.006);
+            col=mix(col,vec3(.009,.012,.018),smoothstep(5.,10.,t));
         } else {
             vec3 pLoc = toLocal(p);
             vec3 diffCol = vec3(0.08);
@@ -706,7 +554,7 @@ void main() {
 
             if (matId < 1.5) {
                 // 1. Machined Industrial Copper Chill Base Plinth (deep rich brushed copper)
-                float lathe = sin(length(pLoc.xz) * 280.0) * 0.5 + 0.5;
+                float lathe = noise2(vec2(length(pLoc.xz)*425.,1.))*.7+.3*noise3(pLoc*280.);
                 float patina = fbm3(pLoc * 8.5 + vec3(1.2, 4.5, 2.7));
                 vec3 cuBright = vec3(0.86, 0.44, 0.26);
                 vec3 cuPatina = vec3(0.52, 0.25, 0.16);
@@ -717,7 +565,7 @@ void main() {
 
                 vec2 radDir = normalize(pLoc.xz + vec2(1e-5));
                 vec3 tangLoc = vec3(radDir.x, 0.0, radDir.y);
-                mN = normalize(N + dirFromLocal(tangLoc) * (lathe - 0.5) * 0.055);
+                mN = normalize(N + dirFromLocal(tangLoc) * (lathe - 0.5) * 0.17);
             } else if (matId < 2.5) {
                 // 2. As-Cast Outer Ingot Shell (dark oxidized nickel-alloy foundry skin)
                 float sand = fbm3(pLoc * 24.0);
@@ -736,89 +584,55 @@ void main() {
                     noise3(pLoc * 55.0 + vec3(0.0, 0.2, 0.0)) - 0.5,
                     noise3(pLoc * 55.0 + vec3(0.0, 0.0, 0.2)) - 0.5
                 );
-                mN = normalize(N + bump * 0.15);
+                mN = normalize(N + bump * 0.38);
 
                 float shellTemp = smoothstep(0.84, 1.08, pLoc.y) * 0.48;
                 if (uLightMode != 1) {
                     emissive = blackbodyGlow(shellTemp) * 0.38;
                 }
             } else if (matId < 3.5) {
-                // 3. Sectioned Dendritic Solidification Front Face
-                DendriteData dd = evalDendrites(pLoc.xy);
-
-                const float eps = 0.0014;
-                float rC = dd.solidMask;
-                float rX = evalDendrites(pLoc.xy + vec2(eps, 0.0)).solidMask;
-                float rY = evalDendrites(pLoc.xy + vec2(0.0, eps)).solidMask;
-                vec2 grad = vec2(rX - rC, rY - rC) / eps;
-
-                // Colony-specific crystallographic micro-facet orientation tilt (solid zone only)
-                float grainTiltX = (hash12(vec2(dd.colonyId * 31.0, 2.7)) - 0.5) * 0.28;
-                float grainTiltY = (hash12(vec2(dd.colonyId * 31.0, 8.9)) - 0.5) * 0.22;
-                vec3 locPerturb = vec3(-grad.x * 0.009 + grainTiltX * dd.solidMask,
-                                       -grad.y * 0.009 + grainTiltY * dd.solidMask,
-                                       0.0);
-
-                // Subtle fluid convection ripples & thermal plumes in the upper molten zone
-                vec2 flowP = pLoc.xy * 7.2 + vec2(0.24 * cos(TAU * phase), -0.28 * sin(TAU * phase));
-                float conv = fbm2(flowP + 1.35 * vec2(fbm2(flowP + 3.1), fbm2(flowP + 6.7)));
-                float convFine = fbm2(flowP * 2.4 + vec2(-0.18 * sin(TAU * phase), 0.22 * cos(TAU * phase)));
-                float convX = fbm2(flowP + vec2(0.08, 0.0)) - conv;
-                float convY = fbm2(flowP + vec2(0.0, 0.08)) - conv;
-                locPerturb += vec3(-convX, -convY, 0.0) * 1.9 * dd.meltFrac;
-
-                // Fine lamellar eutectic micro-texture inside recessed interdendritic valleys
-                float eutLam = sin((pLoc.x * 220.0 + pLoc.y * 165.0) + 2.4 * fbm2(pLoc.xy * 45.0)) * 0.5 + 0.5;
-                float microEtch = (noise2(pLoc.xy * 190.0) - 0.5) * 0.09 * (1.0 - dd.meltFrac)
-                                + (eutLam - 0.5) * 0.08 * (1.0 - dd.solidMask) * (1.0 - dd.meltFrac);
-                mN = normalize(N + dirFromLocal(locPerturb + vec3(microEtch, -microEtch, 0.0)));
-
-                // Metallurgical segregation: bright silver-nickel dendrite arms vs copper-bronze lamellar eutectic
-                float colonyTone = mix(0.82, 1.18, dd.colonyId);
-                vec3 dendriteF0 = vec3(0.86, 0.89, 0.93) * colonyTone;
-                vec3 eutecticF0 = mix(vec3(0.36, 0.28, 0.22), vec3(0.56, 0.44, 0.34), eutLam * 0.7);
-                vec3 meltF0     = mix(vec3(0.86, 0.56, 0.30), vec3(0.26, 0.16, 0.11), smoothstep(0.42, 0.76, conv));
-
-                F0 = mix(eutecticF0, dendriteF0, dd.solidMask);
-                F0 = mix(F0, meltF0, dd.meltFrac * 0.92);
-
-                diffCol = mix(vec3(0.08, 0.058, 0.042), vec3(0.15, 0.16, 0.18), dd.solidMask);
-                diffCol = mix(diffCol, vec3(0.10, 0.045, 0.015), dd.meltFrac);
-                F0 *= (1.0 - 0.24 * dd.boundaryMask);
-
-                rough = mix(0.48 - 0.08 * eutLam, 0.18, dd.solidMask);
-                rough = mix(rough, mix(0.13, 0.46, smoothstep(0.46, 0.78, conv)), dd.meltFrac);
-                metallic = mix(0.84, 0.96, max(dd.solidMask, dd.meltFrac * (1.0 - smoothstep(0.52, 0.78, conv))));
-
-                // High-contrast molten thermal convection: fiery incandescent channels + cooler dark-crimson eddies
-                float relH = pLoc.y - dd.frontPos;
-                float baseTemp = smoothstep(-0.24, 0.15, relH);
-                float channelBoost = (1.0 - dd.solidMask) * smoothstep(-0.19, 0.04, relH) * 0.38;
-                float eddyCool = (smoothstep(0.38, 0.76, conv) * 0.46 + (1.0 - convFine) * 0.16) * dd.meltFrac;
-                float temp = clamp(baseTemp * 0.74 + channelBoost + dd.meltFrac * 0.24 - eddyCool, 0.0, 1.0);
-                // Slightly cooler solid dendrite tips stay readable as metallic silhouettes in the glowing mush
-                temp *= mix(1.0, 0.56, dd.solidMask * smoothstep(-0.08, 0.08, relH));
-
-                if (uLightMode != 1) {
-                    emissive = blackbodyGlow(temp) * smoothstep(-0.24, -0.02, relH);
+                float depth=front(pLoc.x)-pLoc.y;
+                float liquid=1.-smoothstep(-.06,.21,depth);
+                float e=uCamMode==1?.00062:.00148;
+                vec2 q=pLoc.xy, o=vec2(e,0.);
+                float d=section(q);
+                vec2 slope=vec2(section(q+o)-section(q-o),section(q+o.yx)-section(q-o.yx))/(2.*e);
+                // Late solid bridges grow across the narrowest interdendritic channels.
+                float bridge=smoothstep(.16,.49,depth)*smoothstep(.24,.72,fbm2(q*41.));
+                float solid=smoothstep(-.0013,.0014,d+.008*bridge);
+                float relief=exp(-abs(d)*231.);
+                float etch=fbm2(q*190.);
+                float chill=1.-smoothstep(.13,.22,q.y);
+                float edge=smoothstep(.497,.56,abs(q.x));
+                float grain=fbm2(q*75.);
+                solid=mix(solid,smoothstep(.34,.64,grain),max(chill,edge));
+                vec2 grad=slope*(.32*relief+.017)*(1.-chill)*(1.-edge)*(1.-.74*bridge);
+                grad+=(vec2(etch,grain)-.47)*.32;
+                mN=normalize(N-dirFromLocal(vec3(grad,0.))*(1.-liquid*(1.-solid)));
+                F0=mix(vec3(.097,.082,.070),vec3(.69,.78,.88),solid)*(.67+etch);
+                F0*=1.-.89*liquid;
+                rough=.41-.14*solid+.09*grain;
+                diffCol=F0*.12;
+                float flow=eddies(q);
+                // Broad softbox reflection broken up by etched grain facets.
+                float sheen=exp(-sq((q.x+.24+.24*q.y+.65*grad.x+.09*(grain-.5))/.30));
+                diffCol+=vec3(.28,.32,.36)*solid*(1.-liquid)*(.07+.93*sheen);
+                if(uLightMode==1){
+                    diffCol+=vec3(liquid*(1.-solid)*(.25+.5*flow));
+                    F0+=vec3(liquid*(1.-solid)*.28);
                 }
+                float heat=smoothstep(-.282,.05,-depth+.17*(flow-.48))*(1.-.88*solid);
+                heat*=.5+.58*smoothstep(.21,.69,flow);
+                heat*=1.-.48*smoothstep(.62,.78,eddies(q*1.32+1.));
+                heat*=1.-.77*edge;
+                if(uLightMode!=1)emissive=vec3(.37,.055,.012)*solid*liquid*(.35+max(0.,mN.y)) + vec3(3.4,.46,.025)*heat*heat+vec3(.72,.034,.003)*heat+vec3(.39,.36,.115)*smoothstep(.44,.76,flow)*heat;
             } else {
-                // 4. Molten Alloy Top Meniscus Pool (deep swirling fiery amber liquid + dark oxidized dross ribbons)
-                vec2 pFlow = pLoc.xz * 5.2 + vec2(0.24 * cos(TAU * phase), 0.24 * sin(TAU * phase));
-                float swirl = fbm2(pFlow + 1.65 * vec2(fbm2(pFlow + 3.1), fbm2(pFlow + 7.4)));
-                float drossMask = smoothstep(0.44, 0.72, swirl);
-
-                F0 = mix(vec3(0.90, 0.58, 0.30), vec3(0.18, 0.14, 0.12), drossMask);
-                diffCol = mix(vec3(0.13, 0.06, 0.018), vec3(0.05, 0.042, 0.040), drossMask);
-                rough = mix(0.12, 0.58, drossMask);
-                metallic = mix(0.96, 0.30, drossMask);
-
-                float temp = clamp(0.86 - 0.54 * drossMask + 0.14 * (1.0 - swirl), 0.0, 1.0);
-                if (uLightMode != 1) {
-                    emissive = blackbodyGlow(temp) * mix(0.96, 0.20, drossMask);
-                }
+                float flow=eddies(pLoc.xz);
+                float oxide=smoothstep(.39,.65,flow);
+                F0=vec3(.15,.09,.04);
+                rough=.32;
+                if(uLightMode!=1)emissive=mix(vec3(3.4,1.08,.19),vec3(.22,.025,.003),oxide);
             }
-
             vec3 lit = evalDirectLight(mN, V, keyDir, keyCol * shKey, diffCol, F0, rough, metallic)
                      + evalDirectLight(mN, V, fillDir, fillCol * shFill, diffCol, F0, rough, metallic)
                      + evalDirectLight(mN, V, rimDir, rimCol, diffCol, F0, rough, metallic);
@@ -838,7 +652,19 @@ void main() {
             lit += diffCol * envDiff * ao * 0.50;
 
             lit += emissive;
-            col = lit;
+            if(matId<1.5){
+
+                float f=abs(dot(normalize(pLoc.xz+vec2(.00001)),vec2(.81,-.586)));
+                lit*=.34+.23*noise3(pLoc*155.);
+                lit+=vec3(.9,.43,.23)*exp(-sq(f/.24))*max(0.,N.y)*ao*shKey*.53;
+                if(uLightMode!=1)lit+=vec3(.47,.09,.012)*exp(-sq((pLoc.x-.22)/.36))*max(N.y,0.)*ao*smoothstep(.15,.44,pLoc.z);
+            }
+            if(matId<1.5 && N.y>.1){
+                float gap=max(0.,max(pLoc.z-.14,length(pLoc.xz)-.565));
+                lit*=.24+.76*smoothstep(0.,.19,gap);
+            }
+            col=lit;
+
         }
     }
 
@@ -847,7 +673,7 @@ void main() {
     }
 
     col *= 0.92;
-    col = acesToneMap(col) * 0.90;
+    col = acesToneMap(col) * 0.98;
     col = pow(max(col, 0.0), vec3(1.0 / 2.2));
 
     fragColor = vec4(col, 1.0);

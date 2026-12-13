@@ -10,811 +10,459 @@ uniform int uCamMode;
 
 out vec4 fragColor;
 
-// ============================================================================
-// 08_oil_in_water_emulsion_droplets.glsl
-// Clear borosilicate laboratory beaker on a studio bench containing clear
-// water suspending polydisperse 3D golden-amber olive-oil emulsion droplets
-// (IOR 1.47 in water 1.33) rising via creaming buoyancy, with a meniscus,
-// coalescing creamed golden top layer (uOpen), and warm bench caustics.
-// ============================================================================
-
-const float PI = 3.14159265359;
-const float TAU = 6.28318530718;
-
-// Beaker dimensions
-const float R_OUT = 0.62;
-const float WALL_T = 0.042;
-const float R_IN = R_OUT - WALL_T;
-const float BASE_H = 0.088;
-const float H_BEAKER = 1.66;
-const float Y_LIQ_TOP = 1.38;
-
-// Optical indices
-const float IOR_GLASS = 1.474; // Borosilicate glass
-const float IOR_WATER = 1.333;
-const float IOR_OIL = 1.470;   // Extra-virgin olive oil
-
-// ============================================================================
-// Utilities & Noise
-// ============================================================================
-
-float hash11(float p) {
-    p = fract(p * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
+// 08 Oil-in-water emulsion droplets | 6707823
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-foams-lib-08-oil-in-water-emulsion-droplets
+// Hoskins hash and Narkowicz filmic fit, see THIRD_PARTY_NOTICES.md.
+// Polydisperse hard-sphere packing in the rest frame of the water.
+const float volumeHeight=0.0287646;
+const int count=245;
+const vec4 seeds[count]=vec4[](
+vec4(-0.050453,1.007096,0.062608,0.077696),
+vec4(0.283966,0.340918,0.114581,0.088539),
+vec4(-0.153479,1.204465,-0.210880,0.070526),
+vec4(0.015043,0.794737,-0.218259,0.063486),
+vec4(-0.182480,0.355035,-0.125376,0.092715),
+vec4(-0.056295,0.238752,0.062038,0.068719),
+vec4(-0.162763,0.784973,0.399538,0.085141),
+vec4(0.241836,0.221940,-0.127681,0.084744),
+vec4(0.038101,0.412873,-0.396358,0.061616),
+vec4(-0.280092,0.382707,0.089643,0.073581),
+vec4(-0.086191,0.279965,-0.436014,0.061505),
+vec4(0.262110,0.578593,0.293037,0.050621),
+vec4(-0.158373,0.804236,-0.229612,0.043973),
+vec4(-0.266478,0.844638,0.199451,0.046631),
+vec4(0.219661,1.210808,0.019886,0.041364),
+vec4(0.346044,0.657484,-0.264000,0.027957),
+vec4(-0.308283,1.214167,0.198561,0.033906),
+vec4(-0.150565,1.191695,0.312734,0.027831),
+vec4(-0.288858,0.556410,0.244770,0.046641),
+vec4(-0.073174,1.229199,-0.468245,0.028822),
+vec4(0.247028,1.151719,0.386564,0.050609),
+vec4(-0.077084,1.168984,-0.062172,0.044141),
+vec4(0.274782,1.100077,-0.045557,0.051374),
+vec4(0.273933,0.834046,-0.038644,0.047900),
+vec4(0.006196,0.716677,-0.448115,0.039161),
+vec4(-0.107692,1.128141,-0.482017,0.035266),
+vec4(-0.171843,0.698820,-0.224868,0.034011),
+vec4(0.168143,1.213054,-0.143759,0.042557),
+vec4(0.049081,0.609160,-0.186248,0.033173),
+vec4(0.166767,0.386421,-0.019885,0.045020),
+vec4(-0.104835,1.120587,0.236026,0.051696),
+vec4(0.308287,0.515521,-0.081360,0.048225),
+vec4(0.272009,1.118778,0.157348,0.049733),
+vec4(-0.284090,0.155335,0.349102,0.039221),
+vec4(0.040081,0.192523,0.355002,0.026941),
+vec4(0.109899,0.987247,-0.501983,0.036308),
+vec4(0.045084,1.268502,0.357969,0.049017),
+vec4(0.259038,0.423690,0.310363,0.034598),
+vec4(0.333079,0.782286,0.056640,0.036670),
+vec4(-0.037565,1.281724,0.516138,0.026672),
+vec4(-0.155039,1.040626,0.484022,0.036116),
+vec4(-0.278637,1.133828,0.272773,0.048248),
+vec4(0.156087,1.280968,0.519604,0.008894),
+vec4(0.121349,1.222978,0.251954,0.007179),
+vec4(-0.377673,0.750795,-0.141217,0.013920),
+vec4(0.048699,0.905887,-0.018303,0.018239),
+vec4(0.168815,0.708904,0.224220,0.007155),
+vec4(0.291381,1.277315,-0.465149,0.010577),
+vec4(-0.077758,0.168698,-0.186251,0.011409),
+vec4(-0.048496,1.148803,0.139855,0.015539),
+vec4(0.272854,0.771045,-0.247274,0.015047),
+vec4(-0.501478,1.046629,0.078472,0.012639),
+vec4(-0.125720,0.809375,0.086945,0.013040),
+vec4(0.211845,0.297694,0.305807,0.008649),
+vec4(0.013673,1.294476,-0.210500,0.005718),
+vec4(0.459162,0.264270,0.008298,0.012610),
+vec4(0.340676,1.132666,-0.139792,0.005856),
+vec4(0.007026,0.321517,-0.075187,0.005640),
+vec4(-0.260875,1.120694,-0.175263,0.018925),
+vec4(0.301003,0.421087,-0.373752,0.013031),
+vec4(0.099641,0.382653,0.458401,0.011495),
+vec4(-0.424631,0.744396,0.061973,0.006878),
+vec4(0.271426,1.120929,-0.352785,0.016890),
+vec4(0.334830,1.101849,-0.257551,0.010640),
+vec4(-0.175425,1.214782,0.468408,0.014203),
+vec4(-0.347305,0.671991,0.218042,0.010568),
+vec4(-0.241427,1.074535,-0.279875,0.017937),
+vec4(0.210343,0.708526,0.134502,0.013297),
+vec4(0.189268,0.231939,0.341778,0.017923),
+vec4(0.034461,0.656671,-0.073271,0.016553),
+vec4(-0.454018,1.101364,0.276931,0.007298),
+vec4(0.321359,1.262379,-0.182125,0.009304),
+vec4(-0.138584,0.846114,0.128021,0.009232),
+vec4(-0.328953,0.550649,-0.103776,0.013156),
+vec4(-0.100570,0.773628,-0.032489,0.010033),
+vec4(-0.099330,1.007533,0.196152,0.017459),
+vec4(0.243700,0.618430,-0.203305,0.007247),
+vec4(0.131889,0.797016,-0.010187,0.005063),
+vec4(-0.299283,0.992415,-0.392383,0.018223),
+vec4(0.523879,0.342361,0.192206,0.010087),
+vec4(-0.155271,1.240731,0.266322,0.013005),
+vec4(-0.450276,0.790615,0.023485,0.007289),
+vec4(0.050509,0.963829,0.426530,0.011814),
+vec4(0.012906,1.290176,0.229876,0.016581),
+vec4(0.150112,0.536526,0.495367,0.017666),
+vec4(-0.386679,1.147083,-0.072142,0.005472),
+vec4(0.300676,0.355916,-0.216848,0.014858),
+vec4(-0.044326,0.943264,-0.340002,0.009938),
+vec4(-0.239270,0.676142,-0.399894,0.015720),
+vec4(-0.422291,0.698182,-0.112968,0.005077),
+vec4(0.161519,1.178266,0.159758,0.010476),
+vec4(-0.161279,1.023859,-0.468434,0.014348),
+vec4(0.199805,0.773701,0.316141,0.016068),
+vec4(0.261480,1.020433,0.206794,0.017580),
+vec4(-0.095618,0.310233,-0.261847,0.013806),
+vec4(0.111801,0.520597,-0.403043,0.012795),
+vec4(-0.272360,1.260345,-0.213834,0.005235),
+vec4(0.105965,1.013945,0.524690,0.010654),
+vec4(-0.345842,0.125708,0.256705,0.011005),
+vec4(-0.442588,0.625087,-0.261127,0.012675),
+vec4(-0.475225,0.211028,-0.221372,0.007544),
+vec4(-0.321962,0.412291,-0.261542,0.005755),
+vec4(-0.197269,0.224530,0.240943,0.010625),
+vec4(0.000340,0.406324,0.266141,0.009326),
+vec4(0.065249,0.461930,-0.484123,0.010583),
+vec4(-0.425171,0.523900,0.302451,0.011941),
+vec4(0.218507,0.893010,0.157550,0.017059),
+vec4(-0.234219,1.300696,-0.157578,0.014240),
+vec4(-0.018489,1.256364,0.138008,0.006249),
+vec4(0.295506,0.189827,0.300410,0.009982),
+vec4(0.294560,1.100900,-0.382249,0.005652),
+vec4(0.145486,0.839046,0.343403,0.015163),
+vec4(-0.216466,0.304288,-0.290959,0.006358),
+vec4(0.432562,0.721943,-0.079977,0.016963),
+vec4(-0.171406,0.807853,-0.427803,0.016506),
+vec4(-0.193176,1.249934,0.428442,0.012698),
+vec4(-0.236015,1.260199,0.096679,0.010582),
+vec4(0.425578,1.278988,-0.166769,0.011229),
+vec4(-0.039219,0.445463,-0.008020,0.010716),
+vec4(-0.304189,0.283758,-0.191992,0.008053),
+vec4(-0.118398,1.067044,-0.298684,0.018770),
+vec4(-0.443564,0.790090,0.281640,0.008099),
+vec4(-0.291122,1.178540,-0.141266,0.014080),
+vec4(0.328709,0.132105,-0.360265,0.010443),
+vec4(0.052871,1.225661,-0.023527,0.006254),
+vec4(-0.138666,1.086662,0.170511,0.005839),
+vec4(-0.034018,1.299736,0.025496,0.017475),
+vec4(-0.406676,0.494909,-0.119589,0.015877),
+vec4(-0.172145,1.051567,-0.306098,0.006472),
+vec4(-0.284838,1.124064,-0.339947,0.017291),
+vec4(-0.120052,1.272328,0.094238,0.017609),
+vec4(-0.360837,1.242389,-0.355126,0.009799),
+vec4(0.109902,1.002167,0.216719,0.015917),
+vec4(0.135088,0.285099,-0.342777,0.013127),
+vec4(-0.264686,0.980418,0.145752,0.016239),
+vec4(0.254305,0.887734,0.294340,0.009622),
+vec4(-0.489129,0.167385,0.086696,0.006793),
+vec4(-0.420117,1.300322,-0.199869,0.017249),
+vec4(-0.270406,1.271927,0.238790,0.009420),
+vec4(-0.251413,1.096600,0.045717,0.006818),
+vec4(-0.380579,0.958518,0.385190,0.011142),
+vec4(-0.053708,1.185668,0.355018,0.007233),
+vec4(-0.278729,1.237323,0.083886,0.014525),
+vec4(0.230138,0.714859,0.402281,0.016785),
+vec4(-0.203698,0.815530,-0.021934,0.014113),
+vec4(-0.011065,0.960155,0.401532,0.011997),
+vec4(-0.474068,0.520637,-0.235215,0.018316),
+vec4(0.063799,0.817321,-0.441115,0.005897),
+vec4(0.387848,1.251706,-0.017696,0.013422),
+vec4(0.127957,1.018141,0.254935,0.005999),
+vec4(0.369186,0.755302,0.395663,0.013795),
+vec4(-0.154935,0.541521,-0.227221,0.018000),
+vec4(0.000446,0.117878,0.027561,0.009852),
+vec4(-0.199660,0.557558,0.208573,0.013874),
+vec4(0.136085,1.249038,0.472465,0.012829),
+vec4(0.046083,1.307501,0.273259,0.006555),
+vec4(-0.174895,1.048461,-0.165867,0.007248),
+vec4(-0.086835,0.401412,0.214369,0.007638),
+vec4(-0.049606,0.999996,-0.414856,0.005383),
+vec4(-0.101370,0.364723,-0.332310,0.006626),
+vec4(0.303738,1.249536,-0.470591,0.007129),
+vec4(0.219903,0.913944,-0.279919,0.011974),
+vec4(0.299219,1.115730,0.264018,0.006751),
+vec4(-0.198065,0.950915,-0.018255,0.016649),
+vec4(-0.124986,0.300739,0.295594,0.010224),
+vec4(-0.132529,0.890907,-0.429998,0.005162),
+vec4(0.253676,0.983667,0.012821,0.015829),
+vec4(-0.250761,0.143130,0.425660,0.014652),
+vec4(0.415481,0.989742,-0.262135,0.008621),
+vec4(-0.019035,0.303144,0.406429,0.016621),
+vec4(-0.274249,0.704960,0.419319,0.010514),
+vec4(0.090196,1.121412,-0.314751,0.009165),
+vec4(0.158216,1.040466,0.031293,0.011433),
+vec4(-0.208238,1.182214,-0.517388,0.010422),
+vec4(0.328068,1.178469,-0.336086,0.017511),
+vec4(0.519275,0.545688,0.040851,0.017195),
+vec4(-0.153615,1.249411,0.371449,0.012926),
+vec4(-0.209875,0.232339,0.089908,0.015693),
+vec4(0.136951,0.711967,0.431769,0.005606),
+vec4(0.130093,1.292893,-0.306812,0.006008),
+vec4(-0.164488,0.522469,-0.021947,0.013448),
+vec4(0.149638,1.131209,-0.329891,0.017638),
+vec4(-0.338631,0.177770,-0.347547,0.017432),
+vec4(-0.421951,0.405851,0.140652,0.012409),
+vec4(-0.522046,1.087155,0.167249,0.018250),
+vec4(0.194718,1.050259,0.331847,0.006114),
+vec4(-0.032089,0.138323,0.073236,0.010099),
+vec4(-0.011785,1.218055,-0.039834,0.005775),
+vec4(0.452543,0.340903,-0.278223,0.014387),
+vec4(-0.429539,0.706203,0.152141,0.007594),
+vec4(0.460350,0.302524,0.185312,0.016693),
+vec4(0.449035,1.309123,0.293545,0.006202),
+vec4(-0.094696,0.898822,0.370434,0.010925),
+vec4(-0.001745,0.797287,0.165163,0.018029),
+vec4(-0.456195,1.063270,0.017836,0.006813),
+vec4(-0.465475,0.521126,0.049981,0.011986),
+vec4(0.299228,0.508221,-0.285463,0.018111),
+vec4(0.095340,1.252961,-0.231318,0.008056),
+vec4(0.037834,1.031627,-0.498276,0.009134),
+vec4(0.113613,1.041020,0.046554,0.009627),
+vec4(-0.466008,1.305510,-0.039297,0.012466),
+vec4(-0.014137,0.932015,0.303538,0.006417),
+vec4(0.014840,0.178278,-0.153419,0.006815),
+vec4(-0.532382,0.378575,0.054615,0.013908),
+vec4(0.409134,0.168078,0.221749,0.017340),
+vec4(-0.114362,0.850051,0.072708,0.006837),
+vec4(0.377693,1.302420,0.021582,0.012581),
+vec4(0.197327,0.717986,0.169147,0.008967),
+vec4(0.385610,1.185939,0.068918,0.014988),
+vec4(0.212914,1.293087,-0.019317,0.005600),
+vec4(-0.362704,0.931640,0.383329,0.008606),
+vec4(-0.510056,1.192175,0.235210,0.009404),
+vec4(0.121633,1.264549,-0.270854,0.016437),
+vec4(0.026754,1.044084,0.438366,0.014801),
+vec4(0.357118,1.113577,-0.001412,0.015465),
+vec4(-0.104791,0.870838,-0.335039,0.008369),
+vec4(-0.049245,0.729031,-0.193926,0.007835),
+vec4(0.526330,0.302755,0.058750,0.011954),
+vec4(-0.085754,0.715013,0.183377,0.018488),
+vec4(0.346547,1.297752,-0.384561,0.012392),
+vec4(0.325373,1.270989,0.264429,0.017730),
+vec4(0.383675,0.835997,0.020534,0.014033),
+vec4(-0.417269,1.025365,0.076163,0.014279),
+vec4(0.157755,1.254450,0.165214,0.007436),
+vec4(0.202086,0.851822,-0.263239,0.012777),
+vec4(0.238702,0.806395,0.290448,0.014180),
+vec4(0.391936,0.211577,-0.164791,0.011041),
+vec4(0.124600,0.133958,0.202341,0.014383),
+vec4(-0.456959,1.220080,0.078938,0.009267),
+vec4(-0.041797,1.098484,-0.169526,0.005138),
+vec4(-0.295045,0.871594,0.350234,0.015673),
+vec4(0.428282,0.383085,0.023948,0.009695),
+vec4(0.298554,0.352751,-0.301530,0.017582),
+vec4(0.170531,0.452305,0.259498,0.017894),
+vec4(-0.349379,1.297347,-0.085325,0.008104),
+vec4(0.037199,0.894944,-0.266159,0.012371),
+vec4(-0.268241,0.402903,-0.241297,0.014910),
+vec4(0.235466,1.076298,0.259012,0.013620),
+vec4(-0.306805,0.696675,0.468637,0.010501),
+vec4(0.098306,1.034302,0.146037,0.007846),
+vec4(0.323252,0.635930,0.072530,0.010952),
+vec4(-0.201440,1.106504,-0.292082,0.015479),
+vec4(0.494816,0.905718,-0.093806,0.008603),
+vec4(-0.063589,0.736236,0.004450,0.008851),
+vec4(0.327317,0.858759,0.177636,0.009766));
+const float R=.62, I=.598, H=1.66, top=1.38, base=.073;
+float t,cream,level;
+float sq(float x){return x*x;}
+float g(float x){return exp(-x*x);}
+float band(float x,float r,float w){return 1.-smoothstep(r-w,r+w,abs(x));}
+float fr(float a,float f){float b=1.-clamp(a,0.,1.);return f+(1.-f)*sq(sq(b))*b;}
+float grain(vec2 p){
+ vec3 a=fract(p.xyx*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);
 }
-
-vec3 hash31(float p) {
-    vec3 p3 = fract(vec3(p) * vec3(0.1031, 0.1030, 0.0973));
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.xxy + p3.yzz) * p3.zyx);
+vec2 roots(vec3 o,vec3 d,float r){
+ float a=max(dot(d.xz,d.xz),.000001), b=dot(o.xz,d.xz);
+ float disc=b*b-a*(dot(o.xz,o.xz)-r*r);
+ if(disc<0.)return vec2(99.,-99.);
+ return (-b+vec2(-1,1)*sqrt(disc))/a;
 }
-
-float hash21(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+vec3 normal(vec3 p){return normalize(vec3(p.x,0,p.z));}
+vec3 studio(vec3 d){
+ vec3 c=vec3(.008,.016,.024)+vec3(.15,.24,.28)*smoothstep(-.65,.84,d.y);
+ float a=atan(d.x,d.z+.00001);
+ float box=band(a+(uLightMode==2?1.61:1.09),.155,.022)*band(d.y-.32,.52,.06);
+ float rim=band(a-2.22,.075,.017)*band(d.y-.18,.81,.09);
+ c+=vec3(.82,.94,1.)*(box*4.+rim*6.+g((a+1.34)/.024)*1.3);
+ c+=vec3(1,.95,.82)*smoothstep(.77,.8,d.y)*3.;
+ return c;
 }
-
-float vnoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(hash21(i + vec2(0.0, 0.0)), hash21(i + vec2(1.0, 0.0)), u.x),
-        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-        u.y
-    );
+vec3 field(vec3 d,vec3 p){
+ float x=d.x+.14*p.x, y=d.y+.22*(p.y-.78);
+ float panel=g((x+.12)/.53)*g((y+.04)/.47);
+ vec3 c=vec3(.018,.043,.061)+vec3(.18,.31,.36)*panel*(uLightMode==3?3.:uLightMode==2?.45:1.);
+ c+=vec3(.48,.77,.91)*band(x-.53,.052,.023)*g(y/.6);
+ c*=.16+.84*smoothstep(-.24,.11,y+.13*x);
+ c+=vec3(.38,.52,.55)*g((x+.24)/.125)*g((y-.11)/.4);
+ c+=vec3(.36,.53,.68)*g((y+.35-.18*x)/.095);
+ c*=1.-.85*band(x-.36,.09,.047);
+ return mix(c,studio(d),smoothstep(-.25,.12,d.z));
 }
-
-float smin(float a, float b, float k) {
-    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) - k * h * (1.0 - h);
+vec3 bench(vec3 p){
+ vec2 q=p.xz;
+ float r=length(q);
+ vec2 dir=normalize(vec2(1.,uLightMode==3?.9:.49));
+ float a=dot(dir,q),b=dot(dir,vec2(-q.y,q.x));
+ float shadow=smoothstep(.0,.55,a)*band(b,.59,.13+.12*abs(a))*g((a-.62)/1.7);
+ float v=g((q.x+.68)/1.78)*g((q.y+1.7)/3.);
+ vec3 c=vec3(.009,.022,.035)+vec3(.085,.155,.18)*v;
+ c*=1.-.79*shadow;
+ c*=.21+.79*smoothstep(.57,.81,r);
+ float focus=g((a-1.05)/.49);
+ float arc=abs(b)-.48*sq(a-1.24)-.027;
+ c+=vec3(.08,.16,.2)*g((r-.63)/.07)*g((q.x-.24)/.36);
+ c+=vec3(.17,.24,.29)*g((q.x-.54)/(.016+.054*abs(q.y-.35)))*g((q.y-.61)/.82);
+ c*=1.-.38*band(q.x,.62,.085)*smoothstep(.3,.7,q.y);
+ c+=vec3(1,.63,.19)*focus*(.17*g(b/.26)+.41*g(arc/(.017+.06*abs(a-1.24)))+.13*g(arc/.086))*smoothstep(.56,.82,r);
+ c+=vec3(.19,.31,.35)*g((r-.66)/.028)*g((q.x+.37)/.21);
+ return c*(.96+.08*grain(floor(q*390.)));
 }
-
-float fresnelSchlick(float cosTheta, float f0) {
-    float m = clamp(1.0 - cosTheta, 0.0, 1.0);
-    float m2 = m * m;
-    return f0 + (1.0 - f0) * (m2 * m2 * m);
+// Oscillatory twist with counterflow on opposite sides of the column.
+vec4 drop(int i){
+ vec4 s=seeds[i];
+ float a=.23*sin(t+1.42*s.y);
+ s.xz=mat2(cos(a),sin(a),-sin(a),cos(a))*s.xz;
+ s.y+=.116*(s.x*cos(t)+s.z*sin(t))*sin(2.48*(s.y-.08));
+ s.y=mix(s.y,1.299,.48*cream);
+ s.w*=1.-.75*cream;
+ return s;
 }
-
-// ============================================================================
-// Lighting Rig Configuration
-// ============================================================================
-
-vec3 getKeyDir() {
-    if (uLightMode == 2) return normalize(vec3(-0.91, 0.21, 0.36)); // Grazing
-    if (uLightMode == 3) return normalize(vec3(-0.22, 0.42, -0.88)); // Backlit
-    if (uLightMode == 1) return normalize(vec3(-0.68, 0.62, 0.39)); // Pure neutral
-    return normalize(vec3(-0.72, 0.56, 0.41));                      // Hero
+vec3 water(vec3 o,vec3 d){
+ vec3 sum=vec3(0),w=vec3(1);
+ for(int pass=0;pass<4;pass++){
+  float end=roots(o,d,I).y;
+  float floorT=(d.y<-.0001)?(base-o.y)/d.y:99.;
+  float capT=d.y>.0001?(level-o.y)/d.y:99.;
+  float hit=min(end,min(floorT,capT));
+  vec4 ball=vec4(0);
+  if(pass<3)for(int i=0;i<count;i++){
+   vec4 s=drop(i);
+   vec3 v=s.xyz-o;
+   float l=dot(v,d);
+   vec3 h=v-l*d;
+   float k=s.w*s.w-dot(h,h);
+   if(k>0. && l>0. && l-sqrt(k)<hit){hit=l-sqrt(k);ball=s;}
+  }
+  vec3 p=o+hit*d;
+  w*=exp(-vec3(.21,.078,.046)*max(0.,hit));
+  if(ball.w==0.){
+   if(hit==floorT)return sum+w*(bench(p)*.55+vec3(.07,.135,.16)*(.28+g((length(p.xz)-.53)/.04))
+     +field(reflect(d,vec3(0,1,0)),p)*.43
+     +vec3(.47,.31,.093)*g((p.x-.27)/.186)*g((p.z+.12)/.36));
+   if(hit==capT)return sum+w*vec3(.83,.39,.032);
+   vec3 n=normal(p);
+   vec3 outD=refract(d,-n,1.333);
+   vec3 back=dot(outD,outD)<.1?studio(reflect(d,n)):field(outD,p);
+   return sum+w*mix(back,studio(reflect(d,n)),fr(dot(n,d),.035));
+  }
+  vec3 n=normalize(p-ball.xyz);
+  float f=fr(-dot(n,d),.003);
+  vec3 r=reflect(d,n);
+  vec3 inside=refract(d,n,1.333/1.47);
+  float path=-2.*ball.w*dot(n,inside);
+  o=p+inside*path;
+  vec3 exitN=normalize(o-ball.xyz);
+  vec3 next=refract(inside,-exitN,1.47/1.333);
+  vec3 tr=exp(-vec3(1.6,10.,46.)*path);
+  float glint=g(length(r-normalize(vec3(-.67,.69,.35)))/.145);
+  sum+=w*(studio(r)*(f+.008)+vec3(1,.97,.85)*glint*1.18+
+       tr*vec3(1,.58,.09)*(.085+2.55*g((n.y+.79)/.089)*g((n.x-.26)/.39)));
+  w*=tr*(1.-f)*(1.-.8*g((dot(-d,n)-.35)/.15));
+  sum+=w*vec3(1.,.53,.05)*g((n.y+.47)/.32)*.39;
+  d=dot(next,next)<.1?reflect(inside,exitN):normalize(next);
+  o+=d*.0001;
+ }
+ return sum;
 }
-
-vec3 getKeyColor() {
-    if (uLightMode == 1) return vec3(1.00, 1.00, 1.00);
-    if (uLightMode == 2) return vec3(1.06, 0.98, 0.89);
-    if (uLightMode == 3) return vec3(1.04, 1.01, 0.96);
-    return vec3(1.04, 0.99, 0.93);
+vec3 render(vec2 uv){
+ bool macro=uCamMode==1;
+ vec3 eye=macro?vec3(.07,1.65,3.6):vec3(0,1.96,5.65);
+ vec3 forward=normalize(vec3(0,macro?1.01:.806,0)-eye);
+ vec3 right=normalize(cross(forward,vec3(0,1,0)));
+ vec3 d=normalize(forward*(macro?4.15:2.68)+uv.x*right+uv.y*cross(right,forward));
+ vec2 ab=roots(eye,d,R);
+ vec3 p=eye+ab.x*d,q=eye+ab.y*d;
+ vec3 c=bench(eye-eye.y*d/min(d.y,-.001));
+ if(ab.x<ab.y && p.y>0. && q.y<H){
+  bool rear=p.y>H;
+  if(rear)p=q;
+  vec3 n=normal(p)*(rear?-1.:1.);
+  float cosI=max(0.,-dot(n,d));
+  vec3 refl=studio(reflect(d,n))* (.25+.75*g((p.y-1.45)/.6));
+  refl+=vec3(.35,.65,.86)*g((cosI-.26)/.055);
+  refl+=vec3(.65,.84,.91)*g((cosI-.17)/.025)*3.;
+  vec3 glass=refract(d,n,1./1.474);
+  vec3 e=p+glass*roots(p,glass,I).x;
+  vec3 b=bench(eye-eye.y*d/min(d.y,-.001));
+  if(!rear && e.y<top){
+   vec3 dn=refract(glass,normal(e),1.474/1.333);
+   if(e.y<base){
+    float h=e.y/base;
+    b=mix(vec3(.013,.029,.033),field(d,p),.34*g((h-.55)/.31)+.87*g((h-.17)/.064));
+    b+=studio(reflect(d,normalize(n+vec3(0,1.-h*2.,0))))*.18;
+   }else if(e.y<level)b=water(e,dn);
+   else {
+    float path=min(roots(e,glass,I).y,(level-e.y)/min(glass.y,-.001));
+    float h=(e.y-level)/(top-level);
+    h+=.034*sin(p.x*9.+t)*sin(h*3.14159);
+    b=vec3(1.43,.91,.12)*exp(-vec3(1.1,3.6,18.)*path)*(.36+g((p.x+.21)/.23)+.6*g((p.x-.45)/.06));
+    b+=vec3(.39,.165,.004)*g((h-.34)/.28)+vec3(1,.72,.23)*g((h-.14)/.06);
+    b*=.4+.6*smoothstep(.02,.15,h);
+   }
+  }else{
+   b*=.86;
+   b+=.046*studio(reflect(d,normal(q)));
+   if(!rear && q.y<top){
+    vec3 s=eye+d*((top-eye.y)/d.y);
+    float edge=length(s.xz);
+    vec2 axis=vec2(cos(t),sin(t));
+    float phase=dot(s.xz,axis)*10.;
+    float slope=.024*cos(phase)*(1.-smoothstep(.39,.62,edge));
+    vec3 m=normalize(vec3(-s.x*.62*exp(42.*(edge-R)),1.,-s.z*.62*exp(42.*(edge-R))));
+    m=normalize(m+vec3(axis.x,0,axis.y)*slope);
+    b=mix(vec3(.69,.32,.018)*(.22+.75*g((s.x+.18)/.23)),field(reflect(d,m),s)*(.12+.75*g((s.x+.14)/.23))+studio(reflect(d,m))*.24+vec3(1,.8,.44)*g((reflect(d,m).y-.164)/.036)*g((s.x-.32)/.16),fr(abs(dot(d,m)),.037));
+    b+=vec3(1,.68,.23)*g((edge-.594)/.005)*(.12+g((s.x-.29)/.14));
+    b+=vec3(1,.8,.4)*g((edge-.575)/.012)*g((s.x+.34)/.13);
+   }
+  }
+  b*=.13+.87*smoothstep(.16,.49,cosI);
+  c=mix(b,refl,fr(cosI,.035));
+  if(!rear){
+   float ang=atan(p.x,p.z);
+   float j=(p.y-base)/.112;
+   float i=floor(j+.5);
+   float w=mod(i,5.)==0.?.146:.069;
+   float mark=band(j-i,.017,.012)*band(ang+.82-w,w,.006)*step(1.,i)*step(i,12.);
+   c=mix(c,vec3(1.3),mark*.74);
+  }
+ }
+ // Circular section of the rolled lip
+ float l=max(0.,(H+.026-eye.y)/min(-.0001,d.y));
+ for(int j=0;j<144;j++){
+  vec3 s=eye+l*d;
+  if(s.y<H-.03)break;
+  vec2 h=vec2(length(s.xz)-.626,s.y-H);
+  float dist=length(h)-.025;
+  if(dist<.00008){
+   vec3 n=normalize(normal(s)*h.x+vec3(0,h.y,0));
+   c=studio(reflect(d,n))*.62+field(refract(d,n,1./1.474),s)*.21+vec3(.22,.34,.38)*g((h.y+.019)/.002);
+   break;
+  }
+  l+=dist;
+ }
+ return c;
 }
-
-vec3 getStudioEnv(vec3 rd) {
-    float y = rd.y;
-    vec3 col;
-
-    // Base studio cyclorama gradient (rich dark-to-mid studio sweep so clear glass & gold droplets pop)
-    if (uLightMode == 1) {
-        col = mix(vec3(0.10), vec3(0.56), smoothstep(-0.15, 0.85, y));
-    } else if (uLightMode == 2) {
-        col = mix(vec3(0.05, 0.055, 0.065), vec3(0.30, 0.32, 0.36), smoothstep(-0.2, 0.85, y));
-    } else if (uLightMode == 3) {
-        col = mix(vec3(0.06, 0.065, 0.075), vec3(0.34, 0.37, 0.41), smoothstep(-0.2, 0.85, y));
-    } else {
-        col = mix(vec3(0.08, 0.085, 0.095), vec3(0.50, 0.53, 0.58), smoothstep(-0.18, 0.85, y));
-    }
-
-    // Overhead softbox scrim
-    float topScrim = smoothstep(0.62, 0.92, y) * smoothstep(0.88, 0.25, length(rd.xz));
-    vec3 scrimTint = (uLightMode == 1) ? vec3(1.0) : vec3(0.97, 0.98, 1.02);
-    col += scrimTint * topScrim * (uLightMode == 2 ? 0.55 : 0.95);
-
-    // Primary key softbox (left)
-    vec3 keyDir = getKeyDir();
-    float keyBox = smoothstep(0.76, 0.96, dot(rd, keyDir));
-    float keyStrength = (uLightMode == 2) ? 2.8 : (uLightMode == 3 ? 1.4 : 2.1);
-    col += getKeyColor() * keyBox * keyStrength;
-
-    // Tall laboratory strip-box on right (gives crisp vertical highlight on glass)
-    float rightStrip = smoothstep(0.86, 0.97, dot(normalize(vec3(rd.x, 0.0, rd.z)), normalize(vec3(0.92, 0.0, -0.39))))
-                     * smoothstep(-0.08, 0.18, y) * smoothstep(0.82, 0.52, y);
-    vec3 rimTint = (uLightMode == 1) ? vec3(1.0) : vec3(0.94, 0.97, 1.03);
-    col += rimTint * rightStrip * (uLightMode == 2 ? 1.55 : 1.95);
-
-    // Tall left fill strip-box for symmetry in hero & neutral modes
-    float leftStrip = smoothstep(0.88, 0.98, dot(normalize(vec3(rd.x, 0.0, rd.z)), normalize(vec3(-0.88, 0.0, 0.47))))
-                    * smoothstep(-0.05, 0.22, y) * smoothstep(0.78, 0.45, y);
-    col += getKeyColor() * leftStrip * (uLightMode == 2 ? 2.2 : 1.15);
-
-    // Backlit transillumination lightbox
-    if (uLightMode == 3) {
-        float backPanel = smoothstep(0.58, 0.92, dot(rd, normalize(vec3(0.0, 0.16, -1.0))));
-        float backCore = smoothstep(0.82, 0.98, dot(rd, normalize(vec3(0.0, 0.14, -1.0))));
-        col += vec3(1.05, 1.02, 0.96) * (backPanel * 1.85 + backCore * 1.15);
-    }
-
-    // Negative-fill flags (dark studio cards flanking the beaker so clear glass edges pop)
-    float negFlagL = smoothstep(0.88, 0.96, dot(normalize(vec3(rd.x, 0.0, rd.z)), normalize(vec3(-0.98, 0.0, -0.18))))
-                   * smoothstep(-0.25, 0.05, y) * smoothstep(0.68, 0.38, y);
-    float negFlagR = smoothstep(0.88, 0.96, dot(normalize(vec3(rd.x, 0.0, rd.z)), normalize(vec3(0.97, 0.0, 0.24))))
-                   * smoothstep(-0.25, 0.05, y) * smoothstep(0.68, 0.38, y);
-    float negMask = clamp(negFlagL + negFlagR, 0.0, 1.0);
-    col = mix(col, col * 0.05 + vec3(0.008), negMask * 0.92);
-
-    // Lower studio bench bounce reflection
-    if (y < 0.0) {
-        vec3 floorCol = (uLightMode == 1) ? vec3(0.10) : vec3(0.09, 0.095, 0.105);
-        col = mix(col, floorCol, smoothstep(0.0, -0.25, y));
-    }
-
-    return col;
-}
-
-// ============================================================================
-// Hero SDF: Clear Glass Laboratory Beaker (Outer Vessel + Rolled Rim)
-// ============================================================================
-
-float sdCappedCylinder(vec3 p, float r, float h) {
-    vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-
-float mapHero(vec3 p) {
-    // Main outer borosilicate cylinder, grounded cleanly at y = 0.0
-    float halfH = H_BEAKER * 0.5;
-    float bevel = 0.022;
-    vec3 q = p - vec3(0.0, halfH, 0.0);
-    float dOuter = sdCappedCylinder(q, R_OUT - bevel, halfH - bevel) - bevel;
-
-    // Subtle flared / rolled laboratory pouring rim at top (y = H_BEAKER)
-    float rXZ = length(p.xz);
-    vec2 rimP = vec2(rXZ - (R_OUT + 0.012), p.y - (H_BEAKER - 0.014));
-    float dRim = length(rimP) - 0.026;
-
-    // Inner hollow cavity above the liquid/glass base (open top of beaker)
-    float dBody = smin(dOuter, dRim, 0.018);
-
-    // Carve the open top cavity down to the liquid surface so the beaker has a real hollow rim
-    float cavityTopY = Y_LIQ_TOP;
-    float cavityHalfH = (H_BEAKER - cavityTopY + 0.18) * 0.5;
-    vec3 cq = p - vec3(0.0, cavityTopY + cavityHalfH, 0.0);
-    float dCavity = sdCappedCylinder(cq, R_IN, cavityHalfH);
-
-    // Keep the liquid meniscus body solid below Y_LIQ_TOP, hollow above
-    float meniscusLift = 0.024 * pow(clamp(rXZ / R_IN, 0.0, 1.0), 4.0);
-    float dOpenTop = max(dCavity, -(p.y - (Y_LIQ_TOP + meniscusLift)));
-
-    return max(dBody, -dOpenTop);
-}
-
-// Unit-weight tetrahedral normals (QA rule #1)
-vec3 calcNormal(vec3 p) {
-    const float e = 0.0008;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapHero(p + k.xyy * e) +
-        k.yyx * mapHero(p + k.yyx * e) +
-        k.yxy * mapHero(p + k.yxy * e) +
-        k.xxx * mapHero(p + k.xxx * e)
-    );
-}
-
-// Clean hero-only soft shadow (QA rule #3: no ph, bias p+N*0.014, tMin=0.025, step max(h,0.015))
-float calcSoftShadow(vec3 ro, vec3 rd) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 48; i++) {
-        float h = mapHero(ro + rd * t);
-        res = min(res, 10.0 * h / t);
-        t += max(h, 0.015);
-        if (res < 0.002 || t > 4.6) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-// ============================================================================
-// Polydisperse 3D Oil-in-Water Emulsion Droplets & Creamed Top Layer
-// ============================================================================
-
-float getOilLayerThickness() {
-    // uOpen 0..1 coalesces fine droplets into a thicker creamed golden top layer
-    return mix(0.036, 0.255, smoothstep(0.0, 1.0, clamp(uOpen, 0.0, 1.0)));
-}
-
-float getMeniscusHeight(float r) {
-    float rn = clamp(r / R_IN, 0.0, 1.0);
-    return Y_LIQ_TOP + 0.024 * rn * rn * rn * rn;
-}
-
-float getOilInterfaceY(vec2 xz) {
-    float oilThick = getOilLayerThickness();
-    float baseInt = Y_LIQ_TOP - oilThick;
-    // Gentle coalescing undulations along the underside of the creamed oil phase
-    float r = length(xz);
-    float ripple = (sin(xz.x * 9.5 + uTime * 0.7) * cos(xz.y * 9.0 - uTime * 0.6) * 0.007
-                  + sin(r * 16.0 - uTime * 0.9) * 0.004) * mix(0.6, 1.35, clamp(uOpen, 0.0, 1.0));
-    float edgeCurve = 0.012 * pow(clamp(r / R_IN, 0.0, 1.0), 3.0);
-    return baseInt + ripple + edgeCurve;
-}
-
-// Deterministic droplet generator (44 polydisperse spheres inside the water column)
-const int NUM_DROPLETS = 44;
-
-vec4 getDroplet(int idx) {
-    float fi = float(idx);
-    vec3 h = hash31(fi * 17.31 + 3.7);
-    vec3 h2 = hash31(fi * 43.17 + 11.9);
-
-    // Polydisperse radius distribution: many fine droplets, several medium, a few large buoyant globes
-    float rPow = pow(h.x, 1.85);
-    float rad = mix(0.022, 0.094, rPow);
-
-    float openVal = clamp(uOpen, 0.0, 1.0);
-    float oilThick = getOilLayerThickness();
-    float yMin = BASE_H + rad + 0.025;
-    float yInt = Y_LIQ_TOP - oilThick;
-
-    // Stokes-law creaming rise velocity proportional to r^2
-    float speed = 0.022 + 2.8 * rad * rad;
-    float phase = fract(h.y + uTime * speed * 0.35);
-
-    // As uOpen increases, droplets rise & crowd toward the creamed top layer
-    float creamedPhase = mix(phase, 1.0 - pow(1.0 - phase, 2.5), openVal * 0.85);
-    float y = mix(yMin, yInt + rad * 0.45, creamedPhase);
-
-    // Radial distribution using golden angle to prevent clumping while staying natural
-    float maxR = max(0.04, R_IN - rad - 0.028);
-    float radialFrac = sqrt(clamp(0.06 + 0.90 * h.z, 0.0, 0.98));
-    float angle = fi * 2.3999632 + h2.x * 0.85 + sin(uTime * 0.32 + fi) * 0.04;
-    float driftX = sin(uTime * (0.45 + h2.y * 0.4) + fi * 1.7) * 0.014;
-    float driftZ = cos(uTime * (0.38 + h2.z * 0.4) + fi * 2.3) * 0.014;
-
-    vec2 posXZ = vec2(cos(angle), sin(angle)) * (radialFrac * maxR) + vec2(driftX, driftZ);
-    float rNow = length(posXZ);
-    if (rNow > maxR) posXZ *= maxR / rNow;
-
-    // Coalescence: fine droplets shrink/merge into the creamed golden layer as uOpen rises,
-    // and droplets entering the oil cap smoothly dissolve into it; bottom fade-in prevents wrap pops.
-    float bottomFade = smoothstep(yMin - 0.01, yMin + 0.09, y);
-    float topMerge = 1.0 - smoothstep(yInt - rad * 0.45, yInt + rad * 0.42, y);
-    float fineCoalesce = mix(1.0, smoothstep(0.028, 0.068, rad), openVal * 0.78);
-    // Slight Ostwald ripening / growth of surviving droplets as they coalesce
-    float grow = 1.0 + openVal * 0.18 * smoothstep(0.045, 0.085, rad);
-
-    float finalRad = rad * grow * bottomFade * topMerge * fineCoalesce;
-    return vec4(posXZ.x, y, posXZ.y, finalRad);
-}
-
-// Analytic ray-sphere intersection (returns near t, or -1.0 if miss)
-float intersectSphere(vec3 ro, vec3 rd, vec3 center, float radius) {
-    vec3 oc = ro - center;
-    float b = dot(oc, rd);
-    float c = dot(oc, oc) - radius * radius;
-    float disc = b * b - c;
-    if (disc < 0.0) return -1.0;
-    float s = sqrt(disc);
-    float t0 = -b - s;
-    if (t0 > 0.001) return t0;
-    return -1.0;
-}
-
-// Analytic ray-cylinder exit distance for inner water cylinder (r = R_IN, y in [BASE_H, Y_LIQ_TOP + 0.03])
-float intersectInnerCylinderExit(vec3 ro, vec3 rd) {
-    float tExit = 10.0;
-
-    // Side wall x^2 + z^2 = R_IN^2
-    float a = dot(rd.xz, rd.xz);
-    if (a > 1e-6) {
-        float b = dot(ro.xz, rd.xz);
-        float c = dot(ro.xz, ro.xz) - R_IN * R_IN;
-        float disc = b * b - a * c;
-        if (disc > 0.0) {
-            float tSide = (-b + sqrt(disc)) / a;
-            if (tSide > 0.001) tExit = min(tExit, tSide);
-        }
-    }
-
-    // Bottom plane y = BASE_H
-    if (rd.y < -1e-5) {
-        float tBot = (BASE_H - ro.y) / rd.y;
-        if (tBot > 0.001) tExit = min(tExit, tBot);
-    }
-
-    // Top plane y = Y_LIQ_TOP + 0.026
-    if (rd.y > 1e-5) {
-        float tTop = (Y_LIQ_TOP + 0.026 - ro.y) / rd.y;
-        if (tTop > 0.001) tExit = min(tExit, tTop);
-    }
-
-    return max(tExit, 0.001);
-}
-
-// Evaluate golden-amber olive oil absorption (Beer-Lambert)
-vec3 oilTransmittance(float dist) {
-    // Rich extra-virgin olive oil spectral absorption (transmits warm gold/amber, absorbs blue)
-    vec3 sigma = (uLightMode == 1)
-        ? vec3(1.45, 3.10, 9.80)
-        : vec3(1.15, 3.35, 13.20);
-    return exp(-sigma * dist);
-}
-
-// Evaluate clear laboratory water absorption
-vec3 waterTransmittance(float dist) {
-    vec3 sigma = (uLightMode == 1)
-        ? vec3(0.05, 0.05, 0.05)
-        : vec3(0.11, 0.045, 0.032);
-    return exp(-sigma * dist);
-}
-
-// ============================================================================
-// Internal Emulsion Volume Ray Tracer (Water + Oil Droplets + Creamed Cap)
-// ============================================================================
-
-vec3 traceEmulsionVolume(vec3 ro, vec3 rd) {
-    vec3 accum = vec3(0.0);
-    vec3 throughput = vec3(1.0);
-    vec3 keyDir = getKeyDir();
-    vec3 keyCol = getKeyColor();
-
-    vec3 curRo = ro;
-    vec3 curRd = rd;
-
-    // Trace up to 3 refractive droplet interactions front-to-back
-    for (int bounce = 0; bounce < 3; bounce++) {
-        float tExit = intersectInnerCylinderExit(curRo, curRd);
-
-        // Find nearest oil droplet along curRo + curRd * t
-        float tBest = tExit;
-        int hitIdx = -1;
-        vec4 hitDrop = vec4(0.0);
-
-        for (int i = 0; i < NUM_DROPLETS; i++) {
-            vec4 d = getDroplet(i);
-            if (d.w < 0.006) continue;
-            float tHit = intersectSphere(curRo, curRd, d.xyz, d.w);
-            if (tHit > 0.001 && tHit < tBest) {
-                tBest = tHit;
-                hitIdx = i;
-                hitDrop = d;
-            }
-        }
-
-        // Accumulate water & creamed oil cap absorption along segment [0, tBest]
-        vec3 segStart = curRo;
-        vec3 segEnd = curRo + curRd * tBest;
-        float segLen = tBest;
-
-        // Estimate fraction of segment inside the creamed golden top layer
-        float yIntMid = getOilInterfaceY(0.5 * (segStart.xz + segEnd.xz));
-        float yTopMid = getMeniscusHeight(length(0.5 * (segStart.xz + segEnd.xz)));
-        float yLo = min(segStart.y, segEnd.y);
-        float yHi = max(segStart.y, segEnd.y);
-        float oilFrac = 0.0;
-        if (yHi > yIntMid && yLo < yTopMid) {
-            float overlap = min(yHi, yTopMid) - max(yLo, yIntMid);
-            oilFrac = clamp(overlap / max(yHi - yLo, 0.001), 0.0, 1.0);
-            if (abs(yHi - yLo) < 0.002 && segStart.y > yIntMid && segStart.y < yTopMid) {
-                oilFrac = 1.0;
-            }
-        }
-
-        float oilDist = segLen * oilFrac;
-        float waterDist = segLen * (1.0 - oilFrac);
-
-        // Subtle golden internal glow in the creamed oil cap when lit
-        if (oilDist > 0.002) {
-            vec3 oilTrans = oilTransmittance(oilDist * 2.2);
-            vec3 oilScatter = (uLightMode == 1 ? vec3(0.85, 0.68, 0.25) : vec3(1.05, 0.72, 0.14))
-                            * (1.0 - oilTrans) * (0.18 + 0.22 * max(0.0, dot(curRd, -keyDir)));
-            accum += throughput * oilScatter;
-            throughput *= oilTrans;
-
-            // Crisp golden-white glint at the water-oil interface boundary
-            if ((segStart.y - yIntMid) * (segEnd.y - yIntMid) < 0.0) {
-                float tInt = clamp((yIntMid - segStart.y) / (segEnd.y - segStart.y), 0.0, 1.0);
-                vec3 pInt = mix(segStart, segEnd, tInt);
-                vec3 nInt = normalize(vec3(
-                    -cos(pInt.x * 9.5 + uTime * 0.7) * 0.06,
-                    sign(segStart.y - yIntMid),
-                    sin(pInt.z * 9.0 - uTime * 0.6) * 0.06
-                ));
-                float fInt = fresnelSchlick(abs(dot(curRd, nInt)), 0.015);
-                vec3 rInt = reflect(curRd, nInt);
-                accum += throughput * getStudioEnv(rInt) * fInt * vec3(1.05, 0.92, 0.62) * 0.85;
-            }
-        }
-
-        throughput *= waterTransmittance(waterDist);
-
-        if (hitIdx < 0) {
-            // Exited inner water cylinder -> refract out through back glass wall into studio
-            vec3 pOut = segEnd;
-            vec3 nOut;
-            if (pOut.y >= Y_LIQ_TOP + 0.022) {
-                nOut = vec3(0.0, 1.0, 0.0);
-            } else if (pOut.y <= BASE_H + 0.004) {
-                nOut = vec3(0.0, -1.0, 0.0);
-            } else {
-                nOut = normalize(vec3(pOut.x, 0.0, pOut.z));
-            }
-
-            // Meniscus bright silver-gold ring near inner wall at liquid top
-            float menDist = abs(pOut.y - getMeniscusHeight(length(pOut.xz)));
-            float menRing = exp(-menDist * 55.0) * smoothstep(R_IN * 0.72, R_IN, length(pOut.xz));
-            vec3 menCol = mix(vec3(0.95, 0.97, 1.0), vec3(1.12, 0.86, 0.36), 0.72);
-            accum += throughput * menCol * menRing * 0.55;
-
-            // Internal back-wall Fresnel reflection + exit refraction (water -> air via thin glass)
-            vec3 rdExit = refract(curRd, -nOut, IOR_WATER / 1.0);
-            float fBack = fresnelSchlick(abs(dot(curRd, nOut)), 0.035);
-            if (length(rdExit) < 0.001) {
-                // Total internal reflection off back cylinder wall
-                vec3 rTIR = reflect(curRd, -nOut);
-                accum += throughput * getStudioEnv(rTIR) * 0.85;
-            } else {
-                vec3 envBack = getStudioEnv(rdExit);
-                // If exiting through the glass base into the bench, pick up warm bench bounce
-                if (rdExit.y < -0.05) {
-                    vec3 benchBounce = (uLightMode == 1) ? vec3(0.42) : vec3(0.44, 0.39, 0.31);
-                    envBack = mix(envBack, benchBounce, smoothstep(-0.05, -0.45, rdExit.y));
-                }
-                vec3 rBack = reflect(curRd, -nOut);
-                accum += throughput * mix(envBack, getStudioEnv(rBack), fBack * 0.55);
-            }
-            break;
-        }
-
-        // ====================================================================
-        // Hit a 3D spherical olive-oil droplet (IOR 1.47 in water IOR 1.33)
-        // ====================================================================
-        vec3 pHit = curRo + curRd * tBest;
-        vec3 center = hitDrop.xyz;
-        float rad = hitDrop.w;
-        vec3 nFront = normalize(pHit - center);
-
-        float cosIn = clamp(dot(-curRd, nFront), 0.0, 1.0);
-        // External Fresnel at water-oil interface + optical grazing rim enhancement
-        float fExt = fresnelSchlick(cosIn, 0.012);
-        float rimRing = pow(1.0 - cosIn, 3.4);
-
-        // Specular highlight from key softbox & studio environment on droplet front
-        vec3 rExt = reflect(curRd, nFront);
-        vec3 envRefl = getStudioEnv(rExt);
-        vec3 hKey = normalize(keyDir - curRd);
-        float specKey = pow(max(dot(nFront, hKey), 0.0), 110.0) * 1.65;
-        vec3 rimDir = normalize(vec3(0.85, 0.35, -0.35));
-        vec3 hRim = normalize(rimDir - curRd);
-        float specRim = pow(max(dot(nFront, hRim), 0.0), 85.0) * 1.1;
-
-        // Crisp bright Fresnel rim ring characteristic of oil-in-water droplets
-        vec3 rimGold = (uLightMode == 1) ? vec3(1.00, 0.92, 0.72) : vec3(1.15, 0.95, 0.56);
-        accum += throughput * (envRefl * (fExt * 0.95 + rimRing * 0.42) + keyCol * specKey + rimGold * specRim * 0.65);
-
-        // Refract into the oil sphere (water 1.333 -> oil 1.470)
-        vec3 rdIn = refract(curRd, nFront, IOR_WATER / IOR_OIL);
-        if (length(rdIn) < 0.001) rdIn = curRd;
-        rdIn = normalize(rdIn);
-
-        // Exact analytic chord through the sphere
-        float chord = 2.0 * rad * max(0.0, dot(-rdIn, nFront));
-        vec3 pBack = pHit + rdIn * chord;
-        vec3 nBack = normalize(pBack - center);
-
-        // Golden-amber Beer-Lambert transmission through the oil sphere
-        // Scale optical depth slightly so even fine droplets read as rich amber gold
-        vec3 dropTrans = oilTransmittance(chord * 4.6 + 0.035);
-
-        // Internal grazing reflection / caustics inside the droplet
-        float cosBack = clamp(dot(rdIn, nBack), 0.0, 1.0);
-        float fBackInt = fresnelSchlick(cosBack, 0.018);
-        vec3 rdInternalTIR = reflect(rdIn, -nBack);
-        vec3 internalGlow = getStudioEnv(rdInternalTIR) * dropTrans * (0.28 + 0.95 * rimRing) * (0.35 + fBackInt);
-
-        // Warm backlit golden transmission boost (makes droplets glow like amber lenses)
-        float backLitBoost = (uLightMode == 3) ? 1.45 : 1.0;
-        vec3 goldenCaustic = vec3(1.12, 0.76, 0.16) * dropTrans * (0.22 + 0.55 * pow(1.0 - cosIn, 2.0)) * backLitBoost;
-        accum += throughput * (internalGlow * 0.65 + goldenCaustic * 0.35);
-
-        // Exit refraction (oil 1.470 -> water 1.333)
-        vec3 rdOut = refract(rdIn, -nBack, IOR_OIL / IOR_WATER);
-        if (length(rdOut) < 0.001) {
-            // Grazing total internal reflection inside droplet -> bright golden rim ring
-            accum += throughput * getStudioEnv(rdInternalTIR) * dropTrans * 1.15;
-            break;
-        }
-
-        throughput *= dropTrans * (1.0 - fExt * 0.65) * 0.96;
-        curRo = pBack + normalize(rdOut) * 0.002;
-        curRd = normalize(rdOut);
-
-        if (max(throughput.r, max(throughput.g, throughput.b)) < 0.02) break;
-    }
-
-    return accum;
-}
-
-// ============================================================================
-// Studio Bench & Warm Refracted Caustics
-// ============================================================================
-
-vec3 evalBenchCaustics(vec3 p, vec3 keyDir) {
-    // Project point p onto the beaker's caustic focus along keyDir
-    float hMid = 0.62;
-    vec2 focusCenter = -keyDir.xz * (hMid / max(keyDir.y, 0.18));
-    vec2 d = p.xz - focusCenter;
-    float dist = length(d);
-
-    // Cylindrical glass lens focusing caustic arc + warm core
-    float outerArc = exp(-pow((dist - R_OUT * 0.88) / 0.17, 2.0));
-    float innerCore = exp(-pow(dist / (R_OUT * 0.68), 2.0));
-
-    // Directional caustic crescent oriented along light vector
-    vec2 l2 = normalize(-keyDir.xz + vec2(1e-5));
-    float along = dot(d, l2);
-    float across = length(d - l2 * along);
-    float crescent = exp(-pow((along - 0.12) / 0.52, 2.0)) * exp(-pow(across / 0.44, 2.0));
-
-    // Animated micro-caustic shimmer from floating oil droplets
-    float caustPattern = 0.55
-        + 0.45 * sin(d.x * 13.0 + sin(d.y * 9.0 + uTime * 0.8)) * cos(d.y * 12.0 - uTime * 0.65);
-    float ripple = 0.72 + 0.28 * vnoise(d * 6.5 - vec2(0.0, uTime * 0.45));
-
-    // Stronger golden tint as oil coalesces (uOpen) or in hero/grazing/backlit modes
-    float openVal = clamp(uOpen, 0.0, 1.0);
-    vec3 goldTint = (uLightMode == 1)
-        ? vec3(0.95, 0.90, 0.76)
-        : mix(vec3(1.12, 0.86, 0.40), vec3(1.18, 0.78, 0.24), openVal * 0.65);
-
-    float intensity = (outerArc * 0.58 + innerCore * 0.68 + crescent * 0.52) * caustPattern * ripple;
-    // Fade caustic inside the beaker footprint (under the glass base it glows warmly)
-    float underBase = smoothstep(R_OUT + 0.05, R_OUT - 0.15, length(p.xz));
-    float modeBoost = (uLightMode == 2) ? 1.35 : (uLightMode == 3 ? 1.25 : 1.0);
-
-    return goldTint * (intensity * 0.72 + underBase * 0.28 * ripple) * modeBoost;
-}
-
-vec3 shadeBench(vec3 p, vec3 rd) {
-    vec3 N = vec3(0.0, 1.0, 0.0);
-    vec3 keyDir = getKeyDir();
-    vec3 keyCol = getKeyColor();
-
-    // Dark satin laboratory slate bench surface (makes clear glass rim & golden caustics pop)
-    float grain = (vnoise(p.xz * 22.0) - 0.5) * 0.014 + (vnoise(p.xz * 65.0) - 0.5) * 0.006;
-    vec3 albedo;
-    if (uLightMode == 1) {
-        albedo = vec3(0.18 + grain);
-    } else if (uLightMode == 2) {
-        albedo = vec3(0.12, 0.125, 0.135) + grain;
-    } else if (uLightMode == 3) {
-        albedo = vec3(0.13, 0.135, 0.145) + grain;
-    } else {
-        albedo = vec3(0.16, 0.165, 0.175) + grain;
-    }
-
-    // Soft hero-only shadow (QA rule #3)
-    float shadow = calcSoftShadow(p + N * 0.014, keyDir);
-
-    // Since the beaker is clear glass + water, its shadow is translucent rather than opaque black
-    float glassShadow = mix(0.24, 1.0, shadow);
-
-    // Crisp contact ambient occlusion ring right around the glass base
-    float rBase = length(p.xz);
-    float baseContact = smoothstep(0.0, 0.16, abs(rBase - R_OUT));
-    float ao = mix(0.26, 1.0, baseContact) * mix(0.55, 1.0, smoothstep(0.0, 0.38, rBase - R_OUT));
-
-    float ndl = max(dot(N, keyDir), 0.0);
-    vec3 direct = keyCol * ndl * glassShadow * 0.95;
-    vec3 ambient = getStudioEnv(vec3(0.0, 0.8, 0.2)) * 0.34 * ao;
-
-    // Warm refracted bench caustics
-    vec3 caustics = evalBenchCaustics(p, keyDir) * (0.42 + 0.58 * (1.0 - shadow * 0.65));
-
-    // Soft studio reflection on satin bench
-    vec3 rBench = reflect(rd, N);
-    float fBench = fresnelSchlick(max(dot(-rd, N), 0.0), 0.035);
-    vec3 benchSpec = getStudioEnv(rBench) * fBench * 0.32 * ao;
-
-    vec3 col = albedo * (direct + ambient) + caustics * 0.58 + benchSpec;
-
-    // Seamless cyclorama studio horizon fade
-    float distFog = smoothstep(3.2, 11.5, length(p.xz));
-    vec3 horizon = getStudioEnv(normalize(vec3(rd.x, max(rd.y, 0.04), rd.z)));
-    return mix(col, horizon, distFog);
-}
-
-// ============================================================================
-// Outer Glass Beaker Shading + Internal Emulsion Refraction
-// ============================================================================
-
-vec3 shadeBeaker(vec3 p, vec3 rd, vec3 N) {
-    vec3 keyDir = getKeyDir();
-    vec3 keyCol = getKeyColor();
-
-    float cosV = clamp(dot(-rd, N), 0.0, 1.0);
-    float fresnel = fresnelSchlick(cosV, 0.042);
-
-    // Crisp outer glass specular reflection
-    vec3 rOut = reflect(rd, N);
-    vec3 envRefl = getStudioEnv(rOut);
-
-    // Sharp key & rim specular glints on borosilicate glass
-    vec3 hKey = normalize(keyDir - rd);
-    float specKey = pow(max(dot(N, hKey), 0.0), 220.0) * 2.2;
-    vec3 rimDir = normalize(vec3(0.88, 0.32, -0.35));
-    vec3 hRim = normalize(rimDir - rd);
-    float specRim = pow(max(dot(N, hRim), 0.0), 160.0) * 1.4;
-
-    // Subtle etched laboratory graduation markings on the front outer glass wall
-    float rXZ = length(p.xz);
-    float ang = atan(p.x, p.z); // 0 = front facing +Z
-    float etched = 0.0;
-    if (rXZ > R_OUT - 0.015 && p.y > BASE_H + 0.14 && p.y < H_BEAKER - 0.16 && abs(ang) < 0.34) {
-        float tickSpacing = 0.15;
-        float tickPhase = abs(fract((p.y - BASE_H) / tickSpacing + 0.5) - 0.5) * tickSpacing;
-        float isMajor = step(0.5, fract((p.y - BASE_H) / (tickSpacing * 2.0) + 0.25));
-        float tickWidth = mix(0.08, 0.17, isMajor);
-        float hLine = smoothstep(0.0055, 0.0015, tickPhase) * smoothstep(tickWidth + 0.01, tickWidth - 0.01, abs(ang - 0.04));
-        // Vertical scale spine
-        float vLine = smoothstep(0.007, 0.002, abs(ang + 0.14)) * smoothstep(BASE_H + 0.15, BASE_H + 0.18, p.y)
-                    * smoothstep(H_BEAKER - 0.18, H_BEAKER - 0.22, p.y);
-        etched = clamp(hLine + vLine * 0.65, 0.0, 1.0) * 0.42;
-    }
-
-    // Determine whether we hit the thick glass wall/base/rim or the liquid-filled region
-    vec3 rdRefr = refract(rd, N, 1.0 / IOR_GLASS);
-    if (length(rdRefr) < 0.001) rdRefr = rd;
-    rdRefr = normalize(rdRefr);
-
-    vec3 transmitted = vec3(0.0);
-
-    // Check if the refracted ray enters the inner water/emulsion cylinder
-    vec3 pEnter = p + rdRefr * WALL_T * 1.05;
-    float rEnter = length(pEnter.xz);
-
-    bool inLiquidBand = (p.y > BASE_H - 0.02 && p.y < Y_LIQ_TOP + 0.05 && rEnter < R_IN + 0.03);
-    if (inLiquidBand) {
-        // Clamp entry point cleanly inside the inner water cylinder
-        vec3 pIn = pEnter;
-        float rr = length(pIn.xz);
-        if (rr > R_IN - 0.003) pIn.xz *= (R_IN - 0.003) / rr;
-        pIn.y = clamp(pIn.y, BASE_H + 0.003, Y_LIQ_TOP + 0.022);
-
-        // Refract from glass (1.474) into water (1.333)
-        vec3 rdWater = refract(rdRefr, N, IOR_GLASS / IOR_WATER);
-        if (length(rdWater) < 0.001) rdWater = rdRefr;
-        rdWater = normalize(rdWater);
-
-        transmitted = traceEmulsionVolume(pIn, rdWater);
-
-        // Subtle borosilicate glass edge tint (faint cyan-green at thick grazing glass walls)
-        float wallPath = WALL_T / max(cosV, 0.22);
-        vec3 glassTint = (uLightMode == 1)
-            ? exp(-vec3(0.08) * wallPath)
-            : exp(-vec3(0.14, 0.05, 0.07) * wallPath);
-        transmitted *= glassTint;
-    } else if (p.y <= BASE_H + 0.02) {
-        // Thick borosilicate glass base: strong internal reflections & warm caustic glow
-        vec3 envBase = getStudioEnv(rdRefr);
-        vec3 baseGlow = evalBenchCaustics(vec3(p.x, 0.0, p.z), keyDir) * 0.62;
-        vec3 baseTint = (uLightMode == 1) ? vec3(0.84) : vec3(0.80, 0.88, 0.86);
-        transmitted = mix(envBase, baseGlow + vec3(0.18, 0.16, 0.13), 0.55) * baseTint;
-    } else {
-        // Upper empty glass cylinder wall & rolled rim above liquid level
-        vec3 envUpper = getStudioEnv(rdRefr);
-        float wallPath = WALL_T / max(cosV, 0.20);
-        vec3 glassTint = (uLightMode == 1)
-            ? exp(-vec3(0.09) * wallPath)
-            : exp(-vec3(0.15, 0.06, 0.08) * wallPath);
-        transmitted = envUpper * glassTint * 0.96;
-    }
-
-    // Combine reflection & transmission via physical Fresnel
-    vec3 col = mix(transmitted, envRefl, clamp(fresnel * 0.92 + 0.04, 0.0, 0.94));
-    col += keyCol * specKey + vec3(0.96, 0.98, 1.02) * specRim * 0.55;
-
-    // Frosted white etched graduation markings
-    vec3 etchCol = (uLightMode == 1) ? vec3(0.88) : vec3(0.92, 0.93, 0.95);
-    col = mix(col, etchCol * (0.65 + 0.45 * max(dot(N, keyDir), 0.0)), etched);
-
-    return col;
-}
-
-// ============================================================================
-// ACES Filmic Tone Mapping
-// ============================================================================
-
-vec3 acesToneMap(vec3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-// ============================================================================
-// Main Render
-// ============================================================================
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
-
-    // Camera setup (0 = hero 3/4 view, 1 = ~2.5x macro into emulsion & meniscus)
-    vec3 ro, ta;
-    float fov;
-    if (uCamMode == 1) {
-        ro = vec3(0.08, 1.06, 1.46);
-        ta = vec3(0.00, 0.98, 0.00);
-        fov = 2.65;
-    } else {
-        ro = vec3(0.28, 1.56, 4.45);
-        ta = vec3(0.00, 0.76, 0.00);
-        fov = 2.05;
-    }
-
-    vec3 ww = normalize(ta - ro);
-    vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
-    vec3 vv = cross(uu, ww);
-    vec3 rd = normalize(uv.x * uu + uv.y * vv + fov * ww);
-
-    // Raymarch scene (hero beaker SDF + studio bench plane y = 0)
-    float t = 0.0;
-    float tMax = 14.0;
-    bool hit = false;
-    vec3 p = ro;
-    float dHero = 1e5;
-
-    for (int i = 0; i < 110; i++) {
-        p = ro + rd * t;
-        dHero = mapHero(p);
-        float dBench = p.y;
-        float d = min(dHero, dBench);
-        if (d < 0.0008) {
-            hit = true;
-            break;
-        }
-        t += d * 0.92;
-        if (t > tMax) break;
-    }
-
-    vec3 col;
-    if (hit) {
-        // QA rule #2: exact bench vs hero discriminator
-        bool isBench = (p.y <= dHero + 0.001);
-        if (isBench) {
-            col = shadeBench(p, rd);
-        } else {
-            vec3 N = calcNormal(p);
-            col = shadeBeaker(p, rd, N);
-        }
-    } else {
-        col = getStudioEnv(rd);
-    }
-
-    // Exposure calibration + ACES filmic tone mapping
-    float exposure = (uLightMode == 3) ? 0.92 : (uLightMode == 2 ? 1.08 : 1.02);
-    col = acesToneMap(col * exposure);
-
-    // Subtle studio lens vignette (keeps corners refined without crushing to black)
-    float vig = 1.0 - 0.14 * dot(uv, uv);
-    col *= vig;
-
-    // sRGB gamma encode, calibrated to keep studio luminance cleanly in [12..245]/255
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
-    col = clamp(col, vec3(0.052), vec3(0.955));
-
-    // Pure neutral grayscale output for uLightMode == 1
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
-    }
-
-    fragColor = vec4(col, 1.0);
+void main(){
+ t=6.28318530718*fract(uTime/3.);
+ cream=smoothstep(0.,1.,uOpen);
+ level=top-.034-volumeHeight*(1.-pow(1.-.75*cream,3.));
+ vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+ vec2 a=vec2(.24,.21)/uResolution.y;
+ vec2 b=vec2(-a.y,a.x);
+ vec3 c=(render(uv+a)+render(uv-a)+render(uv+b)+render(uv-b))*.25;
+ c*=1.-.32*dot(uv,uv);
+ c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+ c=pow(c,vec3(1./2.2));
+ if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+ fragColor=vec4(c,1);
 }

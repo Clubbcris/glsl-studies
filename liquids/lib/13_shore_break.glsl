@@ -4,6 +4,9 @@
 // An oblique water-level view of a plunging shore breaker and its entrained air tube.
 // uResolution: framebuffer dimensions in pixels. Optional uTime: seconds (default 0).
 precision highp float;
+precision highp int;
+uniform int uCamMode,uLightMode;
+// ACES fit by Krzysztof Narkowicz, see THIRD_PARTY_NOTICES.md.
 uniform vec2 uResolution;
 uniform float uTime;
 out vec4 fragColor;
@@ -33,144 +36,162 @@ float smoothUnion(float a,float b,float k) {
     float h=max(k-abs(a-b),0.)/k;
     return min(a,b)-.25*k*h*h;
 }
-float crestX(float z,float t) {
-    return -.068*z+.12*sin(1.1*z-.53*t)+.10*sin(.61*t);
+// Phase measured in radians. The view follows the moving wave.
+float a;
+float sq(float x){return x*x;}
+float sat(float x){return clamp(x,0.,1.);}
+float gauss(float x){return exp(-x*x);}
+float axis(float z){
+ return -.088*z-.84*smoothstep(1.8,4.1,z)+.064*sin(2.1*z-a)+.018*sin(6.7*z-2.*a);
 }
-float strength(float z) {
-    return .10+.90*smoothstep(-2.38,-.38,z)*(1.-smoothstep(2.3,5.7,z));
+float height(float z){
+ return .47-1.68*smoothstep(4.4,7.6,z)-.22*(1.-smoothstep(-3.4,-1.,z))+.09*sin(a-1.1*z-.8)+.036*sin(4.1*z-a)+.012*sin(11.*z-2.*a);
 }
-float rollerHeight(vec2 p,float t) {
-    float plunge=.5+.5*sin(.95*t-.39*p.y);
-    float x=p.x-crestX(p.y,t);
-    float band=exp(-pow(abs(x-.79)/.31,2.))*strength(p.y)*smoothstep(.31,.86,plunge);
-    return band*(.16+.10*sin(8.*p.y-2.8*t)+.040*sin(20.*p.y+6.*p.x-t));
+float tip(float z){
+ float fold=smoothstep(-2.95,.25,z+.31*sin(a-.5));
+ return -3.89*smoothstep(1.5,5.,z)+mix(-1.24,1.74+.67*sin(a-1.32*z+.1),fold)+.043*sin(14.*z-3.*a)+.027*sin(31.*z-4.*a);
 }
-float seaLevel(vec2 p,float t) {
-    return -.26+rollerHeight(p,t)+.049*sin(2.9*p.x+.7*p.y-1.7*t)+.025*sin(4.6*p.y-1.7*p.x-.92*t);
+float field(vec3 p){
+ float z=p.z,x=p.x-axis(z),y=p.y-height(z),b=tip(z);
+ // The trough flares outward at the base and the falling sheet carries forward.
+ x-=min(y,0.)*min(y,0.)*mix(1.14,.54,smoothstep(-.35,.35,x));
+ float r=length(vec2(x,max(y,0.)*.95));
+ float h=atan(x,max(.00001,y));
+ if(y<0.)h=mix(-1.5708,1.5708-y*1.56,smoothstep(-.28,.28,x));
+ float lip=smoothstep(-.9,1.25,h);
+ float ripple=.009*sin(23.*z+5.*h-3.*a)+.005*sin(53.*z+8.*h-4.*a);
+ float inside=.59+.054*sin(3.*z-a)+ripple+.028*sin(6.*y+4.3*z-a);
+ inside+=.009*sin(23.*y+10.*z-2.*a)*sin(13.*z-3.*a);
+ float outside=inside+mix(.31,.097,lip)+max(-x-.58,0.)*.55+.026*sin(5.*z-2.*a)*lip;
+ float wall=-smoothUnion(outside-r,r-inside,.04);
+ wall=-smoothUnion(-wall,(b-h)*.61,.077);
+ // Fill the back of the wave below the shoulder.
+ float back=-smoothUnion(-y-.13-.68*smoothstep(2.,4.5,z),-x-inside-.22-.76*smoothstep(2.,5.,z),.26);
+ wall=smoothUnion(wall,back,.24);
+ float surf=.026*sin(3.8*x+2.*z+a)+.017*sin(6.1*z-4.1*x-2.*a)+.009*sin(12.*x+7.*z-3.*a);
+ float impact=(1.-smoothstep(2.65,5.1,z))*smoothstep(1.6,2.22,b)*gauss((x-.72)*3.8);
+ surf+=impact*(.17+.064*sin(13.*z+7.*x-4.*a)+.04*sin(39.*z-6.*a));
+ wall=max(wall,p.y-1.8+2.*smoothstep(4.,7.5,z));
+ return smoothUnion(p.y-surf,wall,.23);
 }
-float waterField(vec3 world,float t) {
-    float intensity=strength(world.z);
-    float plunge=.5+.5*sin(.95*t-.39*world.z);
-    float x=world.x-crestX(world.z,t);
-    float fold=.018*sin(11.*world.z+3.1*world.x-2.2*t)+.010*sin(21.*world.z+8.*world.y-3.1*t);
-    x+=fold*smoothstep(.03,.56,world.y);
-    float y=(world.y+.26)/intensity-.26;
-    // The asymmetric exterior shoulder runs into a rounded nose. A swept
-    // elliptical cavity and its open mouth allow an overturning, multivalued face.
-    float wide=x<-.16?2.10:.96;
-    float skin=(length(vec2((x+.16)/wide,(y-.12+.13*plunge*smoothstep(.15,.90,x))/.87))-1.)*.83;
-    float cavity=(length(vec2((x-.20+.027*plunge)/(.60-.017*plunge),
-                      (world.y-.10+.065*plunge)/(.70-.045*plunge)))-1.)*.62;
-    float opening=max(.39-x,world.y-(.28-.72*plunge+.16*(x-.55)));
-    float air=smoothUnion(cavity,opening,.13);
-    float breaker=-smoothUnion(-skin*intensity,air,.065);
-    return smoothUnion(world.y-seaLevel(world.xz,t),breaker,.11);
+vec3 normal(vec3 p){
+ vec2 k=vec2(.0015,-.0015);
+ return normalize(k.xyy*field(p+k.xyy)+k.yyx*field(p+k.yyx)+k.yxy*field(p+k.yxy)+k.xxx*field(p+k.xxx));
 }
-vec3 normalAt(vec3 p,float t,float e) {
-    vec2 d=vec2(e,0.);
-    return normalize(vec3(waterField(p+d.xyy,t)-waterField(p-d.xyy,t),
-                          waterField(p+d.yxy,t)-waterField(p-d.yxy,t),
-                          waterField(p+d.yyx,t)-waterField(p-d.yyx,t)));
+vec3 sun;
+vec3 sky(vec3 d){
+ float m=max(d.y,0.);
+ vec3 c=mix(vec3(1.25,1.17,1.01),vec3(.045,.185,.38),1.-exp(-7.*m));
+ vec2 q=d.xz/(.065+m);
+ float f=terrain(q*vec2(.93,2.4)+4.)+.09*terrain(16.*q);
+ c=mix(c,vec3(.86,.9,1.),smoothstep(.47,.77,f)*.73);
+ return c+vec3(.48,.34,.21)*pow(max(dot(sun,d),0.),16.);
 }
-vec3 sky(vec3 d) {
-    float u=max(0.,d.y);
-    vec3 c=mix(vec3(.84,.85,.75),vec3(.34,.62,.76),smoothstep(0.,.60,u));
-    float haze=terrain(d.xz/max(.09,d.y+.08)*vec2(.74,1.42));
-    c=mix(c,vec3(.92,.91,.80),.44*smoothstep(.4,.64,haze)*smoothstep(.02,.19,u));
-    return c+.25*vec3(1.,.80,.50)*pow(max(dot(d,normalize(vec3(-.50,.45,.74))),0.),17.);
+// Two staggered material tracks allow one-way transport through the loop.
+float current(vec2 p,vec2 v){
+ float t=fract(a/(2.*PI)),s=fract(t+.5);
+ return mix(terrain(p-v*t),terrain(p+19.-v*s),sq(cos(PI*t)));
 }
-vec3 sand(vec2 p) {
-    float grains=.48*noise2(99.*p)+.32*noise2(166.*p)+.2*terrain(5.*p);
-    float fade=exp(-.055*length(p));
-    return mix(vec3(.69,.58,.41),mix(vec3(.49,.40,.28),vec3(.89,.77,.56),grains),fade);
+vec3 coast(vec3 d){
+ vec3 c=sky(d);
+ float x=d.x/d.z;
+ float ridge=.002+.092*smoothstep(.025,.4,x)*(.36+terrain(vec2(16.*x,3.))+.16*terrain(vec2(130.*x,2.)));
+ float hill=.037*smoothstep(.06,.29,x)*(.38+terrain(vec2(23.*x,1.))+.13*noise2(vec2(x*330.,2.)));
+ c=mix(c,vec3(.51,.59,.65),1.-smoothstep(ridge-.002,ridge+.002,d.y));
+ c=mix(c,vec3(.24,.32,.34)+.07*terrain(d.xy*175.),1.-smoothstep(hill-.001,hill+.001,d.y));
+ c=mix(c,vec3(.88,.65,.41),smoothstep(.03,.19,x)*(1.-smoothstep(.001,.005,d.y)));
+ vec2 chop=vec2(x*27.,d.y*441.);
+ float swell=current(chop,vec2(1.,6.));
+ float glitter=current(chop*3.+swell*2.,vec2(1.,11.));
+ vec3 water=mix(vec3(.34,.46,.51),vec3(.048,.175,.202),smoothstep(.0,.052,-d.y));
+ water+=smoothstep(0.,.035,-d.y)*(.27*(swell-.5)+.43*smoothstep(.55,.79,glitter+.4*(swell-.5)));
+ return mix(max(water,vec3(.02)),c,smoothstep(-.006,.001,d.y));
 }
-void main() {
-    vec2 uv=frame(); float t=uTime+1.21;
-    vec3 ro=vec3(.73,.30,-4.15);
-    vec3 forward=normalize(vec3(-.18,-.025,1.));
-    vec3 right=normalize(cross(vec3(0.,1.,0.),forward)),up=cross(forward,right);
-    vec3 ray=normalize(2.42*forward+uv.x*right+uv.y*up);
-    vec3 col=sky(ray);
-    float dist=.02,prev=0.; bool hit=false;
-    for(int i=0;i<166;i++) {
-        vec3 pos=ro+dist*ray;float field=waterField(pos,t);
-        if(field<.0012) {hit=true;break;}
-        if(dist>21. || (pos.y>1.12 && ray.y>.0)) break;
-        prev=dist;dist+=max(.003,min(.67,.73*field));
-    }
-    if(!hit && ray.y<-.001) {
-        float farSea=(-.26-ro.y)/ray.y;
-        if(farSea>10.) {hit=true;dist=farSea;prev=farSea;}
-    }
-    float ground=(ro.y+.53-.045*ro.x)/(.045*ray.x-ray.y);
-    bool beach=ground>0. && ground<65. && (!hit || ground<dist);
-    if(beach) {
-        vec3 p=ro+ray*ground;col=sand(p.xz)*(.83+.12*smoothstep(2.,7.,p.x));
-        col=mix(col,sky(ray),.52*smoothstep(8.,53.,ground));
-        dist=ground;
-    } else if(hit) {
-        for(int i=0;i<5;i++) {
-            float mid=.5*(prev+dist);
-            if(waterField(ro+ray*mid,t)>.0012) prev=mid;else dist=mid;
-        }
-        vec3 p=ro+ray*dist;
-        vec3 n=normalAt(p,t,.0028);
-        vec2 material=vec2(p.z+.43*p.x,p.y+.77*p.x+.10*terrain(p.xz*2.));
-        vec2 flow=material*vec2(4.,11.)+vec2(.42*t,-.58*t);
-        vec2 e=vec2(.01,0.);
-        vec2 rough=vec2(terrain(flow+e)-terrain(flow-e),terrain(flow+e.yx)-terrain(flow-e.yx))/.02;
-        n=normalize(n+vec3(.055*rough.y,.045*rough.x,.077*rough.x)*exp(-.050*dist));
-        vec3 ref=reflect(ray,n);
-        float fres=.032+.86*pow(1.-clamp(dot(-ray,n),0.,1.),4.);
-        float crest=smoothstep(.03,.90,p.y);
-        float innerShade=smoothstep(-.54,.83,n.y);
-        vec3 body=mix(vec3(.025,.19,.215),vec3(.10,.55,.52),.15+.63*crest+.22*innerShade);
-        vec3 sun=normalize(vec3(-.55,.63,.55));
-        body+=vec3(.075,.19,.12)*crest*max(dot(-n,sun),0.);
-        float bedDepth=p.y+.53-.045*p.x;
-        body=mix(sand(p.xz-.14*n.xz)*vec3(.65,.87,.76),body,smoothstep(.015,.36,bedDepth));
-        body*=.75+.25*smoothstep(-.25,.55,n.y);
-        col=mix(body,sky(normalize(vec3(ref.x,abs(ref.y),ref.z))),fres);
-        col+=vec3(.80,.78,.58)*pow(max(dot(ref,sun),0.),85.);
-        float x=p.x-crestX(p.z,t),plunge=.5+.5*sin(.95*t-.39*p.z);
-        float roller=rollerHeight(p.xz,t);
-        float splashZone=exp(-7.*abs(x-.80))*(1.-smoothstep(.04,.27,p.y));
-        float impact=clamp(roller*4.8+.34*plunge*splashZone,0.,1.);
-        float crestBand=smoothstep(.49,.83,p.y)*smoothstep(-.76,-.09,x);
-        crestBand*=.76+.24*sin(3.4*p.z-.8*t);
-        float toe=exp(-abs(p.y+.13)/.23)*smoothstep(.05,.77,x)*exp(-.68*abs(x-.95));
-        float lip=smoothstep(.34,.61,x)*(1.-smoothstep(.79,1.03,x))*
-                  smoothstep(-.23,.14,p.y+.10*plunge);
-        lip*=.72+.28*terrain(material*9.+vec2(.2*t,-.6*t));
-        vec2 frothCoord=vec2(p.z*.78+p.x*.57,p.y+p.x*.45);
-        frothCoord+=.085*vec2(terrain(material*7.+t*.30),terrain(material*9.-.27*t));
-        float clusters=terrain(7.*frothCoord+vec2(.57*t,-.68*t));
-        float bubbles=terrain(41.*frothCoord+1.9*clusters+vec2(.38*t,-.47*t));
-        float foam=clamp(1.18*crestBand+.96*lip+toe*(.20+.95*plunge),0.,1.);
-        foam=clamp(foam+.95*impact,0.,1.);
-        foam=smoothstep(.18,.78,foam*.89+.55*clusters+.44*bubbles-.40);
-        float entrained=exp(-9.*abs(x-.67))*smoothstep(.01,.62,p.y)*plunge;
-        col=mix(col,vec3(.47,.72,.66),.39*entrained);
-        vec3 foamColor=mix(vec3(.59,.71,.67),vec3(.99,.98,.88),.20+.74*bubbles);
-        col=mix(col,foamColor,foam);
-        col=mix(col,sky(ray),.91*smoothstep(9.,37.,dist));
-    } else if(ray.y<.005) {
-        col=mix(vec3(.29,.49,.51),sky(ray),smoothstep(-.018,.005,ray.y));
-    }
-    // Backlit spindrift above the same curling crest, sampled only before the hit.
-    float limit=hit||beach?dist:20.;
-    for(int j=0;j<13;j++) {
-        float z=-1.5+.34*float(j);
-        float along=(z-ro.z)/ray.z;
-        vec3 p=ro+ray*along;
-        float x=p.x-crestX(z,t),h=strength(z)*1.25-.26;
-        float envelope=exp(-3.0*abs(x-.18-1.28*(p.y-h))-7.6*abs(p.y-h-.065));
-        if(along>0. && along<limit && p.y>h-.12 && envelope>.035) {
-            vec2 cloud=vec2(x,p.y)*vec2(13.,21.)+vec2(.51*t+z*2.,-.73*t+z);
-            float mist=terrain(cloud)+.22*(noise2(4.1*cloud+z)-.5);
-            float spray=smoothstep(.41,.72,mist);
-            col=mix(col,vec3(.94,.94,.85),.70*spray*envelope);
-        }
-    }
-    fragColor=vec4(col,1.);
+// Backlit mist is integrated only between the lens and the first water surface.
+vec3 mist(vec3 ro,vec3 d,float limit,vec3 c){
+ float tau=0.;
+ for(int i=0;i<30;i++){
+  float z=-1.96+.156*float(i);
+  float t=(z-ro.z)/d.z;
+  if(t>limit)break;
+  vec3 p=ro+t*d;
+  float x=p.x-axis(z),h=height(z),b=tip(z);
+  float drift=p.y-h-.79;
+  float plume=gauss((x-.22+drift*.8)*2.4)*gauss((drift-.035)*6.5)*smoothstep(-.35,.45,b);
+  float kick=gauss((x-.77-p.y*.74)*4.7)*gauss((p.y-.17)*5.3)*smoothstep(1.76,2.37,b);
+  float density=(plume*.83+kick*.84)*smoothstep(0.,.21,limit-t);
+  if(density>.006){
+   vec2 st=vec2(x,p.y)+z*vec2(.41,-.18);
+   float wind=current(st*11.,vec2(-3.,5.));
+   float drops=current(84.*st+wind*2.,vec2(-12.,21.));
+   tau+=density*(.018+.49*smoothstep(.48,.78,wind+.62*(drops-.5))+1.95*smoothstep(.72,.84,drops));
+  }
+ }
+ return mix(c,vec3(1.91,1.95,1.96),1.-exp(-tau));
+}
+vec3 render(vec2 uv){
+ vec3 ro=vec3(.91,.49,-4.42);
+ vec3 f=normalize(vec3(-.175,.041,1.)),rt=normalize(cross(vec3(0,1,0),f));
+ vec3 d=normalize((uCamMode==1?6.3:2.68)*f+rt*uv.x+cross(f,rt)*uv.y);
+ float t=.01,prev=0.;bool hit=false;
+ for(int i=0;i<195;i++){
+  vec3 p=ro+d*t;
+  float l=field(p);
+  if(l<.001){hit=true;break;}
+  if(t>18.||p.y>2.)break;
+  prev=t;t+=max(.0003,.51*l);
+ }
+ if(!hit)return mist(ro,d,20.,coast(d));
+ for(int j=0;j<5;j++){
+  float k=(prev+t)*.5;
+  if(field(ro+d*k)>.001)prev=k;else t=k;
+ }
+ vec3 p=ro+t*d,n=normal(p);
+ float x=p.x-axis(p.z),z=p.z,y=p.y-height(z),b=tip(z);
+ float crest=smoothstep(.57,1.13,p.y);
+ float shore=smoothstep(.1,.65,x);
+ float splash=(1.-smoothstep(2.65,5.1,z))*gauss((x-.81)*2.12)*smoothstep(1.53,2.18,b);
+ float sea=1.-smoothstep(.06,.36,p.y);
+ vec2 q=vec2(z,atan(x,max(y,.001))*.65+min(y,0.)*sign(x)*(-1.));
+ q=mix(q,vec2(z,x),sea);
+ q+=.125*vec2(current(q*4.,vec2(.7,1.)),current(q*5.+7.,vec2(.7,1.)));
+ vec2 flow=vec2(-.62,4.);
+ vec2 fine=q*vec2(23.,8.);
+ float w=current(fine,flow);
+ float w2=current(fine*2.8,flow*2.8);
+ float disturb=.37+.21*sea+.36*shore;
+ vec2 small=vec2(z+.43*x,p.y+.55*x);
+ float grain=current(small*118.,vec2(1.,-19.));
+ n+=vec3(grain-.5,noise2(63.*small+3.*w)-.5,w2-.5)*.16;
+ n=normalize(n+disturb*vec3(w-.5,w2-.5,noise2(fine+6.*w)-.5));
+ vec3 ref=reflect(d,n);
+ float fres=.021+.979*pow(1.-sat(dot(-d,n)),5.);
+ float shade=smoothstep(-.3,.93,x+.53*p.y+.12*w);
+ float openSky=smoothstep(-.11,.5,ref.y)*smoothstep(-.6,.2,ref.x+x*.75);
+ vec3 env=mix(vec3(.011,.096,.135),sky(ref)*.45,openSky);
+ vec3 body=mix(vec3(.002,.046,.065),vec3(.012,.175,.16),shade);
+ body+=vec3(.017,.29,.18)*(.55+.77*max(0.,dot(-n,sun)))*crest*(.56+w)*(.6+.4*n.y);
+ body*=.6+.7*w;
+ vec3 c=mix(body,env,fres);
+ c+=vec3(2.9,2.46,1.99)*pow(max(0.,dot(ref,sun)),250.)*openSky;
+ vec2 foamUV=vec2(z+.35*x,p.y+.67*x)+.088*vec2(w,w2);
+ float froth=current(foamUV*7.,vec2(-3.,-6.));
+ float air=current(foamUV*36.,vec2(-9.,-21.));
+ float foam=crest*.26+shore*(1.-sea)*.5+sea*(.63*splash+.26*shore);
+ foam+=.13*sea*shore+.42*(grain-.44)+.28*(noise2(foamUV*234.)-.5);
+ foam+=.27*gauss((b-atan(x,max(y,.001)))*7.)*crest;
+ foam=smoothstep(.64,1.02,foam+.79*(froth-.35)+.54*(air-.4));
+ c=mix(c,vec3(1.44,1.63,1.81)*(.29+shade*.45+.54*max(0.,dot(n,sun)))*(.5+air),foam);
+ vec3 haze=mix(coast(d),vec3(.24,.42,.48),smoothstep(.1,.39,p.y));
+ c=mix(c,haze,smoothstep(7.,15.,t));
+ return mist(ro,d,t,c);
+}
+void main(){
+ a=2.*PI*fract(uTime/3.);
+ sun=normalize(uLightMode==2?vec3(1.,.17,.3):uLightMode==3?vec3(-.31,.32,1.):vec3(.46,.58,1.));
+ vec2 e=vec2(.39,-.21)/min(uResolution.x,uResolution.y);
+ vec3 c=.5*(render(frame()+e)+render(frame()-e));
+ c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+ if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+ fragColor=vec4(pow(c,vec3(.4545)),1.);
 }

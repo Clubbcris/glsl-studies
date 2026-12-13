@@ -5,27 +5,6 @@
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
 
-// =============================================================================
-// 05 · lotus — Nelumbo nucifera peltate shield leaf with off-axis central petiole
-// =============================================================================
-// Botanical structure:
-//   - Orbicular peltate shield blade with gently ruffled/undulating margin and
-//     funnel-cup concavity descending to a central pale umbilical hub.
-//   - Off-axis tilted presentation revealing the sturdy central petiole
-//     attaching cleanly to the underside umbilicus (no droplets by default).
-//   - 21 radiating primary veins emerging from the central hub, bifurcating
-//     smoothly near the outer quarter into marginal forks.
-//   - Subtle glaucous waxy micro-papillae bloom (velvety blue-green Fresnel
-//     sheen) on the adaxial face and paler ribbed matte underside.
-//
-// Documented entry points:
-//   void  evalLotusBlade(vec2 p, out float dPlan, out float veinMask, out float vHeight, out float rNorm, out float hubMask)
-//   vec2  leafSDF(vec3 p, out vec4 attr)
-//   vec3  leafNormal(vec3 p, float eps)
-//   vec3  shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale)
-//   void  main()
-// =============================================================================
-
 uniform vec2  uResolution;
 uniform float uTime;
 uniform vec3  uCamPos;
@@ -71,303 +50,235 @@ vec2 boxIntersect(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
     return vec2(max(max(tsm.x, tsm.y), tsm.z), min(min(tbg.x, tbg.y), tbg.z));
 }
 
-// Rotate point into leaf-local frame (tilted off-axis so central petiole shows clearly)
-vec3 toLeafLocal(vec3 p) {
-    // Tilt +26 deg around X and -12 deg around Z, lifted slightly so petiole hangs below
-    vec3 q = p - vec3(0.0, 0.16, 0.0);
-    float cx = cos(0.46), sx = sin(0.46);
-    q.yz = mat2(cx, -sx, sx, cx) * q.yz;
-    float cz = cos(-0.20), sz = sin(-0.20);
-    q.xy = mat2(cz, -sz, sz, cz) * q.xy;
-    return q;
+precision highp int;
+uniform int uCamMode, uLightMode;
+uniform float uOpen;
+const float water=-.68;
+float phase;
+vec3 hub;
+mat3 frame;
+float sq(float a){return a*a;}
+float bell(float a){return exp(-a*a);}
+vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+mat2 turn(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+
+// Nelumbo nucifera. A flexible petiole carries the shield above water.
+// Position and slope both ease out toward the submerged end.
+vec2 bend(float s){
+    return vec2(.24,-.03)*sq(1.-s)+hub.xz*s*s;
 }
-
-void evalLotusBlade(vec2 p, out float dPlan, out float veinMask, out float vHeight, out float rNorm, out float hubMask) {
-    // Slightly eccentric peltate shield (umbilicus slightly off geometric center)
-    vec2 pEcc = p - vec2(0.02, -0.04);
-    float r = length(p);
-    float ang = atan(p.y, p.x);
-
-    // Subtle orbicular margin modulation (gentle organic waves)
-    float outerR = 0.78
-        + 0.024 * cos(ang * 2.0 + 0.4)
-        + 0.016 * sin(ang * 5.0 - 0.8)
-        + 0.010 * cos(ang * 9.0 + 1.1)
-        + 0.005 * sin(ang * 21.0);
-    dPlan = (length(pEcc) - outerR) * 0.90;
-    rNorm = clamp(r / 0.80, 0.0, 1.0);
-
-    // Central umbilical disc
-    hubMask = smoothstep(-0.085, -0.032, -(r));
-
-    // 21 radiating primary veins with dichotomous fork at r ~ 0.62
-    const float N_VEINS = 21.0;
-    float sector = TAU / N_VEINS;
-    // Slight angular wobble per sector
-    float cellAng = ang + 0.015 * sin(r * 5.5 + ang * 3.0);
-    float aMod = mod(cellAng + 0.5 * sector, sector) - 0.5 * sector;
-    float dPrimary = abs(aMod) * max(r, 0.035);
-
-    // Outer bifurcation starting around r = 0.54
-    float forkS = smoothstep(0.48, 0.74, r);
-    float forkOff = 0.25 * sector * forkS;
-    float dFork = abs(abs(aMod) - forkOff) * max(r, 0.04);
-
-    float wPrim = mix(0.012, 0.0032, rNorm);
-    float wFork = mix(0.006, 0.0022, smoothstep(0.48, 1.0, r));
-
-    float mPrim = exp(-(dPrimary * dPrimary) / (wPrim * wPrim)) * smoothstep(0.025, 0.06, r) * (1.0 - 0.85 * forkS);
-    float mFork = exp(-(dFork * dFork) / (wFork * wFork)) * smoothstep(0.44, 0.54, r);
-
-    // Subtle concentric cross-veinlets between ribs
-    float conc = abs(fract(r * 13.0 + 0.15 * sin(ang * N_VEINS)) - 0.5);
-    float mConc = exp(-(conc * conc) / 0.0045) * smoothstep(0.15, 0.4, r) * 0.22;
-
-    veinMask = clamp(max(max(mPrim, mFork), max(hubMask * 0.9, mConc)), 0.0, 1.0);
-    vHeight = max(mPrim * mix(0.009, 0.0025, rNorm), mFork * 0.0035) + hubMask * 0.006;
+vec3 toLeafLocal(vec3 p){return frame*(p-hub);}
+float petioleSDF(vec3 p){
+    float s=clamp((p.y-water)/(hub.y-water),0.,1.);
+    vec3 q=p-vec3(bend(s).x,min(p.y,hub.y-.021),bend(s).y);
+    return length(q)-.017-.006*s-.013*bell((1.-s)*13.);
 }
-
-float petioleSDF(vec3 q) {
-    // Central petiole descends straight from umbilicus (0,0,0) in -y, curving gracefully
-    float yc = clamp(q.y, -0.92, -0.036);
-    float s = clamp(-yc / 0.92, 0.0, 1.0);
-    vec3 cl = vec3(-0.08 * s * s, yc, -0.14 * s * s);
-    float rad = mix(0.032, 0.024, s) + 0.010 * exp(-s * 16.0);
-    return length(q - cl) - rad;
+float flow(float a,float r){
+    return a+.043*sin(2.*a+.6)+.018*sin(5.*a-1.3)+.011*cos(8.*a+2.*r)
+           +.018*sin(4.*a-5.*r)+.004*cos(7.*a+14.*r);
 }
-
-vec2 leafSDF(vec3 p, out vec4 attr) {
-    vec3 q = toLeafLocal(p);
-    float dPlan, veinMask, vHeight, rNorm, hubMask;
-    evalLotusBlade(q.xz, dPlan, veinMask, vHeight, rNorm, hubMask);
-
-    float ang = atan(q.z, q.x);
-    // Classic lotus funnel/cup shape + gentle ruffled margin undulation
-    float funnel = 0.24 * pow(rNorm, 1.45) - 0.065 * pow(rNorm, 3.2);
-    float ruffle = (0.042 * sin(ang * 5.0 + 0.5) + 0.024 * cos(ang * 9.0 - 0.7)) * smoothstep(0.30, 0.98, rNorm);
-    // Subtle inter-vein pillowing
-    float pillow = 0.0045 * cos(ang * 21.0) * smoothstep(0.18, 0.85, rNorm);
-    float ym = funnel + ruffle + pillow;
-
-    float halfT = mix(0.010, 0.0048, rNorm) + vHeight * 0.50;
-    float dy = q.y - ym;
-    // Veins slightly recessed on waxy upper cup, strongly raised on underside
-    float ridge = (dy >= 0.0) ? (-vHeight * 0.15) : (vHeight * 1.45);
-    float dSlab = abs(dy) - max(halfT + ridge, 0.0032);
-
-    vec2 w = vec2(dPlan, dSlab);
-    float dBlade = (min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - 0.0024) * 0.78;
-
-    float dPet = petioleSDF(q);
-    float d = smin(dBlade, dPet, 0.032);
-    float part = (dPet < dBlade) ? 1.0 : 0.0;
-
-    attr = vec4(veinMask, sign(dy + 1e-6), halfT * 2.0, hubMask);
-    return vec2(d, part);
+float border(float a){
+    return .793+.047*sin(a-.7)+.033*cos(2.*a+.1)+.018*cos(5.*a+1.)
+        +.011*sin(9.*a-.4)+.005*sin(17.*a)+.0025*cos(31.*a+2.*sin(6.*a));
 }
-
-vec3 leafNormal(vec3 p, float eps) {
+float angle(vec2 p){return atan(p.y,p.x+1.e-8);}
+// The thin tissue between ribs arches up. Free margin twists with a
+// phase lag relative to the stalk, increasing toward the unsupported edge.
+vec2 blade(vec2 p){
+    float r=length(p), a=angle(p), x=min(r/.8,1.15);
+    float u=flow(a,r)*21.;
+    float h=.185*x*x+.038*x-.085*x*x*x*x;
+    h+=smoothstep(.16,1.13,x)*(.074*sin(3.*a+.8)+.041*cos(5.*a-.7)+.027*sin(8.*a+1.1)
+      +.031*sin(2.*a+phase-2.4*x)+.013*cos(11.*a+x*5.));
+    h+=smoothstep(.68,1.14,x)*(.018*sin(16.*a+.8*sin(5.*a))+.008*sin(28.*a+phase));
+    h-=.010*smoothstep(.02,.52,r)*(1.-.55*smoothstep(.47,.77,r))*exp(1.35*(cos(u)-1.));
+    h+=.008*bell(r/.041)-.003*bell(r/.013);
+    return vec2(r-border(a),h);
+}
+void evalLotusBlade(vec2 p,out float dPlan,out float veinMask,out float vHeight,out float rNorm,out float hubMask){
+    float a=angle(p),r=length(p);
+    dPlan=r-border(a); rNorm=clamp(r/border(a),0.,1.);
+    float k=flow(a,r)*21./TAU;
+    float id=floor(k+.5);
+    float rand=hash21(vec2(mod(id,21.),4.));
+    float fork=smoothstep(.39+.16*rand,.79+.07*rand,r);
+    float d=abs(k-id)*r*TAU/21.;
+    float width=mix(.0047,.00145,rNorm);
+    float v=bell((d-fork*r*.074)/width);
+    hubMask=1.-smoothstep(.031,.049,r+.003*sin(7.*a));
+    veinMask=max(v,hubMask);
+    vHeight=width*veinMask;
+}
+vec2 surface(vec3 p,out vec4 attr){
+    vec3 q=toLeafLocal(p);
+    float stem=max(petioleSDF(p),q.y-.0005);
+    vec2 b=blade(q.xz);
+    float y=q.y-b.y;
+    float thickness=.00165+.003*bell(length(q.xz)*7.);
+    float disk=max(b.x,abs(y)-thickness);
+    attr=vec4(0.,sign(y),2.*thickness,0.);
+    return vec2(smin(disk,stem,.009),step(stem,disk));
+}
+vec2 leafSDF(vec3 p,out vec4 attr){
+    vec2 d=surface(p,attr);
+    float edge,height,r;
+    evalLotusBlade(toLeafLocal(p).xz,edge,attr.x,height,r,attr.w);
+    return d;
+}
+vec3 leafNormal(vec3 p,float eps){
     vec4 a;
-    vec2 e = vec2(eps, -eps);
-    return normalize(
-        e.xyy * leafSDF(p + e.xyy, a).x +
-        e.yyx * leafSDF(p + e.yyx, a).x +
-        e.yxy * leafSDF(p + e.yxy, a).x +
-        e.xxx * leafSDF(p + e.xxx, a).x
-    );
+    const vec2 e=vec2(1.,-1.);
+    return normalize(e.xyy*surface(p+e.xyy*eps,a).x+e.yyx*surface(p+e.yyx*eps,a).x+
+      e.yxy*surface(p+e.yxy*eps,a).x+e.xxx*surface(p+e.xxx*eps,a).x);
 }
-
-float softShadow(vec3 ro, vec3 rd, float mint, float maxt) {
-    float res = 1.0;
-    float t = mint;
+vec3 sun(){
+    if(uLightPreset==4 && length(uLightDir)>.01)return normalize(uLightDir);
+    if(uLightPreset==1||uLightMode==3)return normalize(vec3(-.15,-.55,-.82));
+    if(uLightPreset==3)return normalize(vec3(.45,-.78,.42));
+    if(uLightPreset==2||uLightMode==2)return normalize(vec3(.92,.24,.30));
+    return normalize(vec3(-.83,.52,-.38));
+}
+float shade(vec3 p,vec3 l){
+    float v=1.,t=.016;
     vec4 a;
-    for (int i = 0; i < 20; i++) {
-        float h = leafSDF(ro + rd * t, a).x;
-        if (h < 0.0006) return 0.0;
-        res = min(res, 10.0 * h / t);
-        t += clamp(h, 0.008, 0.08);
-        if (t > maxt) break;
+    for(int i=0;i<26;i++){
+        float d=surface(p+l*t,a).x;
+        v=min(v,12.*d/t);
+        if(v<.01||t>1.35)break;
+        t+=max(.012,.68*d);
     }
-    return clamp(res, 0.0, 1.0);
+    return clamp(v,0.,1.);
 }
-
-vec3 aces(vec3 x) {
-    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-void getLighting(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 backDir, out vec3 backCol, out vec3 bgTop, out vec3 bgBot) {
-    bgTop = vec3(0.10, 0.125, 0.125);
-    bgBot = vec3(0.038, 0.048, 0.050);
-    if (uLightPreset == 1) {
-        keyDir  = normalize(vec3(-0.15, -0.55, -0.82));
-        keyCol  = vec3(3.5, 3.25, 2.7);
-        fillDir = normalize(vec3(0.4, 0.8, 0.45));
-        fillCol = vec3(0.45, 0.54, 0.58);
-        backDir = keyDir;
-        backCol = keyCol * 1.25;
-    } else if (uLightPreset == 2) {
-        keyDir  = normalize(vec3(0.92, 0.24, 0.30));
-        keyCol  = vec3(2.9, 2.7, 2.35);
-        fillDir = normalize(vec3(-0.6, 0.55, -0.55));
-        fillCol = vec3(0.32, 0.38, 0.44);
-        backDir = normalize(vec3(-0.7, -0.25, -0.65));
-        backCol = vec3(0.7, 0.65, 0.5);
-    } else if (uLightPreset == 3) {
-        keyDir  = normalize(vec3(0.45, -0.78, 0.42));
-        keyCol  = vec3(2.4, 2.3, 2.05);
-        fillDir = normalize(vec3(-0.5, 0.6, -0.4));
-        fillCol = vec3(0.55, 0.62, 0.68);
-        backDir = normalize(vec3(-0.2, 0.85, -0.45));
-        backCol = vec3(1.1, 1.05, 0.85);
-    } else if (uLightPreset == 4 && length(uLightDir) > 0.01) {
-        keyDir  = normalize(uLightDir);
-        keyCol  = vec3(2.5, 2.4, 2.15);
-        fillDir = normalize(vec3(-0.5, 0.65, 0.55));
-        fillCol = vec3(0.45, 0.52, 0.58);
-        backDir = -keyDir;
-        backCol = vec3(0.9, 0.85, 0.7);
-    } else {
-        keyDir  = normalize(vec3(0.56, 0.76, 0.33));
-        keyCol  = vec3(2.55, 2.42, 2.2);
-        fillDir = normalize(vec3(-0.72, 0.46, 0.52));
-        fillCol = vec3(0.48, 0.58, 0.64);
-        backDir = normalize(vec3(-0.20, -0.45, -0.87));
-        backCol = vec3(1.50, 1.42, 1.12);
+// Rounded distance to secondary areole boundaries.
+float net(vec2 p){
+    vec2 g=floor(p), f=p-g;
+    float m=9.,n=9.;
+    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+        vec2 o=vec2(i,j);
+        vec2 d=o+.1+.8*vec2(hash21(g+o),hash21(g+o+18.))-f;
+        float h=dot(d,d);
+        n=min(n,max(m,h));m=min(m,h);
     }
+    return sqrt(n)-sqrt(m);
 }
-
-vec3 shadeLeaf(vec3 ro, vec3 rd, float t, float part, vec4 attr, float pxScale) {
-    vec3 p = ro + rd * t;
-    float eps = clamp(t * pxScale * 0.75, 0.0005, 0.003);
-    vec3 N = leafNormal(p, eps);
-    vec3 V = -rd;
-    float side = attr.y;
-    vec3 Nf = faceforward(N, rd, N);
-
-    float veinMask = attr.x;
-    float thick = attr.z;
-    float hubMask = attr.w;
-
-    float detailFade = clamp(1.0 - pxScale * t * 180.0, 0.0, 1.0);
-    float micro = (vnoise(p.xz * 85.0) - 0.5) * detailFade;
-
-    if (uDebugMode == 1) return Nf * 0.5 + 0.5;
-    if (uDebugMode == 2) {
-        if (part > 0.5) return vec3(0.85, 0.55, 0.20);
-        return side > 0.0 ? vec3(0.15, 0.72, 0.55) : vec3(0.22, 0.46, 0.85);
+float canopy(vec2 p){
+    return smoothstep(.26,.66,.68*vnoise(p*2.2+4.)+.32*vnoise(p*5.2));
+}
+vec3 shadeLeaf(vec3 ro,vec3 rd,float t,float part,vec4 attr,float pxScale){
+    vec3 p=ro+t*rd,q=toLeafLocal(p),L=sun(),V=-rd;
+    vec3 N=leafNormal(p,.00052);
+    N=faceforward(N,rd,N);
+    if(uDebugMode==1)return .5+.5*N;
+    if(uDebugMode==2)return part>.5?vec3(.85,.55,.20):(attr.y>0.?vec3(.15,.72,.55):vec3(.22,.46,.85));
+    if(uDebugMode==3)return vec3(attr.x,attr.z*30.,attr.w);
+    float light=shade(p+.006*N,L)*(.12+.88*canopy(p.xz-.6*L.xz));
+    float nl=dot(N,L);
+    if(part>.5){
+        float s=clamp((p.y-water)/(hub.y-water),0.,1.);
+        vec2 uv=vec2(angle(p.xz-bend(s)),p.y);
+        return vec3(.145,.225,.052)*(.14+.43*max(0.,dot(N,normalize(vec3(-.7,.2,.7))))+1.7*light*max(nl,0.)+.22*max(-nl,0.))*
+          (.76+.44*vnoise(uv*vec2(9.,7.)))*smoothstep(-.03,.08,p.y-water);
     }
-    if (uDebugMode == 3) return vec3(veinMask, clamp(thick * 30.0, 0.0, 1.0), hubMask);
-
-    vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
-    getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
-
-    // Glaucous blue-green lotus top with pale chartreuse umbilicus & veins
-    vec3 topCol  = vec3(0.11, 0.255, 0.175);
-    vec3 botCol  = vec3(0.21, 0.315, 0.215);
-    vec3 veinCol = vec3(0.34, 0.43, 0.21);
-    vec3 hubCol  = vec3(0.46, 0.48, 0.24);
-    vec3 petCol  = vec3(0.22, 0.29, 0.14);
-
-    vec3 albedo = mix(botCol, topCol, step(0.0, side));
-    albedo = mix(albedo, veinCol, veinMask * 0.50);
-    albedo = mix(albedo, hubCol, hubMask * 0.72);
-    albedo += micro * 0.02;
-    if (part > 0.5) albedo = petCol + micro * 0.02;
-
-    // Lotus epicuticular wax papillae: velvety matte-satin top with pale glaucous grazing bloom
-    float rough = (side > 0.0) ? mix(0.56, 0.64, veinMask) : mix(0.68, 0.74, veinMask);
-    if (part > 0.5) rough = 0.54;
-    float F0 = 0.028;
-
-    float sh = softShadow(p + Nf * 0.004, keyDir, 0.01, 1.3);
-
-    float NoL = max(dot(Nf, keyDir), 0.0);
-    float NoV = max(dot(Nf, V), 1e-4);
-    vec3 H = normalize(keyDir + V);
-    float NoH = max(dot(Nf, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    float a2 = rough * rough * rough * rough;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * denom * denom + 1e-5);
-    float F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
-    float kG = (rough + 1.0); kG = kG * kG * 0.125;
-    float G = (NoV / (NoV * (1.0 - kG) + kG)) * (NoL / (NoL * (1.0 - kG) + kG));
-    vec3 spec = vec3(D * F * G / (4.0 * NoV * NoL + 1e-4)) * NoL * keyCol * sh;
-    vec3 diff = (albedo / PI) * (1.0 - F) * NoL * keyCol * sh;
-    vec3 fill = (albedo / PI) * max(dot(Nf, fillDir), 0.0) * fillCol;
-
-    // Subtle waxy epicuticular sheen at grazing angles on adaxial surface
-    float waxSheen = pow(1.0 - NoV, 3.2) * (side > 0.0 && part < 0.5 ? 1.0 : 0.0);
-    vec3 bloom = vec3(0.32, 0.44, 0.40) * waxSheen * (0.20 + 0.35 * NoL * sh);
-
-    vec3 sigma = vec3(19.0, 9.5, 38.0) * (part > 0.5 ? 6.0 : 1.0);
-    float pathLen = thick / max(abs(dot(Nf, backDir)), 0.35);
-    vec3 trans = exp(-sigma * pathLen);
-    float backWrap = max(dot(-Nf, backDir), 0.0) * 0.72 + 0.20 * pow(max(dot(V, -backDir), 0.0), 3.0);
-    float keyBackWrap = max(dot(-Nf, keyDir), 0.0) * 0.42;
-    vec3 sss = albedo * trans * (backCol * backWrap * 0.80 + keyCol * keyBackWrap * 0.35);
-    sss *= mix(1.0, 0.45, veinMask);
-
-    vec3 amb = albedo * mix(vec3(0.05, 0.07, 0.065), vec3(0.13, 0.16, 0.16), Nf.y * 0.5 + 0.5);
-    return amb + diff + spec + bloom + fill + sss;
+    vec2 uv=q.xz;
+    float r=length(uv),edge=border(angle(uv))-r;
+    float grain=vnoise(uv*397.);
+    vec2 w=uv+.009*vec2(vnoise(uv*31.),vnoise(uv*29.+3.));
+    float cells=net(w*39.);
+    // Small oblique side branches originate at each rib and dissolve
+    // into the finer network before the next rib.
+    float a=angle(uv);
+    float sector=flow(a,r)*21./TAU;
+    float tangent=fract(sector+.5)-.5;
+    float lateral=abs(tangent)*r*TAU/21.;
+    float branch=r-.63*lateral-.011*vnoise(uv*24.)+.008*sin(9.*a+18.*r);
+    float twig=bell((fract(14.*branch+.32*sin(33.*r+4.*a))-.5)/.042)
+      *smoothstep(.075,.32,r)*(1.-smoothstep(.38,.64,r))*(1.-smoothstep(.2,.49,abs(tangent)));
+    float fine=net(w*130.);
+    float mottle=.54*vnoise(w*6.)+.28*vnoise(w*19.)+.18*vnoise(w*63.);
+    float vein=attr.x;
+    float veinlets=.17*twig+.12*bell(cells/.10)+.058*bell(fine/.21);
+    vec3 green=mix(vec3(.006,.064,.055),vec3(.074,.204,.048),smoothstep(.22,.84,mottle));
+    green*=.89+.17*grain+.16*smoothstep(.02,.25,cells);
+    if(attr.y<0.)green=mix(green,vec3(.21,.32,.16),.55);
+    float rim=1.-smoothstep(.0004,.004+.008*sq(vnoise(uv*60.)),edge);
+    vec3 pigment=mix(green,vec3(.22,.33,.092),min(1.,.52*vein+.43*attr.w+veinlets));
+    pigment=mix(pigment,vec3(.43,.32,.05),rim*.67);
+    float hubRing=bell((r-.029+.0015*sin(9.*angle(uv)))/.004);
+    pigment=mix(pigment,vec3(.32,.38,.099)*(.68+.45*grain+.21*vnoise(uv*109.)-.2*hubRing),attr.w);
+    pigment*=1.-.26*bell(r/.012);
+    pigment*=.93+.13*smoothstep(.02,.35,fine);
+    float wax=pow(max(dot(N,normalize(L+V+1.e-6)),0.),17.);
+    vec3 diffuse=pigment*(vec3(.19,.28,.34)+vec3(2.3,2.13,1.49)*max(nl,0.)*light);
+    vec3 transmitted=vec3(.27,.53,.069)*max(-nl,0.)*(.38+.74*light)*(max(.04,1.-.71*vein-veinlets))*(.48+mottle);
+    return diffuse+transmitted+vec3(.58,.81,1.)*(.085*wax*light+.038*pow(1.-clamp(dot(N,V),0.,1.),3.))*(.8+.31*grain);
 }
-
-void main() {
-    vec2 res = (uResolution.x > 1.0 && uResolution.y > 1.0) ? uResolution : vec2(960.0, 720.0);
-    vec2 uv = (gl_FragCoord.xy - 0.5 * res) / res.y;
-
-    // Off-axis camera showing both the cupped shield top AND the descending central petiole underneath
-    vec3 camPos = (length(uCamPos) > 0.001) ? uCamPos : vec3(2.25, 1.3, -0.65);
-    vec3 camTar = (length(uCamPos) > 0.001) ? uCamTarget : vec3(0.0, 0.04, 0.0);
-    float fov   = (uCamFov > 1.0) ? uCamFov : 38.0;
-
-    vec3 ww = normalize(camTar - camPos);
-    vec3 up = abs(ww.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-    vec3 uu = normalize(cross(ww, up));
-    vec3 vv = cross(uu, ww);
-    float fl = 0.5 / tan(radians(fov) * 0.5);
-    vec3 rd = normalize(uu * uv.x + vv * uv.y + ww * fl);
-    float pxScale = 1.0 / (res.y * fl);
-
-    vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot;
-    getLighting(keyDir, keyCol, fillDir, fillCol, backDir, backCol, bgTop, bgBot);
-    vec3 col = mix(bgBot, bgTop, smoothstep(-0.45, 0.55, uv.y)) * (1.0 - 0.25 * dot(uv, uv));
-
-    vec2 box = boxIntersect(camPos, rd, vec3(-0.96, -0.82, -0.96), vec3(0.96, 0.72, 0.96));
-    if (box.y > max(box.x, 0.0)) {
-        float t = max(box.x, 0.001);
-        float tMax = box.y;
-        float prevT = t;
-        vec4 attr = vec4(0.0);
-        vec2 hit = vec2(1e5, 0.0);
-        bool found = false;
-
-        for (int i = 0; i < 128; i++) {
-            hit = leafSDF(camPos + rd * t, attr);
-            if (hit.x < 0.00055) { found = true; break; }
-            prevT = t;
-            t += max(hit.x, 0.0025);
-            if (t > tMax) break;
+vec3 pond(vec3 p){
+    vec2 uv=p.xz;
+    float d=length(uv-vec2(.24,-.03));
+    float rip=sin(89.*d-phase)*exp(-6.*d);
+    float ripple=vnoise(uv*vec2(3.,10.)+.16*vec2(sin(phase),cos(phase)))+.14*rip;
+    float sky=canopy(uv*.67+vec2(.5,.089*ripple));
+    float shadow=smoothstep(.56,1.,length(uv-hub.xz+sun().xz*.76));
+    vec3 c=mix(vec3(.003,.009,.009),vec3(.016,.037,.041),sky*sky*(.28+.72*shadow)*(.27+ripple));
+    c+=vec3(.038,.051,.039)*smoothstep(.59,1.,ripple)*sky*shadow;
+    // Project the reflected stem onto the water plane along the view ray.
+    vec3 eye=length(uCamPos)>.001?uCamPos:vec3(0.,1.32,2.58);
+    float s=clamp((uv.y+.03)*(eye.y-water)/max(.1,eye.z-uv.y)/(hub.y-water),0.,1.);
+    vec2 reflected=mix(uv,eye.xz,-s*(hub.y-water)/max(.01,eye.y-water));
+    float drift=s*(.16*(ripple-.5)+.038*sin(90.*uv.y+phase));
+    float stalk=1.-smoothstep(.012,.026+s*.035,length(reflected-bend(s)+vec2(drift,0.)));
+    c=mix(c,vec3(.015,.024,.005),stalk*.7);
+    c*=1.+.32*rip;
+    c+=vec3(.041,.063,.056)*bell((d-.023)/.004)*smoothstep(-.017,.02,uv.x-.24);
+    return c;
+}
+vec3 sampleLotus(vec2 pixel){
+    phase=TAU*fract(uTime/3.);
+    hub=vec3(.062*sin(phase),.11-.006*sq(sin(phase)),.024*cos(phase));
+    frame=mat3(1.);
+    for(int i=0;i<3;i++){
+        frame[i].xy=turn(-.305+.085*sin(phase+.35))*frame[i].xy;
+        frame[i].yz=turn(-.125-.068*cos(phase))*frame[i].yz;
+    }
+    vec2 res=max(uResolution,vec2(1.));
+    vec2 uv=(pixel-.5*res)/res.y;
+    vec3 ro=vec3(0,1.32,2.58),target=vec3(-.015,.005,0.);
+    float fov=30.8;
+    if(uCamMode==1){target=hub+vec3(.107,.038,.09);fov=11.;}
+    if(length(uCamPos)>.001){ro=uCamPos;target=uCamTarget;}
+    if(uCamFov>1.)fov=uCamFov;
+    vec3 F=normalize(target-ro),R=normalize(cross(F,abs(F.y)>.98?vec3(0,0,1):vec3(0,1,0)));
+    float fl=.5/tan(radians(fov*.5));
+    vec3 rd=normalize(F*fl+R*uv.x+cross(R,F)*uv.y);
+    float tw=(water-ro.y)/(rd.y+1.e-8);
+    vec3 col=tw>0.?pond(ro+rd*tw):vec3(.016,.038,.04);
+    vec2 box=boxIntersect(ro,rd,vec3(-1.,water,-1.),vec3(1.,1.,1.));
+    float t=max(.001,box.x);
+    vec4 a;
+    float best=1.,nearT=t;
+    for(int i=0;i<320;i++){
+        if(t>box.y)break;
+        vec2 h=surface(ro+rd*t,a);
+        if(h.x<best){nearT=t;best=h.x;}
+        // A nearly tangent ray can linger above one of the fine folds.
+        if(h.x<.00038 || (i==319 && best<.0015)){
+            t=nearT;
+            h=leafSDF(ro+rd*t,a);
+            col=shadeLeaf(ro,rd,t,h.y,a,1./(res.y*fl));
+            break;
         }
-        if (found) {
-            if (hit.x < 0.0) {
-                float lo = prevT, hi = t;
-                for (int j = 0; j < 5; j++) {
-                    float mid = 0.5 * (lo + hi);
-                    vec4 ma;
-                    if (leafSDF(camPos + rd * mid, ma).x < 0.0) hi = mid; else lo = mid;
-                }
-                t = 0.5 * (lo + hi);
-                hit = leafSDF(camPos + rd * t, attr);
-            }
-            col = shadeLeaf(camPos, rd, t, hit.y, attr, pxScale);
-        }
+        t+=.51*h.x;
     }
-
-    if (uDebugMode == 0) {
-        float expMul = (uExposure > 0.001) ? uExposure : 1.0;
-        col = pow(aces(col * expMul), vec3(1.0 / 2.2));
+    if(uDebugMode==0)col=pow(aces(col*(uExposure>.001?uExposure:1.)*(1.-.36*dot(uv,uv))),vec3(1./2.2));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.213,.715,.072)));
+    return col;
+}
+void main(){
+    vec3 c=vec3(0.);
+    vec2 offset=vec2(.125,.375);
+    for(int j=0;j<4;j++){
+        c+=sampleLotus(gl_FragCoord.xy+offset);
+        offset=vec2(-offset.y,offset.x);
     }
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    fragColor=vec4(c*.25,1.);
 }

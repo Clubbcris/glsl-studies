@@ -41,66 +41,125 @@ float noiseVolume(vec3 p){
     float b=mix(mix(randCell(k),randCell(k+vec2(1,0)),f.x),mix(randCell(k+vec2(0,1)),randCell(k+1.),f.x),f.y);
     return mix(a,b,f.z);
 }
-float bed(vec3 p){return p.z+.051*sin(3.*p.x+.86*p.y)+.024*sin(7.2*p.x-.9*p.y)+.24*p.y;}
-float pores(vec3 p){
-    vec3 q=vec3(p.x,p.y,bed(p));
-    return .53*noiseVolume(q*vec3(4.6,8.,15.))+.29*noiseVolume(q*vec3(11.,15.,26.)+4.)
-        +.12*noiseVolume(q*42.+9.)+.06*noiseVolume(q*95.)
-        +.040*sin(q.z*46.)-.622;
+uniform float uTime;
+uniform int uCamMode, uLightMode;
+uniform float uOpen;
+const vec3 sizeB=vec3(.99,.66,.218);
+float bed(vec3 p){
+    return p.z+.34*p.y+.052*p.x+.125*(stone(p.xy*1.85+8.)-.5)+.009*(field(p.xy*24.)-.5);
 }
 float hull(vec3 p){
-    vec3 d=abs(p)-vec3(.99,.66,.218);
-    float chamfer=max(d.x+d.z+.023,max(d.y+d.z+.023,d.x+d.y+.038))*.707;
-    return max(chamfer,max(d.x,max(d.y,d.z)));
+    vec3 a=abs(p)-sizeB;
+    float edge=max(min(a.x,a.y),min(max(a.x,a.y),a.z));
+    float r=.006;
+    if(edge>-.024)r+=.016*smoothstep(.53,.84,noiseVolume(p*45.))*smoothstep(-.024,-.007,edge);
+    vec3 d=a+r;
+    return length(max(d,0.))+min(max(d.x,max(d.y,d.z)),0.)-r;
 }
-float surface(vec3 p){return max(hull(p),pores(p)*.12);}
+// Interconnected vesicles elongated along precipitation surfaces.
+float holes(vec3 p,float h){
+    vec3 q=vec3(p.xy,h);
+    float belt=field(vec2(p.x*2.7,h*18.+7.));
+    float v=.46*noiseVolume(q*vec3(9.,12.,25.))+.28*noiseVolume(q*vec3(23.,32.,55.)+5.)
+        +.17*noiseVolume(q*74.)+.09*noiseVolume(q*175.);
+    float channels=(v-.682+.205*(belt-.5))*.047;
+    float pinholes=(noiseVolume(q*vec3(88.,116.,153.)+8.)-.877+.09*(belt-.5))*.007;
+    return max(channels,pinholes);
+}
+float surface(vec3 p){return max(hull(p),holes(p,bed(p)));}
+// Soft projection of the full thickness, with a separate contact term.
+vec3 ground(vec3 p,vec3 l){
+    vec2 d=l.xy/l.z;
+    vec2 a=abs(p.xy)-sizeB.xy;
+    float contact=length(max(a,0.));
+    // In inverse height the four projected edge clearances are affine.
+    // Their maximum reaches its minimum at an endpoint or an edge crossing.
+    vec4 m=vec4(p.xy,-p.xy)-sizeB.xyxy;
+    vec4 b=vec4(d,-d);
+    float clearance=100.;
+    for(int i=0;i<7;i++){
+        int j=i<3?0:(i<5?1:2);
+        int k=i<3?i+1:(i<5?i-1:3);
+        float den=m[j]-m[k];
+        float u=1./.436;
+        if(i<6 && abs(den)>.000001)u=max(u,(b[k]-b[j])/den);
+        vec4 e=m*u+b;
+        clearance=min(clearance,max(max(e.x,e.y),max(e.z,e.w)));
+    }
+    float visibility=smoothstep(-.34,.34,clearance);
+    float f=.92+.13*stone(p.xy*6.)+.06*field(p.xy*300.);
+    return vec3(.055,.065,.072)*f*(.24+.76*visibility)*(.17+.83*(1.-exp(-13.*contact)))*exp(-.24*dot(p.xy,p.xy));
+}
 vec3 study(vec2 uv){
-    vec3 eye=normalize(vec3(.43,-.81,.75));
+    float phase=TAU*fract(uTime/3.)-2.513274;
+    vec3 lamp=normalize(vec3(1.14*sin(phase-.57),-.47+.49*cos(phase),.94-.28*cos(phase)));
+    if(uLightMode==2)lamp=normalize(vec3(-1.,-.36+.29*sin(phase),.18+.06*sin(phase)));
+    if(uLightMode==3)lamp=normalize(vec3(.2+.68*sin(phase),1.,.62));
+    vec3 eye=normalize(vec3(.41,-.87,.77));
     vec3 right=normalize(cross(vec3(0,0,1),eye)),up=cross(eye,right);
-    vec3 origin=right*uv.x+up*(uv.y-.015)+eye*3.;
-    vec3 ray=-eye, lamp=normalize(vec3(-.51,-.38,.79));
-    vec3 floorPos=origin+ray*((-.221-origin.z)/ray.z);
-    vec2 sh=floorPos.xy+vec2(-.033,.036);
-    vec2 sid=abs(sh)-vec2(1.,.67);
-    float shadow=exp(-length(max(sid,0.))*11.);
-    vec3 ground=vec3(.38,.350,.300)*(.94+.065*field(floorPos.xy*90.))*(1.-.48*shadow);
-    vec3 v1=(-vec3(1.,.67,.224)-origin)/ray,v2=(vec3(1.,.67,.224)-origin)/ray;
+    vec3 origin=right*uv.x+up*uv.y+eye*3.;
+    vec3 ray=-eye;
+    vec3 floorPos=origin+ray*((-sizeB.z-origin.z)/ray.z);
+    vec3 v1=(-sizeB-origin)/ray,v2=(sizeB-origin)/ray;
     vec3 enter=min(v1,v2),leave=max(v1,v2);
     float t=max(enter.x,max(enter.y,enter.z)),end=min(leave.x,min(leave.y,leave.z));
-    if(t>end)return ground;
-    float start=t;vec3 hit=origin+t*ray;
-    for(int i=0;i<97;i++){
-        hit=origin+t*ray;
-        float d=surface(hit);
-        if(d<.00055||t>end)break;
-        t+=max(.00125,min(.020,.61*d));
+    if(t>end)return ground(floorPos,lamp);
+    float prev=t;
+    for(int i=0;i<150;i++){
+        float d=surface(origin+t*ray);
+        if(d<.00018){
+            if(d<0.)for(int k=0;k<5;k++){
+                float m=.5*(prev+t);
+                if(surface(origin+m*ray)>0.)prev=m;else t=m;
+            }
+            break;
+        }
+        prev=t;t+=.52*d;
+        if(t>end)return ground(floorPos,lamp);
     }
-    if(t>end ||surface(hit)>.003)return ground;
-    const float e=.0015;
-    vec3 gradient=vec3(surface(hit+vec3(e,0,0))-surface(hit-vec3(e,0,0)),
-        surface(hit+vec3(0,e,0))-surface(hit-vec3(0,e,0)),
-        surface(hit+vec3(0,0,e))-surface(hit-vec3(0,0,e)));
-    vec3 n=normalize(gradient+1e-7);
-    float lumen=1.;
-    for(int j=1;j<=6;j++){
-        float stepL=float(j)*.012;
-        lumen=min(lumen,smoothstep(-.002,.006,surface(hit+n*.003+lamp*stepL)));
+    vec3 p=origin+t*ray;
+    const vec2 k=vec2(1.,-1.);
+    float e=.00065;
+    vec3 n=normalize(k.xyy*surface(p+e*k.xyy)+k.yyx*surface(p+e*k.yyx)+
+        k.yxy*surface(p+e*k.yxy)+k.xxx*surface(p+e*k.xxx)+1e-8);
+    float h=bed(p),grain=noiseVolume(p*330.),crystal=noiseVolume(p*105.);
+    h+=.006*(crystal-.5)+.0016*(grain-.5);
+    vec2 q=vec2(p.x+.53*p.y,h);
+    float band=stone(q*vec2(2.6,24.)+34.);
+    float lam=stone(q*vec2(6.,125.));
+    float film=field(q*vec2(15.,325.)+6.);
+    float tone=clamp(.53+1.29*(band-.5)+.59*(lam-.5)+.25*(film-.5)+.3*(crystal-.5)+.22*(grain-.5),0.,1.);
+    vec3 base=mix(vec3(.31,.163,.074),vec3(.94,.803,.596),tone);
+    float pit=smoothstep(.69,.84,.67*crystal+.33*grain+.1*(.5-band));
+    float spar=smoothstep(.59,.84,lam+.25*(film-.5));
+    base=mix(base,vec3(1.,.92,.78),.47*spar);
+    base*=1.-.25*pit;
+    float depth=max(0.,-hull(p));
+    float wall=smoothstep(.0003,.003,depth);
+    base*=mix(vec3(1.),vec3(.88,.78,.63)*(.65+.72*grain),wall);
+    float ao=.12+.88*exp(-depth*86.);
+    float vis=1.;
+    if(depth>.0002)for(int i=1;i<=9;i++){
+        float s=float(i*i)*.0011;
+        vis=min(vis,smoothstep(-.001,.0015,surface(p+n*.0012+lamp*s)));
     }
-    float strata=bed(hit),lime=noiseVolume(hit*71.);
-    float ribbon=field(vec2(hit.x*2.5+hit.y,strata*52.));
-    vec3 calcite=mix(vec3(.621,.486,.331),vec3(.918,.835,.695),.26+.63*ribbon);
-    float fineBed=field(vec2(hit.x*2.3+hit.y*1.7,strata*125.));
-    calcite+=.068*(lime-.5)+.063*(fineBed-.5)+.018*sin(strata*205.+2.*ribbon);
-    float depth=t-start;
-    calcite*=.47+.51*max(0.,dot(n,lamp))*(.39+.61*lumen)+.075*max(0.,n.z);
-    calcite*=.38+.62*exp(-23.*depth);
-    return calcite;
+    vec3 ns=normalize(n+vec3(grain-.5,crystal-.5,lam-.5)*(.093+.21*pit+.4*wall));
+    float nd=max(dot(lamp,ns),0.);
+    vec3 fill=vec3(.24,.254,.28)+.13*n.z+.1*max(n.x,0.);
+    float shine=pow(max(0.,dot(ns,normalize(lamp+eye))),38.);
+    return (base*(fill+.97*nd*vis)+.12*shine*vis)*ao*(.54+.46*smoothstep(-.218,-.13,p.z));
 }
-
-void main() {
-    vec2 p = (2.0 * gl_FragCoord.xy - uResolution) / min(uResolution.x, uResolution.y);
-    // Two diagonally staggered samples soften subpixel grain and crystal boundaries.
-    vec2 offset = vec2(0.28, -0.19) * pixel();
-    vec3 rgb = (study(p - offset) + study(p + offset)) * 0.5;
-    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+// Narkowicz ACES filmic approximation.
+vec3 displayColor(vec3 c){
+    c*=.76;
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(1./2.2));
+}
+void main(){
+    float dx=max(2.68/uResolution.x,1.96/uResolution.y);
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*dx;
+    if(uCamMode==1){p=p*.39+vec2(.045,-.13);dx*=.39;}
+    vec2 o=dx*vec2(.26,-.2);
+    vec3 rgb=.5*(displayColor(study(p+o))+displayColor(study(p-o)));
+    if(uLightMode==1)rgb=vec3(dot(rgb,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(rgb,1.);
 }

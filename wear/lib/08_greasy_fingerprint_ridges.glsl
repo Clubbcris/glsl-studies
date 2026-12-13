@@ -34,50 +34,87 @@ float sq(float x) { return x*x; }
 
 float gauss(float x) { return exp(-sq(x)); }
 
-vec3 glass(vec2 p) {
-    vec2 q=rotate(-.34)*p;
-    float softbox=gauss((q.x+.40)/.38)+.38*gauss((q.x-.68)/.12);
-    return vec3(.039,.071,.099)+vec3(.072,.094,.116)*softbox+
-           .012*(noise(p*310.)-.5);
+uniform float uTime;
+uniform int uCamMode, uLightMode;
+uniform float uOpen;
+const float TAU=6.28318530718;
+float defect(vec2 q,vec2 a,vec2 b){
+    vec2 x=q-a,y=q-b;
+    return atan(x.y*y.x-x.x*y.y,dot(x,y)+1e-7);
 }
-float dislocation(vec2 q,vec2 start,vec2 stop) {
-    // A pair of opposite phase defects creates a local ridge ending and a bifurcation.
-    vec2 a=q-start,b=q-stop;
-    return atan(a.y*b.x-a.x*b.y,dot(a,b)+.000001);
+// Millimetres on the glass. Recurve around the end of a bent ridge,
+// with pressure distortion on the outer turns.
+float deposit(vec2 p,float seed,float px){
+    vec2 q=p+seed*35.;
+    float grain=noise(q*20.), fine=noise(q*47.);
+    float pool=fbm(q*1.25);
+    float edge=length(vec2(p.x*(1.+.017*p.y),p.y*.79));
+    float pressure=1.-smoothstep(4.6,7.85-seed*1.35,edge+1.7*(pool-.5)+.5*(grain-.5));
+    vec2 v=p-vec2(-1.+seed,1.25);
+    v+=vec2(.45*sin(.62*p.y+.23*p.x+seed),.3*cos(.57*p.x+seed));
+    v=rotate(.91+.38*seed)*v;
+    v.y-=.038*sq(max(v.x,0.));
+    // Taper the core progressively and let the outer flow turn under the pad.
+    float t=max(v.x,0.);
+    float r=length(vec2(min(v.x,0.)+.105*t,v.y));
+    float field=r+.026*t*t+.24*sin(p.y*.65+.3*p.x);
+    float phase=TAU*(field/.475+.49*(fbm(q*.7)-.5)+.16*(fbm(q*3.)-.5));
+    phase+=defect(p,vec2(-3.,2.),vec2(-4.,3.3));
+    phase+=defect(p,vec2(-.8,4.5),vec2(1.,4.2));
+    phase+=defect(p,vec2(2.1,.8),vec2(3.8,-1.));
+    phase+=defect(p,vec2(-2.5,-2.8),vec2(-.3,-4.1));
+    phase+=defect(p,vec2(.4,-.9),vec2(1.2,-1.8));
+    float slip=smoothstep(-2.,6.,p.x-p.y+.6*pool);
+    float moisture=.61*pool+.27*noise(q*4.5)+.12*grain;
+    float width=.24*(pressure-1.)+1.65*(moisture-.48)+.24*(fine-.5);
+    float aa=.26+min(1.25,px*9.);
+    float ridge=smoothstep(-aa,aa,cos(phase)+width);
+    // Short trails of partial transfer where the pad slid on release.
+    float trace=noise(q*vec2(17.,2.7));
+    float sweep=2.25*slip*(.62+.74*pool);
+    float smear=.5+.41*cos(phase-sweep)*sin(sweep+.001)/(sweep+.001);
+    // Constrain sweat openings to the crest and break up dry margins separately.
+    float crest=cos(phase+.44*(grain-.5));
+    float pores=smoothstep(.66,.86,noise(rotate(.6)*q*6.3)+.17*(crest-1.));
+    float dry=smoothstep(.71,.91,noise(q*5.7)+.12*(grain-.5));
+    float fissure=p.y+.61*p.x+.13*sin(2.*p.x)+.09*pool;
+    float crease=gauss((fissure-2.9)/.062)*gauss((p.x+1.)/2.);
+    float beading=noise(q*93.);
+    float oil=mix(ridge,smear,.55*slip*(.32+trace))*smoothstep(.2,.72,moisture+.09*(fine-.5));
+    oil*= (1.-.94*pores)*(1.-.71*dry)*(1.-.92*crease);
+    return pressure*(oil*(.49+.32*grain+.23*fine+.2*beading)+.034*trace*trace*slip+.022*pool);
 }
-vec3 printOn(vec3 col,vec2 q,float exposure) {
-    vec2 pad=q;
-    pad.x*=1.+.11*q.y;
-    float boundary=length(pad*vec2(1.02,.84));
-    float pressure=(1.-smoothstep(.66,1.04,boundary+.105*(fbm(q*9.)-.5)));
-    // A hooked ridge recurves at its upper end, and exits at the ulnar side below.
-    vec2 v=q-vec2(-.14,.16);
-    v.x+=.12*v.y-.70*sq(min(v.y,0.))+.128*sin(2.8*v.y);
-    float loopRadius=length(vec2(v.x, max(v.y,0.)+.13*min(v.y,0.)));
-    // Below the recurve the same ridges exit the impression on one side.
-    float field=loopRadius+.07*sq(min(v.y,0.))+.046*sin(3.2*v.y)*v.x;
-    float phase=field*117.+.66*sin(7.*v.y)+.75*fbm(q*19.)+.42*sin(11.*q.x+6.*q.y);
-    phase+=dislocation(q,vec2(-.43,.14),vec2(-.48,.32));
-    phase+=dislocation(q,vec2(.34,-.18),vec2(.41,-.33));
-    phase+=dislocation(q,vec2(-.02,.51),vec2(.16,.57));
-    float aa=clamp(117.*fwidth(field),.0,3.2);
-    float ridge=mix(smoothstep(-.24-.15*aa,.52+.10*aa,cos(phase)),.45,smoothstep(1.9,3.2,aa));
-    float pores=noise(vec2(q.x*125.+2.4*sin(17.*q.y),q.y*139.));
-    float breaks=smoothstep(.68,.83,pores);
-    float transfer=smoothstep(.12,.65,fbm(q*13.)+.12*noise(q*83.));
-    float oil=pressure*transfer*ridge*(1.-.82*breaks);
-    float drag=pressure*.080*smoothstep(.31,.67,noise(vec2(q.x*47.,q.y*4.)));
-    float lamp=gauss((q.x-.42*q.y+.20)/.54);
-    vec3 reflectance=mix(vec3(.35,.43,.46),vec3(.80,.73,.55),lamp);
-    return mix(col,reflectance,exposure*(oil*(.72+.20*lamp)+drag));
+// Filmic fit by Krzysztof Narkowicz, see THIRD_PARTY_NOTICES.md.
+vec3 film(vec3 c){
+    return pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
 }
-vec3 study(vec2 p) {
-    vec3 col=glass(p);
-    col=printOn(col,rotate(.38)*(p-vec2(1.02,.80))*1.86,.43);
-    return printOn(col,rotate(-.34)*(p-vec2(-.16,.03))*1.23,1.);
-}
-
-void main() {
-    vec2 position=(2.0*gl_FragCoord.xy-uResolution)/max(1.0,min(uResolution.x,uResolution.y));
-    fragColor=vec4(clamp(study(position),0.0,1.0),1.0);
+void main(){
+    float px=(uCamMode==1?8.:20.)/max(1.,min(uResolution.x,uResolution.y));
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px;
+    if(uCamMode==1)p+=vec2(-2.6,1.);
+    float a=TAU*fract(uTime/3.)-.94248;
+    float oil=deposit(rotate(-.26)*(p+vec2(2.,0.)),0.,px);
+    oil+=.39*deposit(rotate(.38)*(p-vec2(11.65,7.7)),1.,px);
+    vec2 uv=rotate(.48+.17*cos(a))*p;
+    float x=uv.x-6.7*cos(a)+1.7;
+    float key=gauss(x/5.6)*gauss((uv.y-3.*sin(a))/12.);
+    float strip=gauss((x-4.9)/.79)*gauss((uv.y+3.)/7.);
+    float fill=gauss((uv.x+7.)/5.);
+    vec3 cool=vec3(.36,.66,1.), warm=vec3(1.,.74,.43);
+    vec3 glass=vec3(.003,.006,.011)+cool*(.017*fill+.017*key+.105*strip);
+    float dust=smoothstep(.914,.999,noise(rotate(.74)*p*12.+57.));
+    glass+=dust*(.005+.016*key);
+    // The oily film broadens the reflected light and partially masks its sharp image.
+    vec3 scatter=cool*(.026+.112*fill+.1*gauss((x-5.)/2.5))+warm*.54*key;
+    vec2 slope=vec2(dFdx(oil),dFdy(oil))/px;
+    float glint=gauss((x-.095*dot(slope,vec2(.8,-.6)))/1.8);
+    // Weak wavelength-dependent return through uneven residue.
+    vec3 tint=cos(vec3(6.4,7.6,9.1)*(.6*oil+.83*noise(p*1.9)+.27));
+    scatter*=1.+.082*tint;
+    scatter+=warm*glint*.28*smoothstep(3.,29.,length(slope));
+    if(uLightMode==2)scatter*=.25+2.1*gauss(x/2.6);
+    if(uLightMode==3){glass+=vec3(.55,.69,.78)*(.2+.6*key);scatter*=.12;}
+    vec3 col=film(mix(glass,scatter,clamp(oil,0.,1.)));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

@@ -4,6 +4,9 @@
 // Wholecloth quilt | a cut edge exposes the cotton batting under the stitched channels.
 // WebGL2: draw a fullscreen triangle with uResolution set to the framebuffer size.
 precision highp float;
+precision highp int;
+uniform float uTime,uOpen;
+uniform int uCamMode,uLightMode;
 uniform vec2 uResolution;
 out vec4 fragColor;
 const float PI=3.14159265359;
@@ -26,91 +29,169 @@ vec2 field() { return (gl_FragCoord.xy-.5*uResolution)*pixel(); }
 mat2 turn(float a) { return mat2(cos(a),sin(a),-sin(a),cos(a)); }
 float aa(float d,float footprint) { return 1.-smoothstep(-footprint*.55,footprint*.55,d); }
 float band(float phase,float footprint) { return cos(phase)*exp(-.11*sq(min(footprint,12.))); }
-float segment(vec2 p,vec2 a,vec2 b) {
-    vec2 v=b-a;
-    return length(p-a-v*sat(dot(p-a,v)/max(dot(v,v),1e-8)));
-}
-vec3 backdrop(vec2 p,vec3 tint) {
-    return tint*(.86+.20*noise(p*3.)+.07*noise(p*32.)+.045*noise(p*130.));
-}
-float weave(vec2 uv,float fp) {
-    // Two intersecting yarn systems. Each arches above alternate crossings.
-    vec2 g=uv+.105*vec2(noise(vec2(uv.y*.17,1.)),noise(vec2(uv.x*.17,6.)));
-    vec2 cell=floor(g+.5), f=fract(g+.5)-.5;
+// Crimped warp and weft. The higher arch hides the lower at each crossing.
+vec3 lamp,eye;
+float weave(vec2 uv,float fp,vec3 H,vec2 slope){
+    vec2 g=uv+.24*vec2(noise(uv*.13),noise(uv*.13+14.));
+    vec2 cell=floor(g+.5), f=g-cell;
     float parity=1.-2.*mod(cell.x+cell.y,2.);
-    vec2 roundness=sqrt(max(vec2(0.),1.-(f*f)/(.515*.515)));
-    vec2 z=roundness*.56+parity*vec2(cos(PI*f.y),-cos(PI*f.x))*.21;
-    float warp=smoothstep(-.075,.075,z.x-z.y);
-    float arc=mix(roundness.y,roundness.x,warp);
-    float face=mix(f.y,-f.x,warp);
-    float thread=mix(g.x+f.y*.87,g.y-f.x*.87,warp);
-    float twist=band(thread*15.,fp*15.);
-    float contact=1.-.26*exp(-abs(z.x-z.y)*9.);
-    float value=(.62+.36*arc+.24*face+.063*twist)*contact;
-    return mix(value,.88,smoothstep(.30,1.15,fp));
+    vec2 arc=sqrt(max(vec2(.0),1.-f*f*3.87));
+    vec2 z=.48*arc+.23*parity*vec2(cos(PI*f.y),-cos(PI*f.x));
+    float w=smoothstep(-.055,.055,z.x-z.y);
+    float face=mix(f.y,f.x,w);
+    float crest=mix(arc.y,arc.x,w);
+    vec2 dir=mix(vec2(1,0),vec2(0,1),w);
+    vec3 T=normalize(vec3(dir,dot(dir,slope)));
+    float lobe=exp(-sq(dot(H,T)*3.4));
+    float turnPhase=dot(g,dir)*3.6+face*14.;
+    float slub=noise(cell+31.)-.5;
+    float yarn=.38+.53*crest+.22*face+.12*slub+.065*band(turnPhase,fp*15.);
+    yarn*=1.-.3*exp(-abs(z.x-z.y)*10.);
+    return mix(yarn,.775,smoothstep(.15,.59,fp))+.21*mix(lobe,.48,smoothstep(.14,.55,fp));
 }
-
-vec2 quilting(vec2 p) {
-    // A pair of gently bowed seam families compress a diamond of filling.
-    return vec2(p.x+.76*p.y+.10*sin(2.8*p.y),p.x-.76*p.y+.06*sin(4.*p.y))*1.53;
+vec3 sew(vec3 base,vec2 a,vec2 across,float fp){
+    if(abs(a.x)>.036)return base;
+    float along=a.y*11.+.04*sin(a.y*22.);
+    float id=floor(along);
+    float u=fract(along)-.5;
+    float side=a.x+.003*(hash(vec2(id,round(a.x)))-.5)+u*.003;
+    float tip=.272+.065*(hash(vec2(id,9.))-.5);
+    float end=(abs(u)-tip)/11.;
+    float radius=.0051-.0017*smoothstep(-.008,.002,end);
+    float dist=length(vec2(side,max(0.,end)));
+    float eyelet=length(vec2(side,end-.002));
+    base*=1.-.83*exp(-sq(eyelet/.007));
+    base*=1.-.57*exp(-sq(dist/.009));
+    float f=clamp(side/radius,-1.,1.);
+    float twist=along*TAU*6.+3.8*f;
+    float ply=band(twist,fp*460.);
+    float light=.23+.69*sqrt(max(0.,1.-f*f))+.29*f*dot(lamp.xy,across)+.17*ply;
+    vec3 thread=vec3(.99,.71,.37)*max(.12,light)*(.83+.36*noise(vec2(side*840.,along*27.)))*(1.-.68*smoothstep(-.01,.004,end));
+    return mix(base,thread,aa(dist-radius-.00035*ply,fp));
 }
-float loft(vec2 p) {
-    vec2 g=quilting(p), f=abs(sin(PI*g));
-    float fill=pow(max(.00001,f.x*f.y),.52);
-    vec2 edge=abs(fract(g+.5)-.5);
-    float seam=min(edge.x,edge.y);
-    float along=edge.x<edge.y?g.y:g.x;
-    float gathers=sin(35.*along+16.*seam+1.2*sin(13.*along));
-    return .165*fill+.012*gathers*exp(-seam*10.)*smoothstep(0.,.065,seam);
+vec2 grid(vec2 p){
+    return turn(.72)*(p+.022*sin(4.*p.yx+.5)+.009*sin(9.*p.yx+1.))/.93+vec2(.17,.47);
 }
-vec3 topCloth(vec2 p,float fp) {
-    float e=.0025,h=loft(p);
-    vec2 slope=vec2(loft(p+vec2(e,0))-loft(p-vec2(e,0)),loft(p+vec2(0,e))-loft(p-vec2(0,e)))/(2.*e);
-    vec3 n=normalize(vec3(-slope,1.));
-    float light=.54+.48*max(dot(n,normalize(vec3(-.55,.6,.66))),0.);
-    vec2 g=quilting(p), f=fract(g+.5)-.5;
-    bool first=abs(f.x)<abs(f.y);
-    float across=first?f.x:f.y, along=first?g.y:g.x;
-    float course=along*9.;
-    float id=floor(course+.5);
-    float stitch=segment(vec2(across,fract(course+.5)-.5)*vec2(1.,1./9.),
-                  vec2(0,-.025),vec2(.001,.025));
-    vec3 cloth=vec3(.26,.49,.48)*weave((p+slope*.009)*76.,fp*76.)*light;
-    cloth*=.93+.08*noise(p*4.);
-    cloth*=1.-.30*exp(-abs(across)*73.);
-    float stitchCast=segment(vec2(across+.0028,fract(course+.5)-.5)*vec2(1.,1./9.),
-                             vec2(0,-.025),vec2(.001,.025));
-    cloth*=1.-.30*exp(-sq(stitchCast/.0085));
-    float eye=max(abs(across)-.004,abs(abs(fract(course+.5)-.5)-.24)*.11-.006);
-    cloth*=1.-.41*aa(eye,fp);
-    vec3 cotton=vec3(.84,.77,.58)*(.78+.17*band(course*21.+id,fp*260.));
-    return mix(cloth,cotton,aa(stitch-.0048,fp*1.65));
+// Cross-grain gathering decays away from each line of hand quilting.
+float gather(vec2 g){
+    float d=fract(g.x+.5)-.5;
+    vec2 u=vec2(d*5.,g.y*15.+d*3.+noise(g*6.));
+    float fold=noise(u)+.48*noise(u*2.35+7.)-.74;
+    return .026*fold*exp(-abs(d)*10.)*smoothstep(.0,.055,abs(d));
 }
-void main() {
-    vec2 p=turn(-.18)*field();
-    float fp=pixel();
-    float edge=-.38+.074*sin(2.7*p.x+.7);
-    float height=loft(vec2(p.x,edge));
-    float top=edge+.78*height;
-    float bottom=edge-.073-.71*height;
-    float nap=.024*(noise(vec2(p.x*178.,3.))-.5)+.006*sin(166.*p.x);
-    vec3 c=backdrop(p,vec3(.46,.382,.30));
-    c*=1.-.46*exp(-max(bottom-.028-p.y,0.)*14.);
-    float filling=aa(bottom-p.y+nap,fp);
-    float t=sat((p.y-bottom)/max(.01,top-bottom));
-    float fleecy=noise(vec2(p.x*53.,p.y*82.))+.5*noise(p*176.);
-    float lanes=p.y*159.+2.4*sin(18.*p.x)+1.2*noise(p*36.);
-    float filaments=band(TAU*lanes,fp*770.);
-    float fibre=.5+.5*filaments;
-    float slubs=noise(vec2(p.x*71.,p.y*163.));
-    vec3 wadding=vec3(.88,.85,.72)*(.57+.19*fleecy+.10*fibre+.11*t+.12*slubs);
-    wadding*=.84+.16*sin(PI*t);
-    c=mix(c,wadding,filling);
-    float backing=abs(p.y-bottom+.012)-.019-nap*.32;
-    c=mix(c,vec3(.33,.42,.35)*weave(p*111.,fp*111.),aa(backing,fp));
-    vec2 clothUV=vec2(p.x,p.y-.78*height*exp(-max(p.y-top,0.)*9.));
-    c=mix(c,topCloth(clothUV,fp),aa(top-p.y+nap*.21,fp));
-    float lip=abs(p.y-top+.004*(noise(p*147.)-.5))-.0045;
-    c=mix(c,vec3(.44,.60,.54)*(.91+.09*band(p.x*493.,fp*493.)),aa(lip,fp));
-    fragColor=vec4(c,1.);
+float height(vec2 p){
+    vec2 g=grid(p),f=sin(PI*g);
+    vec2 r=pow(f*f+.004,vec2(.31))-.181;
+    float belly=r.x*r.y;
+    return .046+(.276+.063*(noise(p*3.)-.5))*belly+gather(g)+gather(g.yx+vec2(0,8))+.009*(noise(p*11.)-.5);
+}
+float cut(float x){return .055*sin(3.*x+.4);}
+float px;
+vec3 top(vec2 p,float z){
+    float e=.001;
+    vec2 s=vec2(height(p+vec2(e,0))-height(p-vec2(e,0)),height(p+vec2(0,e))-height(p-vec2(0,e)))/(2.*e);
+    vec3 N=normalize(vec3(-s,1));
+    vec2 g=grid(p),f=fract(g+.5)-.5;
+    float ao=.33+.67*smoothstep(.024,.146,z);
+    float shadow=1.;
+    for(int k=1;k<=5;k++){
+        float d=.018*float(k*k);
+        vec2 sampleP=p+lamp.xy*d;
+        float inside=smoothstep(-.01,.022,sampleP.y-cut(sampleP.x));
+        shadow=min(shadow,mix(1.,smoothstep(-.46,.42,(z+.004-height(sampleP))/d+lamp.z),inside));
+    }
+    float fp=px*clamp(1./max(.1,dot(eye,N)),1.,2.3);
+    vec2 uv=p+.012*sin(p.yx*5.)+.007*turn(-.72)*sin(g*TAU)+.0008*s;
+    // Integrate the two projected yarn axes separately over the pixel.
+    // Invert the projection yScreen=.75*y+.66144*z using the local slope.
+    float jac=max(.26,.75+.66144*s.y);
+    vec2 dx=vec2(1.,-.66144*s.x/jac)*px*126.;
+    vec2 dy=vec2(0.,px*126./jac);
+    vec3 H=normalize(eye+lamp);
+    float footprint=max(length(dx),length(dy));
+    float yarn=.5*(weave(uv*126.+.27*dx+.15*dy,footprint,H,s)+
+                   weave(uv*126.-.27*dx-.15*dy,footprint,H,s));
+    vec3 cotton=vec3(.035,.123,.131)*yarn*(.69+.23*noise(p*5.)+.19*noise(uv*190.)+.14*noise(uv*415.));
+    cotton=sew(cotton,vec2(f.x,g.y),vec2(.75,-.66),fp);
+    cotton=sew(cotton,vec2(f.y,g.x),vec2(.66,.75),fp);
+    return cotton*ao*(.33+1.24*shadow*max(dot(N,lamp),0.));
+}
+// Bent fibre bundles in the cut plane. Check adjoining cells for free ends.
+float tufts(vec2 q,float scale){
+    vec2 uv=q*scale;
+    float sum=0.;
+    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+        vec2 cell=floor(uv)+vec2(i,j);
+        float seed=hash(cell);
+        vec2 f=uv-cell-.5-.68*(vec2(hash(cell+8.),hash(cell-7.))-.5);
+        f=turn(2.65*(seed-.5))*f;
+        float curve=.19*sin(4.8*f.x+seed*31.);
+        float d=abs(f.y-curve);
+        float w=.042+px*scale*.52;
+        sum+=(1.-smoothstep(.42,.91,abs(f.x)))*exp(-sq(d/w))*.06/w*(hash(cell+3.)-.37);
+    }
+    return sum;
+}
+vec3 scene(vec2 q){
+    float x=q.x,y=cut(x),h=height(vec2(x,y)),b=-.048-.037*smoothstep(.044,.19,h);
+    float v=(q.y-.75*y)/.66144;
+    float loose=noise(vec2(x*380.,v*37.))-.5;
+    float rim=h-.009+.007*loose;
+    if(v>h){
+        float lo=y,hi=(q.y-.66144*.032)/.75;
+        for(int i=0;i<14;i++){
+            float mid=.5*(lo+hi);
+            if(.75*mid+.66144*height(vec2(x,mid))>q.y)hi=mid;
+            else lo=mid;
+        }
+        vec2 p=vec2(x,.5*(hi+lo));
+        float lip=exp(-max(0.,v-h)*220.);
+        return top(p,height(p))*(1.+.29*lip)+vec3(.022,.053,.049)*lip*(loose+.51);
+    }
+    float t=sat((v-b)/(h-b));
+    float base=b+.004*loose;
+    float fringeEnd=base-.012+.009*(noise(vec2(224.*x,2.))-.5);
+    vec2 wood=turn(.14)*vec2(x,(q.y+.064)/.75);
+    wood.y+=.028*noise(wood*3.)+.003*noise(wood*15.);
+    float grain=.49+.38*noise(wood*vec2(3.,56.))+.18*noise(wood*vec2(27.,272.))+.13*noise(wood*vec2(94.,410.));
+    float gap=max(b+.085,0.);
+    float reach=.11+.21*max(0.,lamp.y);
+    float contact=.10+.77*smoothstep(-gap*1.3,reach,b-v);
+    vec3 table=vec3(.132,.085,.057)*grain*contact;
+    if(v>fringeEnd-.006){
+        vec2 section=vec2(x,v);
+        float fringe=tufts(section,61.);
+        float pile=tufts(section+6.,113.)+.85*tufts(section+3.,74.);
+        vec2 mat=vec2(x,(v-.43*(h+b))*.81+.09*v);
+        mat.y+=.014*noise(section*22.)+.006*noise(section*85.);
+        float clump=.32*noise(mat*vec2(32,97))+.23*noise(mat*vec2(126,256))+.23*noise(section*415.);
+        float wrap=.24+.64*sin(PI*t)+.23*max(-lamp.y,0.);
+        float depth=.46+.54*smoothstep(.0,.21,h-b);
+        float shade=(1.-.48*exp(-max(0.,h-v)*54.))*wrap*depth*(.14+clump+.72*fringe+.54*pile);
+        vec3 fluff=vec3(1.,.82,.59)*max(.036,shade);
+        float cutY=max(v-rim,base-v);
+        vec2 endUV=vec2(x*126.,v*120.);
+        float stubs=weave(endUV,px*147.,normalize(lamp+eye),vec2(0.));
+        vec3 hem=vec3(.032,.125,.125)*stubs*(.47+.32*loose+.53*fringe+.49*noise(section*410.));
+        float hairs=tufts(section+12.,96.);
+        vec3 edge=mix(fluff,hem,smoothstep(-.004,.003,cutY-.008*fringe-.008*hairs));
+        edge+=vec3(.52,.45,.35)*max(0.,hairs)*.44;
+        return mix(table,edge,smoothstep(-px,px,v-fringeEnd+.004*fringe));
+    }
+    return table;
+}
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+void main(){
+    float phase=TAU*fract(uTime/3.);
+    lamp=normalize(vec3(1.22*cos(phase),-.29+.62*sin(phase),.68));
+    if(uLightMode==2)lamp=normalize(vec3(-1,-.2,.18));
+    if(uLightMode==3)lamp=normalize(vec3(.22,1,.36));
+    eye=vec3(0,-.66144,.75);
+    px=pixel()*(uCamMode==1?.39:.96);
+    vec2 q=turn(-.19)*(gl_FragCoord.xy-.5*uResolution)*px+(uCamMode==1?vec2(.12,.105):vec2(0,.38));
+    vec3 c=scene(q);
+    c*=1.-.13*min(1.5,dot(q-.3,q-.3)*.48);
+    c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.4545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1);
 }

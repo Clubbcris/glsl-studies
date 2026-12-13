@@ -1,15 +1,7 @@
 #version 300 es
-// Study 14: Vitrifying Kiln Cone Bending (Pyrometric Orton Witness Cone Pack)
-// Classic triad of tapered equilateral-triangular pyrometric witness cones
-// (Guide, Firing, Guard) mounted at an 8-degree initial tilt in a rough
-// hand-pinched grogged refractory clay plaque on a kiln-washed cordierite
-// shelf inside a firing ceramic kiln. Closed-form circular-arc cantilever SDF
-// models differential gravity-driven bending under heatwork: the Guide cone
-// arches fully into a glossy vitrified 6-o'clock touchdown, the active center
-// Firing cone softens and arcs live across uTime/uOpen with a visible matte-to-
-// glassy vitrification front and blackbody incandescence, while the Guard cone
-// stands nearly upright with only a slight nod at its tip.
-// uOpen (0..1) advances kiln heatwork (further bending and vitrification melt).
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-ceramics-lib-14-vitrifying-kiln-cone-bending
+// Vitrifying kiln cone bending | Orton witness pack | guard 7, firing 6, guide 5
+// Quilez smooth union and tetrahedral normals, see THIRD_PARTY_NOTICES.md
 precision highp float;
 precision highp int;
 
@@ -100,143 +92,57 @@ float sdEqTriangle2D(vec2 p, float r) {
     return -length(p) * sign(p.y);
 }
 
-// Heatwork progression (0..1) driven smoothly by uTime (3.0s seamless cycle) & uOpen
-// At Hero t=1.2 -> ~0.34 (iconic mid-arc firing cone); at Anim t=2.2 -> ~0.88 (deep bending arc!)
-float heatworkProgress() {
-    float cyc = (0.5 - 0.5 * cos(TAU * fract((uTime - 0.7) / 3.0)));
-    return clamp(0.12 + 0.72 * cyc + 0.35 * sat(uOpen), 0.0, 1.0);
-}
-
-// ---------------------------------------------------------------------------
-// Exact Closed-Form Circular-Arc Cantilever Tapered Triangular Pyrometric Cone
-// Evaluates local (sNorm, radialDist, innerCompress) and returns exact SDF!
-//   origin: base socket in clay plaque
-//   bendAng: total gravity bending angle (rad) above straight socket stub
-//   returns vec3(dist, sNorm [0..1 along spine], innerBelly [-1..1])
-// ---------------------------------------------------------------------------
-vec3 sdBentPyrometricCone(vec3 p, vec3 origin, float bendAng) {
-    vec3 q = p - origin;
-    const float H = 0.94;      // tall slender pyrometric cone height above plaque
-    const float s0 = 0.16;     // cooler rigid base stub seated in clay plaque
-    const float Larc = H - s0; // bending cantilever span
-    const float tilt0 = 0.14;  // standard 8-degree Orton mounting tilt
-
-    // Initial tilted tangent u0 and bending normal n0 (bends toward +X)
-    vec2 u0 = vec2(sin(tilt0), cos(tilt0));
-    vec2 n0 = vec2(cos(tilt0), -sin(tilt0));
-
-    float s, uPerp;
-    float ba = max(bendAng, 0.03);
-    float R = Larc / ba;
-    vec2 P0 = u0 * s0;
-    vec2 C  = P0 + n0 * R; // center of curvature on the +X (droop) side
-
-    // Project q.xy onto base stub vs circular arc
-    float sLin = dot(q.xy, u0);
-    if (sLin <= s0) {
-        s = clamp(sLin, -0.05, s0);
-        uPerp = dot(q.xy - u0 * s, n0);
-    } else {
-        vec2 relC = q.xy - C;
-        float aX = dot(relC, -n0);
-        float aY = dot(relC,  u0);
-        float phi = atan(aY, aX);
-        if (phi < 0.0 && aY < 0.0) phi += TAU;
-        float phiC = clamp(phi, 0.0, ba);
-        s = s0 + R * phiC;
-        vec2 arcOutN = -n0 * cos(phiC) + u0 * sin(phiC);
-        vec2 arcPt = C + arcOutN * R;
-        vec2 diff = q.xy - arcPt;
-        uPerp = -dot(diff, arcOutN);
-        vec2 arcTan = u0 * cos(phiC) + n0 * sin(phiC);
-        float overTip = max(0.0, dot(diff, arcTan));
-        if (phi > ba) {
-            s = H + overTip;
-        }
+float heat,fire;
+const vec3 guardRoot=vec3(-.58,.18,.136),fireRoot=vec3(-.197,.18,.004),guideRoot=vec3(.186,.18,-.135);
+const vec2 T=vec2(.1395431,.990216),N=vec2(.990216,-.1395431);
+// In the tilted socket frame the fibre runs straight, turns through b,
+// then continues on the last tangent under the weight of the softened nose.
+vec4 cone(vec3 p,float b,float id){
+    vec2 q=vec2(dot(p.xy,N),dot(p.xy,T)-.092);
+    float R=.66/b;
+    vec2 r=q-vec2(R,0);
+    vec2 t=vec2(sin(b),cos(b));
+    float s,x,cap;
+    if(q.y<0. && dot(r,vec2(cos(.5*b),-sin(.5*b)))<0.){
+        s=q.y+.092; x=q.x; cap=-s-.10;
+    }else if(dot(r,t)>0.){
+        s=.752+dot(r,t); x=R+dot(r,vec2(t.y,-t.x));cap=s-.94;
+    }else{
+        s=.092+R*atan(max(r.y,0.),-r.x+1e-8);x=R-length(r);cap=-.092;
     }
-
-    float sNorm = clamp(s / H, 0.0, 1.0);
-
-    // Tapered equilateral triangular pyramid radius (broad seated base -> fine tapering tip)
-    float meltFactor = smoothstep(0.55, 2.5, bendAng);
-    float slumpSwell = 0.010 * meltFactor * sin(PI * sNorm);
-    float triR = mix(0.088, 0.009 + 0.005 * meltFactor, pow(sNorm, 0.92)) + slumpSwell;
-
-    // Subtle viscous compression ripples on the inner bent spine of strongly bending cones
-    float ripple = 0.0024 * meltFactor * smoothstep(0.18, 0.78, sNorm) * sin(sNorm * 38.0) * smoothstep(-0.008, 0.035, uPerp);
-
-    // Rounded vitrified glass-melt bevel increases along hotter softening upper cone
-    float edgeBevel = mix(0.006, 0.013, meltFactor * smoothstep(0.35, 1.0, sNorm));
-    vec2 triP = vec2(q.z, -uPerp);
-    float dTri = sdEqTriangle2D(triP, triR) - edgeBevel + ripple;
-
-    // Seamless tapered tip cap (smooth smax rounding — ZERO mushroom step!)
-    float tipRound = mix(0.010, 0.016, meltFactor);
-    float d = smax(dTri, s - H, tipRound);
-    d = max(d, -s - 0.04);
-
-    float innerBelly = clamp(uPerp / max(triR, 0.018), -1.0, 1.0);
-    return vec3(d, sNorm, innerBelly);
+    float h=sat(s/.94), glass=smoothstep(.4,2.,b);
+    float bevel=.007+.012*glass*smoothstep(.08,.75,h);
+    float size=mix(.107,.005,h)+glass*.006*sin(PI*h);
+    vec2 face=rot2(PI-.53)*vec2(x,p.z);
+    float d=sdEqTriangle2D(face,size)-bevel;
+    return vec4(smax(d,cap,.015),id,s,-face.x);
 }
-
-// ---------------------------------------------------------------------------
-// Scene SDF
-// Returns vec4(dist, matId, sNorm, coneIdx)
-//   matId 1.0 = pyrometric cones (coneIdx 0=Guide, 1=Firing, 2=Guard)
-//   matId 2.0 = rough hand-pinched grogged refractory clay cone plaque
-//   matId 3.0 = kiln-washed cordierite kiln shelf slab
-// ---------------------------------------------------------------------------
-vec4 mapScene(vec3 p) {
-    float hw = heatworkProgress();
-
-    // Non-overlapping staggered triad from LEFT to RIGHT (all bending toward +X!):
-    //  Left  (Guard  coneIdx=2): stiffest -> upright 8-deg tilt with gentle thermal tip nod
-    //  Mid   (Firing coneIdx=1): active hero cone -> bends dynamically from 3 o'clock to 5 o'clock!
-    //  Right (Guide  coneIdx=0): softest -> full vitrified glassy 6-o'clock touchdown kissing the clay plaque!
-    float bendGuard  = 0.14 + 0.28 * hw;
-    float bendFiring = 0.88 + 1.48 * hw;
-    float bendGuide  = 2.86 + 0.22 * hw;
-
-    vec3 cGuard  = sdBentPyrometricCone(p, vec3(-0.46, 0.165,  0.14), bendGuard);
-    vec3 cFiring = sdBentPyrometricCone(p, vec3(-0.14, 0.165,  0.02), bendFiring);
-    vec3 cGuide  = sdBentPyrometricCone(p, vec3( 0.20, 0.165, -0.14), bendGuide);
-
-    vec4 bestCone = vec4(cGuide.x, 1.0, cGuide.y, 0.0);
-    if (cFiring.x < bestCone.x) bestCone = vec4(cFiring.x, 1.0, cFiring.y, 1.0);
-    if (cGuard.x  < bestCone.x) bestCone = vec4(cGuard.x,  1.0, cGuard.y,  2.0);
-
-    // 2. Rough hand-pinched grogged refractory clay cone plaque (y in [0.068, 0.22])
-    // True 3D hand-patted modulation (fades cleanly across side walls — ZERO vertical extruded stripes!)
-    vec3 qp = p - vec3(0.06, 0.135, 0.0);
-    float topMask = smoothstep(0.11, 0.175, p.y);
-    float sidePat = 0.007 * sin(qp.y * 42.0 + qp.x * 4.5) * (1.0 - topMask);
-    float topPinch = (0.012 * sin(qp.x * 6.8 + qp.z * 5.0) + 0.008 * fbm2(qp.xz * 6.5)) * topMask;
-    float thumbDimple1 = 0.015 * exp(-dot(qp.xz - vec2(0.42,  0.22), qp.xz - vec2(0.42,  0.22)) / 0.028) * topMask;
-    float thumbDimple2 = 0.014 * exp(-dot(qp.xz - vec2(-0.24, -0.22), qp.xz - vec2(-0.24, -0.22)) / 0.030) * topMask;
-    // Raised clay pinch-collars pressed around the 3 cone sockets
-    float collar = (0.030 * exp(-dot(p.xz - vec2(-0.46,  0.14), p.xz - vec2(-0.46,  0.14)) / 0.030)
-                  + 0.030 * exp(-dot(p.xz - vec2(-0.14,  0.02), p.xz - vec2(-0.14,  0.02)) / 0.030)
-                  + 0.030 * exp(-dot(p.xz - vec2( 0.20, -0.14), p.xz - vec2( 0.20, -0.14)) / 0.030)) * topMask;
-    float dPlaque = sdRoundBox(qp, vec3(0.76, 0.048, 0.38), 0.036) + topPinch + sidePat - collar + thumbDimple1 + thumbDimple2;
-    dPlaque = smax(dPlaque, 0.068 - p.y, 0.012);
-
-    // Sintered socket fillet where cones meet plaque (plus molten touchdown weld under Guide tip!)
-    float dPack = smin(bestCone.x, dPlaque, 0.020);
-    vec4 res = (bestCone.x < dPlaque + 0.004)
-        ? vec4(dPack, 1.0, bestCone.z, bestCone.w)
-        : vec4(dPack, 2.0, 0.0, -1.0);
-
-    // 3. Dark toasted cordierite kiln shelf slab (y in [0.0, 0.070])
-    vec3 qs = p - vec3(0.06, 0.035, 0.0);
-    float shelfNoise = 0.0028 * fbm2(qs.xz * 12.0) * smoothstep(0.04, 0.065, p.y);
-    float dShelf = sdRoundBox(qs, vec3(1.26, 0.030, 0.86), 0.010) + shelfNoise;
-
-    if (dShelf < res.x) {
-        return vec4(dShelf, 3.0, 0.0, -1.0);
+float socket(vec2 v){return exp(-dot(v,v)*68.);}
+float clay(vec3 p){
+    vec3 q=p-vec3(.104,.08,0);
+    q.z+=q.x*.123;
+    float hills=socket(p.xz-guardRoot.xz)+socket(p.xz-fireRoot.xz)+socket(p.xz-guideRoot.xz);
+    float a=sin(10.*q.x+4.*q.z)*.009+.006*sin(q.z*19.-q.x*6.);
+    float pad=1.-smoothstep(.06,.19,length(p.xz-vec2(.782,-.135)));
+    q.y-=(.036*hills+a)*smoothstep(.03,.17,p.y)*(1.-pad);
+    q.z+=.014*sin(q.x*9.+q.y*13.)+.008*sin(q.y*32.-q.x*5.);
+    float grit=vnoise2(vec2(q.x+.41*q.z,q.y-.76*q.z)*27.);
+    return sdRoundBox(q,vec3(.755,.025,.258),.075)+.005*(grit-.5)*(1.-pad)*smoothstep(.0,.046,p.y);
+}
+vec4 mapScene(vec3 p){
+    vec4 h=cone(p-fireRoot,fire,1.);
+    vec4 g=cone(p-guardRoot,.085+.12*heat,2.);
+    vec4 l=cone(p-guideRoot,2.545,0.);
+    if(g.x<h.x)h=g;
+    if(l.x<h.x)h=l;
+    if(p.y<.32+h.x){
+        float d=clay(p);
+        float weld=smin(h.x,d,.011);
+        if(d<h.x)h=vec4(d,3,0,0);
+        h.x=weld;
     }
-    return res;
+    return h;
 }
-
 float mapDist(vec3 p) {
     return mapScene(p).x;
 }
@@ -252,32 +158,6 @@ vec3 calcNormal(vec3 p) {
     );
 }
 
-vec4 traceScene(vec3 ro, vec3 rd, float tMax) {
-    float t = 0.04;
-    float tPrev = t;
-    const float hitEps = 0.00045;
-    for (int i = 0; i < 128; i++) {
-        if (t > tMax) break;
-        vec4 h = mapScene(ro + rd * t);
-        if (h.x < hitEps) {
-            if (h.x < 0.0) {
-                float a = tPrev, b = t;
-                for (int j = 0; j < 5; j++) {
-                    float m = 0.5 * (a + b);
-                    if (mapDist(ro + rd * m) < 0.0) b = m;
-                    else a = m;
-                }
-                t = 0.5 * (a + b);
-                h = mapScene(ro + rd * t);
-            }
-            return vec4(t, h.y, h.z, h.w);
-        }
-        tPrev = t;
-        t += clamp(h.x * 0.65, 0.0002, 0.18);
-    }
-    return vec4(-1.0, 0.0, 0.0, -1.0);
-}
-
 float calcShadow(vec3 ro, vec3 rd) {
     float res = 1.0;
     float t = 0.025;
@@ -291,21 +171,6 @@ float calcShadow(vec3 ro, vec3 rd) {
     return clamp(res, 0.0, 1.0);
 }
 
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 1; i <= 5; i++) {
-        float h = 0.020 * float(i);
-        float d = min(mapDist(p + n * h), p.y + n.y * h);
-        occ += (h - d) * sca;
-        sca *= 0.68;
-    }
-    return clamp(1.0 - 2.25 * occ, 0.14, 1.0);
-}
-
-// ---------------------------------------------------------------------------
-// Kiln Environment, Blackbody Thermal Glow & GGX Specular
-// ---------------------------------------------------------------------------
 vec3 getKeyDir(int lightMode, vec3 p) {
     if (lightMode == 2) {
         return safeNorm(vec3(3.4, 0.85, 0.65) - p * 0.12);
@@ -316,279 +181,6 @@ vec3 getKeyDir(int lightMode, vec3 p) {
     }
     // Warm-neutral spyhole key light + kiln element glow from back-left
     return safeNorm(vec3(-1.8, 2.4, 2.4) - p * 0.12);
-}
-
-// Physical blackbody color ramp (cherry red -> orange-amber -> incandescent gold)
-vec3 blackbodyGlow(float temp01) {
-    float t = sat(temp01);
-    vec3 c1 = vec3(0.42, 0.035, 0.005); // dull cherry red (~780 C)
-    vec3 c2 = vec3(1.15, 0.28,  0.025); // bright kiln orange (~1020 C)
-    vec3 c3 = vec3(1.85, 0.88,  0.26);  // Cone 6 incandescent amber-gold (~1200 C)
-    return mix(mix(c1, c2, smoothstep(0.0, 0.55, t)), c3, smoothstep(0.50, 1.0, t));
-}
-
-vec3 kilnEnv(vec3 rd, float rough, int lightMode) {
-    float h = sat(rd.y * 0.5 + 0.5);
-    if (lightMode == 1) {
-        vec3 base = mix(vec3(0.09), vec3(0.22), h);
-        vec3 l1 = normalize(vec3(-0.5, 0.6, 0.6));
-        float s1 = pow(max(dot(rd, l1), 0.0), mix(56.0, 5.0, rough));
-        return base + vec3(1.10) * s1;
-    }
-
-    // Warm dark refractory kiln interior with glowing heating-element band in background
-    vec3 base = mix(vec3(0.065, 0.036, 0.028), vec3(0.14, 0.09, 0.075), h);
-    // Recessed kiln element wall glow along horizon/back
-    float backBand = exp(-sq((rd.y - 0.14) / 0.24)) * smoothstep(-0.2, 0.85, -rd.z);
-    float brickCourse = 0.82 + 0.18 * sin(rd.y * 28.0);
-    base += vec3(0.42, 0.13, 0.035) * backBand * brickCourse * (0.65 + 0.35 * heatworkProgress());
-
-    // Spyhole studio key reflection + warm back kiln element highlight
-    vec3 l1 = normalize(vec3(-0.50, 0.58, 0.64));
-    float s1 = pow(max(dot(rd, l1), 0.0), mix(72.0, 5.0, rough));
-    vec3 l2 = normalize(vec3(0.68, 0.42, 0.58));
-    float s2 = pow(max(dot(rd, l2), 0.0), mix(42.0, 4.0, rough));
-    vec3 l3 = normalize(vec3(-0.25, 0.35, -0.90));
-    float s3 = pow(max(dot(rd, l3), 0.0), mix(24.0, 3.0, rough));
-
-    if (lightMode == 3) {
-        base += vec3(0.32, 0.30, 0.32) * s1 + vec3(0.28, 0.26, 0.30) * s2 + vec3(2.10, 0.92, 0.24) * s3;
-    } else {
-        base += vec3(1.18, 1.08, 0.96) * s1 + vec3(0.44, 0.46, 0.52) * s2 + vec3(0.95, 0.38, 0.10) * s3;
-    }
-    return base;
-}
-
-float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
-    vec3 H = safeNorm(V + L);
-    float NoH = max(dot(N, H), 0.0);
-    float NoV = max(dot(N, V), 1e-4);
-    float NoL = max(dot(N, L), 1e-4);
-    float a = max(rough * rough, 0.0025);
-    float a2 = a * a;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / max(PI * denom * denom, 1e-5);
-    float k = sq(rough + 1.0) * 0.125;
-    float Gv = NoV / (NoV * (1.0 - k) + k);
-    float Gl = NoL / (NoL * (1.0 - k) + k);
-    return (D * Gv * Gl) / max(4.0 * NoV * NoL, 1e-4);
-}
-
-// Lower kiln chamber hearth below cordierite shelf (subtle dark firebrick chamber, no distracting sharp grid!)
-vec3 shadeKilnFloor(vec3 p, vec3 keyDir, vec3 rd, int lightMode) {
-    float r = length(p.xz);
-    float tex = fbm2(p.xz * 2.2) * 0.5 + fbm2(p.xz * 6.8) * 0.5;
-
-    vec3 col = (lightMode == 1)
-        ? vec3(0.14 + 0.04 * tex)
-        : mix(vec3(0.085, 0.055, 0.044), vec3(0.145, 0.095, 0.072), tex);
-
-    vec3 N = vec3(0.0, 1.0, 0.0);
-    float sh = calcShadow(p + N * 0.006, keyDir);
-    float ao = calcAO(p, N);
-    float ndl = max(dot(N, keyDir), 0.0);
-
-    vec3 keyCol = (lightMode == 1) ? vec3(0.95) : vec3(0.95, 0.84, 0.72);
-    vec3 amb = (lightMode == 1) ? vec3(0.12) : vec3(0.10, 0.052, 0.036);
-
-    vec3 lit = col * (amb * ao + keyCol * ndl * mix(0.24, 1.0, sh));
-    if (lightMode != 1) {
-        // Subtle warm radiant kiln-element reflection across hearth floor
-        float backGlow = smoothstep(-0.5, 4.5, -p.z) * smoothstep(7.0, 1.0, r) * (0.14 + 0.14 * heatworkProgress());
-        lit += vec3(0.68, 0.20, 0.035) * backGlow;
-    }
-
-    float fog = smoothstep(2.0, 10.5, r);
-    vec3 bg = (lightMode == 1) ? vec3(0.13) : vec3(0.075, 0.042, 0.032);
-    vec3 outCol = mix(lit, bg, fog);
-    if (lightMode == 1) outCol = vec3(dot(outCol, vec3(0.299, 0.587, 0.114)));
-    return outCol;
-}
-
-// ---------------------------------------------------------------------------
-// Specimen Shading: Cones + Grogged Clay Plaque + Cordierite Kiln Shelf
-// ---------------------------------------------------------------------------
-vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float matId, float sNorm, float coneIdx) {
-    vec3 keyDir = getKeyDir(uLightMode, p);
-    vec3 fillDir = safeNorm(vec3(2.3, 1.65, 1.2) - p * 0.12);
-    vec3 kilnGlowDir = safeNorm(vec3(-0.6, 0.9, -2.6) - p * 0.12);
-    vec3 V = -rd;
-    float hw = heatworkProgress();
-
-    vec3 keyCol, fillCol, kilnCol;
-    if (uLightMode == 1) {
-        keyCol = vec3(1.12);
-        fillCol = vec3(0.30);
-        kilnCol = vec3(0.28);
-    } else if (uLightMode == 2) {
-        keyCol = vec3(1.95, 1.72, 1.44);
-        fillCol = vec3(0.24, 0.26, 0.32);
-        kilnCol = vec3(1.05, 0.36, 0.08);
-    } else if (uLightMode == 3) {
-        fillDir = safeNorm(vec3(1.4, 1.4, 2.6) - p * 0.12);
-        keyCol = vec3(2.25, 1.35, 0.58);
-        fillCol = vec3(0.32, 0.32, 0.38);
-        kilnCol = vec3(1.35, 0.45, 0.10);
-    } else {
-        keyCol = vec3(1.24, 1.15, 1.04);
-        fillCol = vec3(0.28, 0.30, 0.36);
-        kilnCol = vec3(0.92, 0.32, 0.08);
-    }
-
-    float sh = calcShadow(p + n * 0.005, keyDir);
-    float ao = calcAO(p, n);
-
-    vec3 albedo;
-    vec3 nMicro = n;
-    float rough = 0.78;
-    float coatWeight = 0.0;
-    float coatRough = 0.08;
-    vec3 emissive = vec3(0.0);
-
-    if (matId < 1.5) {
-        // Material 1: Pyrometric Witness Cones (Guide=0, Firing=1, Guard=2)
-        // Sharp vitrification melt front: matte sintered clay below -> taut, glassy,
-        // micro-blistered caramel-amber vitreous melt above the softening bend line!
-        float vitrLine = (coneIdx < 0.5) ? 0.22 : ((coneIdx < 1.5) ? (0.44 - 0.14 * hw) : 0.78);
-        float vitrBase = smoothstep(vitrLine - 0.10, vitrLine + 0.16, sNorm);
-        if (coneIdx > 1.5) vitrBase *= (0.42 + 0.42 * hw);
-
-        // Authentic Orton cone body colors & fine micro-blister vitreous skin
-        float fineClay = fbm2(vec2(p.x * 28.0 + p.z * 20.0, p.y * 34.0));
-        float pinBlister = smoothstep(0.74, 0.94, vnoise2(vec2(p.x * 68.0 + p.z * 52.0, p.y * 74.0)));
-        // Signature embossed Orton cone-number gauge bars stamped near lower third of each cone
-        float stampBand = smoothstep(0.020, 0.005, abs(sNorm - 0.24)) * smoothstep(0.35, 0.75, sin(p.x * 88.0 + p.z * 88.0));
-        float stampRing = smoothstep(0.012, 0.003, abs(sNorm - 0.30));
-
-        vec3 rawBody = (coneIdx < 0.5) ? vec3(0.50, 0.28, 0.18) :
-                       (coneIdx < 1.5) ? vec3(0.64, 0.42, 0.30) :
-                                         vec3(0.74, 0.65, 0.53);
-        // Deep glossy molten caramel-iron glass skin where vitrified!
-        vec3 vitrBody = (coneIdx < 0.5) ? vec3(0.24, 0.105, 0.055) :
-                        (coneIdx < 1.5) ? vec3(0.38, 0.19, 0.095) :
-                                          vec3(0.54, 0.38, 0.24);
-
-        albedo = mix(rawBody, vitrBody, vitrBase) * (0.88 + 0.22 * fineClay);
-        albedo *= 1.0 - 0.22 * sat(stampBand + stampRing * 0.6);
-
-        // Micro-normal: granular sintered bisque below vitrification line vs glassy pin-blisters & tension ripples above!
-        float gX = vnoise2(p.xy * 62.0 + vec2(3.1)) - 0.5;
-        float gY = vnoise2(p.yz * 62.0 + vec2(7.7)) - 0.5;
-        vec3 micro = vec3(gX, gY, gX - gY);
-        float stretchRipple = sin(sNorm * 48.0) * 0.032 * vitrBase;
-        nMicro = safeNorm(n + micro * mix(0.11, 0.022, vitrBase) + vec3(0.0, pinBlister * 0.065 * vitrBase + stretchRipple, 0.0));
-
-        rough = mix(0.84, 0.10, vitrBase);
-        coatWeight = mix(0.03, 0.98, vitrBase);
-        coatRough = mix(0.26, 0.036, vitrBase);
-
-        // Blackbody thermal incandescence (vivid molten orange-amber glow along bending necks & tips, muted in Grayscale!)
-        if (uLightMode != 1) {
-            float hotTip = smoothstep(0.14, 0.88, sNorm);
-            float coneTemp = mix(0.26, 0.94, hotTip) * mix(0.60, 1.0, vitrBase);
-            float rimHeat = pow(max(1.0 - max(dot(nMicro, V), 0.0), 1e-5), 2.1);
-            float emitGain = (uLightMode == 3) ? 0.62 : 0.42;
-            emissive = blackbodyGlow(coneTemp * (0.82 + 0.18 * hw)) * emitGain * (0.42 + 0.58 * hotTip + 0.38 * rimHeat);
-        } else {
-            albedo = vec3(mix(0.56, 0.30, vitrBase)) * (0.88 + 0.16 * fineClay - 0.18 * sat(stampBand + stampRing * 0.6));
-            coatWeight = mix(0.04, 0.78, vitrBase);
-        }
-    } else if (matId < 2.5) {
-        // Material 2: Hand-pinched coarse grogged refractory clay cone plaque (richer toasted contrast!)
-        float n1 = fbm2(p.xz * 12.0 + p.y * 14.0);
-        float grog = vnoise2(p.xz * 58.0 + vec2(p.y * 46.0));
-        float darkGrog = smoothstep(0.78, 0.93, vnoise2(p.xz * 50.0 + vec2(11.3, 5.7) + p.y * 34.0));
-        float brightGrog = smoothstep(0.76, 0.92, grog);
-
-        albedo = mix(vec3(0.36, 0.28, 0.22), vec3(0.25, 0.19, 0.14), n1);
-        albedo = mix(albedo, vec3(0.56, 0.48, 0.38), brightGrog * 0.48);
-        albedo = mix(albedo, vec3(0.11, 0.08, 0.06), darkGrog * 0.72);
-
-        // Kiln-blush orange flashing near the hot cone sockets & Guide touchdown zone
-        float hotZone = smoothstep(0.65, 0.08, length(p.xz - vec2(0.05, 0.0)));
-        albedo = mix(albedo, vec3(0.46, 0.22, 0.11), hotZone * 0.36);
-
-        float gx = vnoise2(p.xz * 48.0 + vec2(p.y * 36.0, 0.0)) - 0.5;
-        float gy = vnoise2(p.xy * 48.0 + vec2(0.0, p.z * 36.0)) - 0.5;
-        float gz = vnoise2(p.yz * 48.0 + vec2(19.1, p.x * 36.0)) - 0.5;
-        nMicro = safeNorm(n + vec3(gx, gy * 0.6, gz) * 0.13);
-        rough = 0.89;
-        coatWeight = 0.0;
-
-        if (uLightMode != 1) {
-            float heatSoak = (0.35 + 0.65 * hotZone) * (0.28 + 0.35 * (1.0 - ao));
-            emissive = blackbodyGlow(0.34 + 0.22 * hw) * 0.18 * heatSoak;
-        } else {
-            albedo = vec3(0.32 + 0.14 * brightGrog - 0.12 * darkGrog);
-        }
-    } else {
-        // Material 3: Kiln-toasted dark cordierite shelf with patchy brushed alumina kiln-wash & glaze drip scars!
-        float wash = fbm2(p.xz * 4.8);
-        float brush = fbm2(vec2(p.x * 20.0, p.z * 4.2));
-        float speck = smoothstep(0.80, 0.94, vnoise2(p.xz * 46.0 + vec2(3.7, 17.2)));
-        float slagScar = smoothstep(0.84, 0.94, fbm2(p.xz * 8.5 + vec2(4.2, 9.1)));
-        float edgeWear = smoothstep(0.054, 0.068, p.y);
-
-        vec3 cordierite = mix(vec3(0.14, 0.11, 0.095), vec3(0.10, 0.08, 0.068), wash);
-        vec3 kilnWash = mix(vec3(0.28, 0.24, 0.20), vec3(0.20, 0.17, 0.14), brush * 0.72);
-        kilnWash = mix(kilnWash, vec3(0.09, 0.065, 0.05), speck * 0.78);
-        // Glossy scorched dark-iron glaze scar flecks from previous firings
-        kilnWash = mix(kilnWash, vec3(0.12, 0.09, 0.07), slagScar * 0.75);
-        albedo = mix(cordierite, kilnWash, edgeWear * smoothstep(0.18, 0.56, wash + 0.22));
-
-        float gx = vnoise2(p.xz * 52.0) - 0.5;
-        float gz = vnoise2(p.xz * 52.0 + vec2(9.2, 4.1)) - 0.5;
-        nMicro = safeNorm(n + vec3(gx, 0.0, gz) * 0.10);
-        rough = mix(0.88, 0.35, slagScar * edgeWear);
-        coatWeight = slagScar * edgeWear * 0.35;
-        coatRough = 0.14;
-
-        if (uLightMode != 1) {
-            float backEdgeHeat = smoothstep(0.15, 0.90, -p.z) * smoothstep(1.5, 0.3, abs(p.x));
-            emissive = blackbodyGlow(0.38 + 0.22 * hw) * (0.14 * smoothstep(0.65, 1.45, length(p.xz)) + 0.22 * backEdgeHeat);
-        } else {
-            albedo = vec3(mix(0.18, 0.30, edgeWear) - 0.08 * speck);
-            coatWeight = 0.0;
-        }
-    }
-
-    float NoL = max(dot(nMicro, keyDir), 0.0);
-    float NoF = max(dot(nMicro, fillDir), 0.0);
-    float NoK = max(dot(nMicro, kilnGlowDir), 0.0);
-    float NoV = max(dot(nMicro, V), 0.0);
-
-    vec3 amb = (uLightMode == 1)
-        ? vec3(0.11 + 0.08 * max(nMicro.y, 0.0))
-        : mix(vec3(0.11, 0.062, 0.042), vec3(0.16, 0.14, 0.13), 0.5 + 0.5 * nMicro.y);
-
-    vec3 diff = albedo * (amb + keyCol * NoL * sh + fillCol * NoF * 0.48 + kilnCol * NoK * 0.55);
-
-    // Base dielectric specular
-    float f0 = mix(0.025, 0.048, coatWeight);
-    float fres = f0 + (1.0 - f0) * pow(max(1.0 - NoV, 1e-5), 5.0);
-    vec3 envBase = kilnEnv(reflect(rd, nMicro), rough, uLightMode);
-    float spKey = ggxSpec(nMicro, V, keyDir, rough) * sh;
-    float spKiln = ggxSpec(nMicro, V, kilnGlowDir, rough);
-    vec3 spec = fres * mix(0.22, 0.65, coatWeight) * (envBase * (0.35 + 0.65 * sh) + keyCol * spKey * 0.70 + kilnCol * spKiln * 0.45);
-
-    // Glassy molten vitrification clearcoat on softened bending cones!
-    if (coatWeight > 0.01) {
-        float coatFres = 0.050 + 0.950 * pow(max(1.0 - NoV, 1e-5), 5.0);
-        vec3 envCoat = kilnEnv(reflect(rd, nMicro), coatRough, uLightMode);
-        float spCoatKey = ggxSpec(nMicro, V, keyDir, coatRough) * sh;
-        float spCoatFill = ggxSpec(nMicro, V, fillDir, coatRough);
-        float spCoatKiln = ggxSpec(nMicro, V, kilnGlowDir, coatRough);
-        spec += coatWeight * coatFres * (envCoat * (0.40 + 0.60 * sh) * 0.92 +
-                                         keyCol * spCoatKey * 1.15 +
-                                         fillCol * spCoatFill * 0.42 +
-                                         kilnCol * spCoatKiln * 0.72);
-    }
-
-    vec3 col = max(vec3(0.0), ao * diff + mix(ao, 1.0, 0.45 * coatWeight) * spec + emissive);
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    return col;
 }
 
 // ACES Filmic Tone Mapping (Krzysztof Narkowicz)
@@ -602,61 +194,133 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (a * x + b)) / max(x * (c * x + d) + e, vec3(1e-5)), 0.0, 1.0);
 }
 
-vec3 renderSample(vec2 offset) {
-    float sway = 0.06 * sin(TAU * fract(uTime / 3.0));
-    vec3 eye, at;
-    float focal;
-
-    if (uCamMode == 1) {
-        // ~2.5x Macro close-up directly onto the active bending firing cone's
-        // vitrifying glassy neck and the deeply drooped guide cone beside it
-        eye = vec3(0.26 + sway * 0.4, 0.76, 1.54);
-        at  = vec3(0.16, 0.52, -0.04);
-        focal = 3.05;
-    } else {
-        // Hero 3/4 kiln-spyhole framing showing all 3 non-overlapping staggered cones
-        // (left upright Guard, center arcing Firing, right drooped Guide) on plaque & kiln shelf
-        eye = vec3(0.22 + sway, 1.08, 2.68);
-        at  = vec3(0.06, 0.48, 0.0);
-        focal = 2.55;
-    }
-
-    vec3 fwd = safeNorm(at - eye);
-    vec3 right = safeNorm(cross(fwd, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(right, fwd);
-    float minRes = max(1.0, min(uResolution.y, uResolution.x * 0.75));
-    vec2 uv = (2.0 * (gl_FragCoord.xy + offset) - uResolution) / minRes;
-    vec3 rd = safeNorm(focal * fwd + uv.x * right + uv.y * up);
-
-    float groundT = rd.y < -0.002 ? min(FAR, -eye.y / rd.y) : FAR;
-    vec4 hit = traceScene(eye, rd, groundT);
-    vec3 keyDir = getKeyDir(uLightMode, vec3(0.0, 0.45, 0.0));
-
-    if (hit.x < 0.0) {
-        if (groundT >= FAR) {
-            vec3 sky = kilnEnv(rd, 0.55, uLightMode) * 0.52;
-            vec3 bg = (uLightMode == 1) ? vec3(0.13) : vec3(0.075, 0.042, 0.032);
-            vec3 outCol = mix(bg, sky, smoothstep(-0.04, 0.36, rd.y));
-            if (uLightMode == 1) outCol = vec3(dot(outCol, vec3(0.299, 0.587, 0.114)));
-            return outCol;
-        }
-        return shadeKilnFloor(eye + rd * groundT, keyDir, rd, uLightMode);
-    }
-
-    vec3 p = eye + rd * hit.x;
-    vec3 n = calcNormal(p);
-    return shadeSpecimen(p, n, rd, hit.y, hit.z, hit.w);
+// Rounded tool impressions on the broad front face
+float line(vec2 p,vec2 a,vec2 b){
+    vec2 v=b-a;
+    return length(p-a-v*sat(dot(p-a,v)/dot(v,v)));
 }
-
-void main() {
-    vec3 c0 = renderSample(vec2(-0.24, 0.18));
-    vec3 c1 = renderSample(vec2(0.24, -0.18));
-    vec3 lin = 0.5 * (c0 + c1);
-    vec3 mapped = acesToneMap(lin * 0.96);
-    vec3 srgb = pow(max(mapped, vec3(1e-6)), vec3(1.0 / 2.2));
-    if (uLightMode == 1) {
-        float g = dot(srgb, vec3(0.299, 0.587, 0.114));
-        srgb = vec3(g);
+float mark(vec2 v,float id){
+    float d=line(v,vec2(-.019,.034),vec2(.018,.034));
+    if(id>1.5)return min(d,line(v,vec2(.018,.034),vec2(-.012,-.034)));
+    float ring=abs(length(v-vec2(0,-.015))-.019);
+    if(id>.5)return min(ring,min(line(v,vec2(-.019,-.015),vec2(-.019,.013)),
+        min(abs(length(v-vec2(0,.013))-.019)+max(.013-v.y,0.),line(v,vec2(-.019,.013),vec2(-.013,.027)))));
+    return min(d,min(line(v,vec2(-.019,.034),vec2(-.019,.003)),min(line(v,vec2(-.019,.003),vec2(0,.004)),ring+max(-v.x-.001,0.)*smoothstep(-.029,-.017,v.y))));
+}
+vec3 chamber(vec3 rd){
+    vec2 uv=rd.xy/(-rd.z);
+    float y=uv.y-.033*uv.x+.01*sin(uv.x*6.);
+    float v=fbm2(uv*8.);
+    float dy=y+.064+.009*v;
+    float coils=cos(uv.x*93.+v*7.);
+    vec3 wall=vec3(.063,.031,.036)*(.29+v);
+    wall+=vec3(.29,.045,.008)*exp(-abs(dy)*13.)*(.52+v);
+    wall+=vec3(1.34,.282,.027)*exp(-sq(dy/.025))*(.71+.12*coils)*smoothstep(-.35,.4,uv.x);
+    wall*=.19+.16*heat;
+    return uLightMode==1?vec3(.082+.03*v):wall;
+}
+vec3 shade(vec3 p,vec3 n,vec3 rd,vec4 hit){
+    float id=hit.y;
+    vec3 k=getKeyDir(uLightMode,p);
+    vec3 rim=normalize(vec3(.56,.6,-1.));
+    float sh=calcShadow(p+n*.004,k);
+    float ao=1.;
+    for(int i=1;i<=4;i++){
+        float l=.012*float(i*i);
+        vec3 a=p+n*l;
+        ao-=.2*sat(1.-min(a.y,mapDist(a))/l);
     }
-    fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
+    vec2 uv=p.xz;
+    if(id==3.)uv=vec2(p.x+.37*p.z,p.y-.73*p.z+.12*p.x);
+    if(id<3.)uv=hit.wz+vec2(id*1.35,0.);
+    float mott=fbm2(uv*15.);
+    float grain=.68*vnoise2(uv*238.)+.32*vnoise2(uv*456.)-.5;
+    vec2 chip=rot2(.62)*uv*169.+vec2(mott,vnoise2(uv*92.))*1.3;
+    float sand=vnoise2(chip+4.);
+    float pit=smoothstep(.745,.965,sand+.17*grain);
+    vec3 bump=vec3(grain,vnoise2(uv*173.)-.5,vnoise2(uv*125.)-.5);
+    float glass=0.,hot=0.;
+    vec3 al;
+    if(id<3.){
+        float s=hit.z;
+        float front=id<.5?.17:(id<1.5?.55-.34*heat:1.);
+        glass=smoothstep(front-.09,front+.17,s+.125*(mott-.5));
+        hot=smoothstep(.095,.94,s)*(.18+.82*glass)*(.65+.35*heat);
+        al=id>1.5?vec3(.72,.58,.4):(id>.5?vec3(.53,.276,.115):vec3(.36,.157,.076));
+        al=mix(al,vec3(.20,.044,.012),glass);
+        vec2 label=vec2(hit.w,hit.z-.171);
+        float d=mark(label,id)+.00075*grain;
+        float rootZ=id>1.5?guardRoot.z:(id>.5?fireRoot.z:guideRoot.z);
+        float ink=(1.-smoothstep(.003,.007,d))*smoothstep(.01,.028,p.z-rootZ);
+        al*=1.-.55*ink;
+        bump.y+=(mark(label+vec2(0,.002),id)-d)*1900.*ink;
+        bump.x+=(mark(label+vec2(.002,0),id)-d)*1900.*ink;
+        bump*=mix(.132,.026,glass);
+        al*=.8+.4*mott+(.25*grain-.46*pit)*(1.-.82*glass);
+    }else{
+        al=id==3.?vec3(.256,.132,.066):vec3(.063,.047,.046);
+        al*=.36+1.16*mott+.45*grain+.23*sand;
+        al*=1.-.7*pit;
+        al+=vec3(.115,.083,.056)*smoothstep(.8,.99,vnoise2(uv*104.)+.18*grain);
+        bump*=id==3.?.48:.28;
+    }
+    vec3 m=normalize(n+bump-n*dot(bump,n));
+    vec3 r=reflect(rd,m);
+    float edge=pow(sat(1.+dot(rd,m)),3.);
+    vec3 light=vec3(.22,.139,.118)*(.75+.35*m.y)+vec3(.97,.82,.71)*sh*sat(dot(m,k));
+    light+=vec3(2.1,.52,.082)*sat(dot(m,rim))*(.6+.4*heat);
+    vec3 c=al*light*ao*ao;
+    if(id<3.)c*=.38+.62*smoothstep(.0,.044,clay(p));
+    if(id==3.){
+        float seat=min(length(p.xz-guardRoot.xz),min(length(p.xz-fireRoot.xz),length(p.xz-guideRoot.xz)));
+        c*=.43+.57*smoothstep(.06,.158,seat);
+    }
+    float strip=exp(-sq((r.y-.27)/.11))*smoothstep(-.3,.45,-r.z);
+    float port=exp(29.*(dot(k,r)-1.));
+    c+=(.038+.48*glass)*ao*(vec3(1.,.85,.73)*port*sh+vec3(1.,.42,.12)*strip+edge*vec3(.45,.22,.1));
+    if(uLightMode!=1){
+        float skin=.68+.49*mott+.14*grain-.18*pit;
+        float transmission=.55+.45*sat(dot(m,rim)+.48)+.42*edge;
+        c+=(vec3(2.23,.43,.026)*hot*hot*hot+vec3(.25,.026,.004)*glass*hot)*skin*transmission;
+        float kilnSlit=exp(-sq((r.x-.69+.07*mott)/.09))*smoothstep(.24,.54,r.z);
+        c+=kilnSlit*glass*vec3(.36,.156,.059);
+        float window=exp(-sq((r.x+.795)/.085))*smoothstep(.35,.85,r.z);
+        float roof=exp(-sq((r.y-.56)/.075))*smoothstep(.2,.54,r.z);
+        c+=glass*(vec3(.35,.24,.16)*window+vec3(.64,.31,.12)*roof)*(.4+.6*sh);
+        float foot=length(p-vec3(.77,.18,-.135));
+        c+=vec3(.64,.113,.005)*exp(-foot*17.)*(.55+.45*heat);
+        c+=vec3(.24,.041,.007)*ao*(.42+heat)*smoothstep(.18,.85,-p.z);
+    }
+    return c;
+}
+vec3 sampleKiln(vec2 offset){
+    vec3 target=vec3(.08,.51,0.);
+    vec3 eye=vec3(.59,1.32,3.65);
+    float focal=5.02;
+    if(uCamMode==1){eye=vec3(.54,.97,1.87);target=vec3(.17-.14*(1.-heat),.606+.24*(1.-heat),0.);focal=4.82;}
+    vec3 f=normalize(target-eye), rt=normalize(cross(f,vec3(0,1,0)));
+    vec2 uv=(2.*(gl_FragCoord.xy+offset)-uResolution)/min(uResolution.y,.75*uResolution.x);
+    vec3 rd=normalize(f*focal+rt*uv.x+cross(rt,f)*uv.y);
+    float floorT=eye.y/max(.001,-rd.y);
+    float t=(-eye.z+.62)/rd.z, endT=min(floorT,(-eye.z-.54)/rd.z);
+    for(int i=0;i<182;i++){
+        if(t>endT)break;
+        vec3 p=eye+t*rd;
+        vec4 h=mapScene(p);
+        if(h.x<.00032)return shade(p,calcNormal(p),rd,h);
+        t+=h.x*.72;
+    }
+    vec3 back=chamber(rd);
+    vec3 g=eye+floorT*rd;
+    if(g.z< -1.08)return back;
+    vec3 floorCol=shade(g,vec3(0,1,0),rd,vec4(0,4,0,0));
+    return mix(floorCol,back,smoothstep(.85,1.08,-g.z));
+}
+void main(){
+    heat=.5-.5*cos(TAU*(fract(uTime/3.)-.055));
+    heat+=.32*sat(uOpen)*(1.-heat);
+    fire=.245+1.205*heat;
+    vec3 c=.5*(sampleKiln(vec2(-.24,.19))+sampleKiln(vec2(.24,-.19)));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.3,.59,.11)));
+    fragColor=vec4(pow(acesToneMap(c*.85),vec3(1./2.2)),1.);
 }

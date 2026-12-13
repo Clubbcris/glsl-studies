@@ -1,18 +1,18 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-61-thermokarst-retrogressive-slump
 // Credits:
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT), https://www.shadertoy.com/view/4djSRW
 // ACES fitted transform by Stephen Hill, Baking Lab (MIT), https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
 // Polynomial smooth minimum adapted from Inigo Quilez (MIT), https://iquilezles.org/articles/smin/
 // Geomorphological formulation (horseshoe retrogressive thaw slump scarp, Voronoi polygon-aligned
 // recessed ice wedges and tabular ground ice, jagged stepped rotational thaw blocks, unblocked
-// viscous saturated debris tongue, domain-warped lake sediment plume, and DDA-traversed rooted
-// Arctic dwarf shrubs) is original.
+// viscous saturated debris tongue, domain-warped lake sediment plume, and relief-integrated Arctic heath) is original.
 precision highp float;
 precision highp int;
 
 // Retrogressive thaw slump on an Arctic permafrost lakeshore.
 // Features an organic ice-wedge polygon tundra plateau, rugged horseshoe ablation headwall exposing
-// polygon-aligned vertical foliated ice wedges & dark-banded ground ice beneath an overhanging
+// polygon-aligned vertical foliated ice wedges & dark-banded ground ice beneath a sagging
 // fibrous peat lip, jagged stepped rotational thaw blocks, a glossy saturated debris tongue
 // pouring cleanly into the thermokarst lake, and a billowing turbid sediment plume.
 // World coordinates in metres; +Y up.
@@ -34,7 +34,7 @@ const float TAU = 6.28318530718;
 
 const float FAR     = 2400.0;
 const float SLOPE   = 3.4;
-const float HAZE    = 1550.0;
+const float HAZE    = 870.0;
 const float WATER_Y = 0.0;
 
 // Slump amphitheater center and outlet direction pointing ENE cleanly into the middle-right lake!
@@ -145,20 +145,22 @@ void addThawBlock(vec2 uv, vec2 c, vec2 halfSz, float yaw, float baseElev, float
 
   // Heavy irregular organic fracture warp so blocks look like torn tundra chunks, NOT rectangles!
   vec2 warp = vec2(fbm3(uv * 0.32 + c * 0.17), fbm3(uv * 0.32 + c * 0.23 + 11.4)) - 0.5;
-  vec2 q = abs(loc + 2.3 * warp) - halfSz * (0.82 + 0.32 * vnoise(loc * 0.45 + c));
+  vec2 q = abs(loc + (2.9+1.8*hash12(c))*warp) - halfSz * (0.72 + 0.49 * vnoise(loc * 0.45 + c));
   float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
   if (sd > 2.4) return;
 
-  float body = 1.0 - band(-0.35, 1.55, sd);
-  float topM = 1.0 - band(-0.85, 0.18, sd);
+  float decay=band(-19.,6.,uv.x)*.65+.35*hash12(c);
+  float body = 1.0 - band(-.42-.7*decay, 1.23+1.34*decay, sd+.36*(fbm3(uv*2.5)-.5)+.62*(fbm3(uv*1.3)-.5));
+  float topM = (1.0 - band(-.95,.16,sd)) * band(.18,.52,fbm3(uv*.46+c)+.14*(hTop-2.));
+  topM*=1.-band(.57,.97,decay+.46*(fbm3(uv*.86)-.42));
   float sideM = body * (1.0 - topM);
-  float hummock = 0.32 * (fbm3(uv * 0.68 + c) - 0.5);
-  float tiltedTop = baseElev + hTop + tiltU * loc.x + hummock;
-  float h = mix(baseElev - 0.35, tiltedTop, body);
+  float hummock = 0.83 * (fbm3(uv * 0.68 + c) - 0.5);
+  float tiltedTop = baseElev + hTop*(1.-.25*decay) + tiltU * loc.x + hummock+.18*topM*band(.34,.74,fbm3(uv*3.65));
+  float h = mix(baseElev-.35,tiltedTop,body)-body*.36*band(.6,.83,fbm3(uv*1.14));
   if (h > blockH) {
     blockH = h;
-    blockTopMask = max(blockTopMask, topM);
-    blockSideMask = max(blockSideMask, sideM);
+    blockTopMask = topM;
+    blockSideMask = sideM;
   }
 }
 
@@ -174,6 +176,7 @@ struct SlumpSample {
   float blockSideMask; // torn dark frozen-peat sides of thaw blocks
   float mudTongueMask; // glossy saturated liquefied debris tongue & emergent mudflow shoals
   float subApronMask;  // irregular shallow deposited mud/silt apron extending beneath turbid water
+  float stream;
   float mudWrinkle;    // curved downstream-convex mudflow compression wrinkles
   float leveeMask;     // lateral mudflow levees
   float polyEdge;      // ice-wedge polygon trough distance (Voronoi d2 - d1)
@@ -181,6 +184,13 @@ struct SlumpSample {
   vec2  slumpUV;       // local slump coordinates (u = toward lake, v = across)
 };
 
+float backland(vec2 p){
+ float d=length(p);
+ float shoulder=exp(-sq((p.y-149.)/150.)-sq((p.x+326.)/97.));
+ float valley=exp(-sq((p.y+68.)/100.));
+ return band(105.,340.,d)*(shoulder*21.+(1.-.78*valley)*(50.*fbm4(p*.006)+8.*ridge(p*.018)+4.2*fbm3(p*.053)+1.5*ridge(p*.14)))
+     +band(400.,850.,d)*(20.+42.*ridge(p*.004)+16.*fbm4(p*.014));
+}
 SlumpSample evalTerrainFull(vec2 p) {
   SlumpSample ss;
   vec2 rel = p - SLUMP_C;
@@ -193,32 +203,42 @@ SlumpSample evalTerrainFull(vec2 p) {
   ss.polyCenter = poly.x;
 
   // --- Intact Permafrost Polygon Tundra Plateau & Thermokarst Lake Basin ---
-  float dLake = lakeSignedDist(p);
+  float dLake = lakeSignedDist(p)+12.*(fbm4(p*.038)-.5)+2.*(fbm3(p*.23)-.5);
   // Natural shoreline bluff transition
-  float bluffT = band(-9.5, 13.0, dLake);
+  float point=exp(-sq((p.y+4.)/17.));
+   float cutbank=fbm4(vec2(p.y*.24,p.x*.084));
+   float gash=band(.54,.81,cutbank);
+   dLake+=2.9*gash+1.05*(fbm3(p*.72)-.5)-point*1.;
+   float bluffT=band(-7.,13.+3.*(cutbank-.5),dLake);
   float flatUpland = 1.0 - band(-11.0, -1.0, dLake); // polygons ONLY on flat plateau, NEVER on steep lake bluffs!
 
   // Subtle organic low-centered polygon relief + mossy tussock micro-undulation
   float polyRim    = 0.10 * exp(-sq((poly.y - 0.16) / 0.12)) * flatUpland;
   float polyTrough = 0.12 * exp(-poly.y * 17.0) * flatUpland;
   float hummock    = 0.32 * (fbm3(p * 0.34) - 0.5) * flatUpland;
-  float plateauUndul = 12.2 + 2.4 * fbm4(p * 0.011) + 0.72 * fbm3(p * 0.036) + (polyRim - polyTrough) + hummock;
+  float heath=band(.36,.68,fbm3(p*.18+15.));
+   // Keep the rooted heath silhouette stable at subpixel scales.
+  float clump=fbm3(p*2.1+4.);
+  float mat=band(.38,.79,clump)*heath;
+   float knoll=exp(-sq((u+22.)/26.)-sq((v+19.)/19.));
+   float plateauUndul = 11.6+6.7*knoll+2.3*fbm4(p*.061) + 4.4 * fbm4(p * 0.011) + 2.72 * fbm3(p * 0.036) + (polyRim - polyTrough) + hummock+.49*mat+.13*heath*(fbm3(p*5.)-.5);
 
   float lakeBed = -0.35 - 3.2 * band(0.0, 46.0, dLake) + 0.35 * fbm3(p * 0.045);
   // Natural eroded coastal bluff slump rills on the opposite & unaffected shoreline
   float bluffMask = band(-12.0, -3.5, dLake) * (1.0 - band(7.0, 15.0, dLake));
-  float bluffRill = 0.42 * (fbm3(p * 0.18) - 0.5) * bluffMask;
-  float intactH = mix(plateauUndul, lakeBed, bluffT) + bluffRill;
+  float bluffRill = (fbm4(p*.65)-.5)*.86*bluffMask + 2.42 * (fbm3(p * 0.18) - 0.5) * bluffMask;
+  float bench=band(.28,.47,bluffT)*(1.-band(.61,.78,bluffT));
+   float intactH=mix(plateauUndul,lakeBed,bluffT)+bluffRill+bench*(.91-1.2*gash)+bluffMask*(.94*mat+.34*(fbm3(p*2.7)-.5));
 
   // Distant rolling Arctic tundra foothills on the far horizon (> 280m)
-  float rFar = length(p - vec2(50.0, 65.0));
-  float farHills = band(270.0, 960.0, rFar) * (16.0 + 72.0 * (fbm4(p * 0.0026) + 0.32 * ridge(p * 0.0052 + 2.1)));
-  float plateauH = intactH + farHills * band(-40.0, 260.0, p.y + 0.35 * p.x);
 
-  // --- Horseshoe Retrogressive Thaw Slump Geometry (Organic Flared Mouth, Zero Rectangular Canal!) ---
-  float ang = atan(v, u);
-  float wedgeAlcove = 1.65 * exp(-poly.y * 18.0) * (1.0 - band(16.0, 30.0, u));
-  float rBowl = 31.5 + 3.8 * sin(ang * 3.0 + 0.5) + 2.8 * (fbm3(p * 0.078) - 0.5) + wedgeAlcove;
+  float farHills = backland(p);
+   float plateauH = mix(intactH,16.+farHills,band(110.,165.,length(p)));
+
+   // --- Horseshoe Retrogressive Thaw Slump Geometry (Organic Flared Mouth, Zero Rectangular Canal!) ---
+  float ang = atan(v,u+1e-6);
+  float wedgeAlcove = .86 * exp(-poly.y * 18.0) * (1.0 - band(16.0, 30.0, u));
+  float rBowl = 31.5+7.*exp(-sq((v+11.)/9.))-5.*exp(-sq((v-7.)/6.)) + 5.8 * sin(ang * 3.0 + 0.5) + 9.8 * (fbm4(p * 0.078) - 0.5) + wedgeAlcove;
 
   float uClamped = min(u, 6.0);
   float dBowl = length(vec2(uClamped, v)) - rBowl;
@@ -226,33 +246,33 @@ SlumpSample evalTerrainFull(vec2 p) {
   float chuteHalfW = mix(rBowl * 0.90, 25.5, band(8.0, 46.0, u))
                    + 3.6 * sin(u * 0.065 + 0.4) + 3.2 * (fbm3(p * 0.068 + 3.1) - 0.5);
   float dChute = abs(v) - chuteHalfW;
-  float dScar = (u <= 6.0) ? dBowl : smin(dBowl, dChute, 6.5);
+  float dScar=mix(dBowl,smin(dBowl,dChute,6.5),band(2.,12.,u));
   float scarActive = 1.0 - band(64.0, 86.0, u);
 
   // Steep rugged headwall at back of horseshoe; softer slumped cheek slopes flaring out toward shoreline
-  float wallWidth = mix(5.2, 11.5, band(14.0, 44.0, u));
-  float fluteNoise = 0.90 * (fbm3(vec2(ang * 14.0, u * 0.14)) - 0.5);
+  float wallWidth = mix(7.4, 20., band(14.0, 44.0, u));
+  float fluteNoise = 3.7*(fbm4(p*.37)-.5)+.93*(fbm3(p*1.42)-.5);
   float headSlopeT = band(-wallWidth, 1.0, dScar + fluteNoise);
   float scarMask = (1.0 - headSlopeT) * scarActive;
 
   // Slump floor: slopes smoothly from +3.2m beneath headwall down BELOW lake level (-1.6m) into the lake basin,
   // so ONLY the irregular multi-fingered deposited debris apron rises gently through WATER_Y = 0.0!
-  float floorBase = mix(3.2, -1.65, band(-28.0, 58.0, u)) + 0.38 * fbm3(p * 0.068);
+  float floorBase = mix(3.2,-2.2,band(-26.,57.,u))+.46*fbm3(p*.068);
 
   // --- Jagged Stepped Rotational Thaw Blocks (terraced below the horseshoe headwall) ---
   float blockH = floorBase - 1.0;
   float bTop = 0.0, bSide = 0.0;
   if (u > -34.0 && u < 20.0 && abs(v) < 33.0) {
     addThawBlock(vec2(u, v), vec2(-22.0, -11.5), vec2(3.4, 5.0),  0.42, floorBase, 3.8, -0.22, blockH, bTop, bSide);
-    addThawBlock(vec2(u, v), vec2(-24.0,   2.8), vec2(3.8, 5.4), -0.16, floorBase, 4.1, -0.24, blockH, bTop, bSide);
-    addThawBlock(vec2(u, v), vec2(-17.5,  15.5), vec2(3.5, 4.6), -0.55, floorBase, 3.5, -0.20, blockH, bTop, bSide);
+    addThawBlock(vec2(u, v), vec2(-23.0,   3.8), vec2(4.8, 7.4), -0.36, floorBase, 4.6, -0.32, blockH, bTop, bSide);
+    addThawBlock(vec2(u, v), vec2(-17.5,  17.5), vec2(2.5, 6.6), -0.78, floorBase, 2.5, -0.20, blockH, bTop, bSide);
     addThawBlock(vec2(u, v), vec2(-11.0, -21.0), vec2(3.1, 4.2),  0.62, floorBase, 3.1, -0.18, blockH, bTop, bSide);
-    addThawBlock(vec2(u, v), vec2(-12.5,  -4.8), vec2(3.0, 4.2),  0.22, floorBase, 2.3, -0.16, blockH, bTop, bSide);
-    addThawBlock(vec2(u, v), vec2(-11.0,   8.5), vec2(3.3, 4.0), -0.34, floorBase, 2.5, -0.16, blockH, bTop, bSide);
+    addThawBlock(vec2(u, v), vec2(-15.5,  -6.8), vec2(1.9, 5.2),  0.82, floorBase, 1.4, -0.16, blockH, bTop, bSide);
+    addThawBlock(vec2(u, v), vec2(-14.0,   9.5), vec2(1.9, 2.0), -0.84, floorBase, 1.5, -0.16, blockH, bTop, bSide);
     addThawBlock(vec2(u, v), vec2( -2.8, -14.2), vec2(2.7, 3.6),  0.44, floorBase, 1.85, -0.14, blockH, bTop, bSide);
     addThawBlock(vec2(u, v), vec2( -1.5,  16.2), vec2(2.8, 3.7), -0.46, floorBase, 1.95, -0.14, blockH, bTop, bSide);
-    addThawBlock(vec2(u, v), vec2( -2.0,   1.5), vec2(2.2, 2.8), -0.15, floorBase, 1.30, -0.10, blockH, bTop, bSide);
-    addThawBlock(vec2(u, v), vec2(  6.2,  -7.2), vec2(2.0, 2.6),  0.28, floorBase, 1.05, -0.08, blockH, bTop, bSide);
+    addThawBlock(vec2(u, v), vec2( -6.1,   5.3), vec2(1.45, 4.3), 0.59, floorBase, 1.30, -0.10, blockH, bTop, bSide);
+    addThawBlock(vec2(u, v), vec2(  5.2,  -8.2), vec2(2.9, 1.1),  -0.48, floorBase, 1.05, -0.08, blockH, bTop, bSide);
     addThawBlock(vec2(u, v), vec2(  7.2,   8.8), vec2(2.1, 2.7), -0.26, floorBase, 1.10, -0.08, blockH, bTop, bSide);
   }
   float floorWithBlocks = max(floorBase, blockH);
@@ -281,23 +301,37 @@ SlumpSample evalTerrainFull(vec2 p) {
   float subApronMask  = band(10.0, 24.0, u) * (1.0 - band(0.50, 1.68, rFan));
 
   // Curved downstream-convex viscous mudflow wrinkles, shallow braided distributary channels & low lateral levees
-  float flowPhase = (u - 9.0 * sq(min(abs(vNorm), 1.15))) * 0.56 + 2.8 * fbm3(p * 0.078);
-  float mudWrinkle = 0.5 + 0.5 * sin(flowPhase);
+
+  float axis=v-3.5*sin(.18*u)-.13*u;
+   float island=band(-2.,8.,u)*(1.-band(16.,25.,u));
+   float channel=axis+7.4*(fbm4(vec2(u*.115,v*.17))-.5);
+   float braid=channel+island*(6.+2.1*sin(.32*u));
+   float spread=band(12.,42.,u);
+   float distributary=v+.19*(u-21.)+1.6*sin(u*.38)+3.*(fbm3(p*.32)-.5);
+   float drain=min(abs(channel)*(.28+.43*fbm3(p*.28)),abs(braid)*.89);
+   drain=min(drain,abs(distributary)*.83+1.8*(1.-band(17.,23.,u))+.36*band(27.,34.,u));
+   drain*=1.-.48*spread;
+   float mudWrinkle=fbm4(vec2(u*.12,channel*.64));
   float leveeMask = exp(-sq((abs(vNorm) - 0.84) / 0.12)) * band(2.0, 16.0, u) * (1.0 - band(20.0, 34.0, u));
   // Shallow braided meltwater channels cutting into the irregular mudflat & submerged shoal bars
   float runnel = (1.0 - ridge(vec2(angFan * 5.5 + 2.4 * apronWarp.y, rFan * 3.6)))
                * band(0.22, 0.55, rFan) * (1.0 - band(1.18, 1.60, rFan));
 
   // Very gentle shallow-gradient 2D depositional apron crossing WATER_Y = 0.0 smoothly across rFan ~ 0.55..0.88:
-  float emergentSlope = mix(1.90, 0.22, band(-10.0, 26.0, u)) * (1.0 - band(0.28, 0.72, rFan));
-  float gentleApron   = mix(0.62, -1.75, band(0.18, 1.48, rFan));
+  float emergentSlope = mix(1.90, -0.14, band(-10.0, 26.0, u)) * (1.0 - band(0.28, 0.72, rFan));
+  float gentleApron   = mix(0.31, -2.25, band(0.18, 1.48, rFan));
   float shoalBumps    = 0.36 * (fbm3(p * 0.13 + vec2(3.2, -1.9)) - 0.44) * subApronMask;
   float apronElev     = gentleApron + shoalBumps - 0.38 * runnel;
-  float tongueElev    = max(emergentSlope, apronElev)
+  float tongueElev    = max(emergentSlope, apronElev)+.38*(fbm4(p*.54)-.5)
                       + 0.28 * leveeMask
                       + 0.14 * (mudWrinkle - 0.5) * max(mudTongueMask, subApronMask * 0.55) * (1.0 - leveeMask);
 
-  float scarH = mix(floorWithBlocks, plateauH, headSlopeT);
+  float splays=fbm4(vec2(u*.12,channel*.38));
+   float gravel=fbm4(p*1.5);
+   floorWithBlocks=max(blockH,floorBase+.85*(splays-.45)+.38*(gravel-.5)-.48*exp(-drain*drain));
+   float talus=exp(-sq((dScar+8.)/4.8))*(1.-band(3.,32.,u));
+   floorWithBlocks+=talus*(0.6+3.6*fbm4(p*.16)+.65*(gravel-.5));
+   float scarH = mix(floorWithBlocks, plateauH, headSlopeT);
   float h = mix(plateauH, scarH, scarActive);
   float mudBlend = max(band(0.05, 0.52, mudTongueMask), subApronMask * 0.95);
   float mudDeltaH = max(lakeBed, mix(lakeBed, tongueElev, mudBlend));
@@ -314,14 +348,32 @@ SlumpSample evalTerrainFull(vec2 p) {
   float lipSag = 0.08 * (fbm3(vec2(ang * 18.0, 2.7)) - 0.5);
   float peatLipMask = hwBand * band(0.76 + lipSag, 0.90 + lipSag, wallFrac);
 
-  ss.h = h;
+  h-=scarMask*band(12.,30.,u)*(.19+.34*fbm4(p*.21));
+   // Buried clods released from the left bank and sorted along the toe.
+   float bankToe=exp(-sq((dScar+10.)/5.3))*band(-5.,23.,u)*(1.-band(38.,51.,u));
+   float piles=band(.38,.67,fbm3(p*.28));
+   float clods=band(.52,.84,fbm3(p*1.32));
+   h+=bankToe*(.32+1.55*piles+.86*clods);
+   h+=scarMask*(.22*(gravel-.5)+.14*(fbm3(p*3.)-.5))*(1.-band(5.,40.,u));
+   // Meltwater grade reaches the lake at u=36 m.
+   float grade=(36.-u)*.064+.33*(1.-band(-11.,-1.,u));
+   float bank=drain+.78*(gravel-.5)+.28*(fbm3(p*3.3)-.5);
+   float flow=band(-13.,-4.,u)*(1.-band(51.,56.,u))*(1.-band(.26,.98,bank))*(1.-band(.0,.36,blockH-floorBase));
+   float bar=band(12.,24.,u)*(1.-band(29.,42.,u+6.*apronWarp.x));
+   h=max(h,grade-.32+.24*splays+.23*(gravel-.55)-.017*drain-1.3*(1.-bar));
+   float flood=band(-13.,-4.,u)*(1.-band(50.,59.,u))*(1.-band(.45,3.1+2.*splays,bank));
+   h=mix(h,max(h,grade+.039+.044*bank+.36*(gravel-.5)+.21*(splays-.5)),flood);
+   h=mix(h,min(h,grade+.24*bank),flow);
+   h=mix(h,grade+.006*bank,flow*(1.-band(.2,.48,bank)));
+   ss.stream=flow*(1.-band(.24,.50,bank))*band(-.12,.06,h);
+   ss.h = h;
   ss.plateauH = plateauH;
   ss.bluffMask = bluffMask * (1.0 - scarMask);
   ss.scarMask = scarMask;
   ss.headwallMask = hwBand;
   ss.wallFrac = wallFrac;
   ss.peatLipMask = peatLipMask;
-  ss.blockTopMask = bTop * scarMask;
+  ss.blockTopMask = bTop * scarMask*(1.-band(1.6,3.1,talus*2.));
   ss.blockSideMask = bSide * scarMask;
   ss.mudTongueMask = sat(mudTongueMask * (1.0 - bTop * 0.92) * (1.0 - hwBand));
   ss.subApronMask = sat(subApronMask * (1.0 - bTop * 0.92) * (1.0 - hwBand));
@@ -331,6 +383,7 @@ SlumpSample evalTerrainFull(vec2 p) {
 }
 
 float height(vec2 p) {
+   if(length(p)>165.)return 16.+backland(p);
   return evalTerrainFull(p).h;
 }
 
@@ -345,10 +398,10 @@ vec2 evalSedimentPlume(vec2 p, float loopAng) {
   // Alongshore Arctic breeze current curls the plume gently into the open middle-right lake
   float du = max(0.0, u - 44.0);
   float vDrift = v + 0.12 * du - 16.0 * sin(du * 0.030 + 0.45);
-  float spreadW = 28.0 + 0.58 * du;
+  float spreadW = 9.0 + 0.36 * du;
 
   // Two-stage domain warp with crisp curled Kelvin-Helmholtz-like eddy tendrils & exact 3.0s loop
-  vec2 swirl = vec2(1.7 * cos(loopAng), 1.7 * sin(loopAng));
+  vec2 swirl = vec2(.86 * cos(loopAng), 1.02 * sin(loopAng));
   vec2 q = p * 0.044;
   vec2 w1 = vec2(fbm3(q + vec2(3.1, -1.7) + swirl * 0.10),
                  fbm3(q + vec2(-4.6, 5.2) - swirl * 0.10));
@@ -356,186 +409,46 @@ vec2 evalSedimentPlume(vec2 p, float loopAng) {
   float filaments = fbm4(q2 + swirl * 0.18);
   float fineEddy  = ridge(q2 * 2.2 - swirl * 0.25);
 
-  float latDist = abs(vDrift + 28.0 * (w1.x - 0.5)) / spreadW;
+  float latDist = abs(vDrift + 18.0 * (w1.x - 0.5)) / spreadW;
   float radEnv = band(24.0, 42.0, u) * (1.0 - band(82.0, 185.0, u + 44.0 * (w1.y - 0.5)));
   float latEnv = 1.0 - band(0.22, 1.14, latDist);
   float raw = radEnv * latEnv;
-  if (raw <= 0.001) return vec2(0.0);
+
 
   // Crisp curled turbulent tendrils + dense swirling silt boils enveloping the irregular submerged mud apron
-  float core = exp(-sq(max(0.0, u - 46.0) / 26.0) - sq(v / 28.0));
+  float core = band(22.,37.,u)*exp(-sq(max(0.0, u - 46.0) / 26.0) - sq((v-4.) / 9.0));
   float billow = band(0.24, 0.62, raw * (0.46 + 1.02 * filaments) + 0.34 * (fineEddy - 0.44) * raw);
   float conc = sat(max(billow, core * (0.76 + 0.24 * filaments)));
   float eddyTex = sat(0.55 * filaments + 0.45 * fineEddy);
   return vec2(conc, eddyTex);
 }
 
-// --- Deterministic Rooted Arctic Dwarf Shrubs & Sedge Tussocks (3D Ray-Intersected Proxy Layer) ---
-const float SHRUB_CELL = 4.6;
-
-struct ShrubInfo {
-  bool exists;
-  vec3 root;
-  float height;
-  float radius;
-  float seed;
-  int phenotype; // 0 = russet dwarf birch/bearberry, 1 = olive Arctic willow, 2 = golden sedge tussock
-};
-
-ShrubInfo getShrubInCell(vec2 cid) {
-  ShrubInfo si;
-  si.exists = false;
-  vec2 h2 = hash22(cid * 1.23 + vec2(23.1, 49.7));
-  float h3 = hash12(cid * 2.17 + vec2(7.3, 19.1));
-  vec2 xz = (cid + 0.16 + 0.68 * h2) * SHRUB_CELL;
-
-  if (length(xz - vec2(12.0, -38.0)) < 7.5) return si;
-  if (length(xz - vec2(12.0,   2.0)) < 5.5) return si;
-
-  SlumpSample ss = evalTerrainFull(xz);
-  bool onPlateau = (ss.h > 4.2 && ss.headwallMask < 0.08 && ss.scarMask < 0.15 && ss.bluffMask < 0.35);
-  bool onBlock   = (ss.blockTopMask > 0.50 && ss.h > 1.2);
-  if (!onPlateau && !onBlock) return si;
-
-  float clumpPatch = fbm3(xz * 0.055 + vec2(2.7, -5.1));
-  float prob = (onBlock ? 0.58 : 0.54) * (0.48 + 0.85 * band(0.24, 0.68, clumpPatch));
-  if (h3 > prob) return si;
-
-  si.exists = true;
-  si.root = vec3(xz.x, ss.h - 0.08, xz.y);
-  si.seed = h3 * 31.0 + h2.x * 13.0;
-  float age = hash12(cid + vec2(61.3, 14.8));
-  float pPick = hash12(cid + vec2(9.2, 82.4));
-  si.phenotype = (pPick < 0.42) ? 0 : (pPick < 0.76 ? 1 : 2);
-  if (si.phenotype == 2) {
-    si.height = 0.38 + 0.32 * age;
-    si.radius = 0.44 + 0.36 * age;
-  } else {
-    si.height = 0.55 + 0.68 * age;
-    si.radius = 0.65 + 0.62 * age;
-  }
-  return si;
-}
-
-bool intersectShrub(vec3 ro, vec3 rd, ShrubInfo si, float tMax, float loopAng,
-                    out float hitT, out vec3 hitN, out vec3 hitCol) {
-  hitT = tMax;
-  vec3 c = si.root + vec3(0.0, si.height * 0.44, 0.0);
-  float rB = max(si.radius, si.height) * 1.25;
-  vec3 oc = ro - c;
-  float b = dot(oc, rd);
-  float disc = b * b - (dot(oc, oc) - rB * rB);
-  if (disc < 0.0) return false;
-  float sqd = sqrt(disc);
-  float t0 = max(0.05, -b - sqd);
-  float t1 = min(tMax, -b + sqd);
-  if (t0 >= t1) return false;
-
-  float sway = 0.06 * sin(loopAng + dot(si.root.xz, vec2(0.09, 0.06)) + si.seed);
-  int steps = 10;
-  float dt = (t1 - t0) / float(steps);
-  float tPrev = t0, dPrev = 1.0;
-
-  for (int i = 0; i <= 10; i++) {
-    float tc = t0 + float(i) * dt;
-    if (tc >= hitT) break;
-    vec3 p = ro + rd * tc;
-    float hy = (p.y - si.root.y) / max(si.height, 0.2);
-    if (hy < -0.1 || hy > 1.15) { tPrev = tc; dPrev = 1.0; continue; }
-    vec2 q = p.xz - si.root.xz - vec2(sway * max(0.0, hy), sway * 0.5 * max(0.0, hy));
-    float rr = length(q) / si.radius;
-    float yy = (hy - 0.42) * 1.98;
-    float ell = sqrt(rr * rr + yy * yy);
-    float tuft = 0.34 * (fbm3(p.xz * 4.5 + vec2(p.y * 3.8, si.seed)) - 0.45);
-    float d = (ell - 0.80 + tuft) * si.radius;
-    if (d <= 0.0) {
-      float frac = (dPrev > 0.0) ? clamp(dPrev / max(dPrev - d, 1e-5), 0.0, 1.0) : 0.0;
-      hitT = mix(tPrev, tc, frac);
-      vec3 hp = ro + rd * hitT;
-      float nTex = fbm3(hp.xz * 6.5 + vec2(hp.y * 5.0, si.seed));
-      vec3 fc = hp - c;
-      hitN = normalize(vec3(fc.x / si.radius + 0.50 * (nTex - 0.5),
-                            0.40 + 0.72 * (fc.y / max(si.height, 0.2)),
-                            fc.z / si.radius + 0.50 * (vnoise(hp.xz * 6.5 + 4.0 + si.seed) - 0.5)));
-      if (si.phenotype == 0) {
-        hitCol = mix(vec3(0.20, 0.058, 0.028), vec3(0.34, 0.125, 0.042), nTex);
-      } else if (si.phenotype == 1) {
-        hitCol = mix(vec3(0.095, 0.128, 0.042), vec3(0.195, 0.200, 0.064), nTex);
-      } else {
-        hitCol = mix(vec3(0.25, 0.195, 0.068), vec3(0.38, 0.28, 0.095), nTex);
-      }
-      return true;
-    }
-    tPrev = tc;
-    dPrev = d;
-  }
-  return false;
-}
-
-bool traceShrubs(vec3 ro, vec3 rd, float maxT, float loopAng, int maxCells,
-                 out float outT, out vec3 outN, out vec3 outCol) {
-  outT = min(maxT, 115.0);
-  outN = vec3(0.0, 1.0, 0.0);
-  outCol = vec3(0.0);
-  if (outT <= 0.1) return false;
-  if (ro.y > 45.0 && rd.y >= 0.0) return false;
-
-  vec2 invDir = 1.0 / (abs(rd.xz) + vec2(1e-6));
-  vec2 stepDir = vec2(rd.x >= 0.0 ? 1.0 : -1.0, rd.z >= 0.0 ? 1.0 : -1.0);
-  vec2 pos = ro.xz / SHRUB_CELL;
-  vec2 cell = floor(pos);
-  vec2 tDelta = SHRUB_CELL * invDir;
-  vec2 tSide = vec2(
-    (rd.x >= 0.0 ? (cell.x + 1.0 - pos.x) : (pos.x - cell.x)) * SHRUB_CELL * invDir.x,
-    (rd.z >= 0.0 ? (cell.y + 1.0 - pos.y) : (pos.y - cell.y)) * SHRUB_CELL * invDir.y
-  );
-
-  bool hitAny = false;
-  float tCell = 0.0;
-  for (int i = 0; i < 34; i++) {
-    if (i >= maxCells || tCell > outT) break;
-    ShrubInfo si = getShrubInCell(cell);
-    if (si.exists) {
-      float ht; vec3 hn, hc;
-      if (intersectShrub(ro, rd, si, outT, loopAng, ht, hn, hc)) {
-        outT = ht;
-        outN = hn;
-        outCol = hc;
-        hitAny = true;
-      }
-    }
-    if (tSide.x < tSide.y) {
-      tCell = tSide.x;
-      tSide.x += tDelta.x;
-      cell.x += stepDir.x;
-    } else {
-      tCell = tSide.y;
-      tSide.y += tDelta.y;
-      cell.y += stepDir.y;
-    }
-  }
-  return hitAny;
-}
-
 // --- Arctic Sky with Low Sun & Layered Sub-Arctic Stratocumulus (Seamless 3.0s Loop) ---
+float cloudField(vec2 q){
+  return .59*fbm4(q*.7)+.26*fbm3(q*2.45+3.4)+.1*vnoise(q*8.1)+.05*fbm4(q*17.);
+}
 vec3 skyColor(vec3 v, vec3 sun, float loopAng, bool neutral, float skySunGain) {
   float y = max(0.002, v.y);
   float s = max(dot(v, sun), 0.0);
   vec3 zenith  = neutral ? vec3(0.24) : vec3(0.068, 0.185, 0.42);
-  vec3 horizon = neutral ? vec3(0.73) : mix(vec3(0.59, 0.70, 0.80), vec3(0.96, 0.78, 0.56), pow(max(s, 1e-6), 2.3));
-  vec3 col = mix(horizon, zenith, pow(sat(y), 0.48));
+  vec3 horizon = neutral ? vec3(0.73) : mix(vec3(1.11, 1.17, 1.22), vec3(0.96, 0.78, 0.56), pow(max(s, 1e-6), 2.3));
+  vec3 col = mix(horizon, zenith, pow(sat(y), 0.26));
   if (!neutral) {
     col += vec3(0.46, 0.28, 0.13) * pow(max(s, 1e-6), 5.5) * (1.0 - 0.52 * sat(y)) * skySunGain;
   }
 
-  vec2 drift = vec2(0.095 * cos(loopAng), 0.055 * sin(loopAng));
-  vec2 q = v.xz / (y + 0.072) + drift;
-  q = R * q * vec2(0.66, 1.38) + vec2(38.0, 11.0);
-  float cloud = 0.62 * fbm4(q * 0.70) + 0.26 * fbm3(q * 2.45 + 3.4) + 0.12 * vnoise(q * 8.1);
-  float cLit = 0.62 * fbm4((q + sun.xz * 0.11) * 0.70) + 0.26 * fbm3((q + sun.xz * 0.11) * 2.45 + 3.4);
-  float vapor = band(0.45, 0.69, cloud) * band(0.015, 0.16, y);
-  float lit = sat(0.48 + 1.85 * (cloud - cLit) + 0.35 * sq(s));
-  vec3 cShadow = neutral ? vec3(0.45) : vec3(0.40, 0.49, 0.60);
+  vec2 drift=vec2(0.);
+  vec2 q = v.xz / (y + 0.135) + drift;
+  q = R * q * vec2(.53, .73) + vec2(38.0, 11.0);
+  float time=loopAng/TAU;
+  vec2 advection=vec2(.128,.027);
+  vec2 qa=q-time*advection, qb=q-fract(time+.5)*advection;
+  float weight=.5-.5*cos(loopAng);
+  float cloud=mix(cloudField(qb),cloudField(qa),weight);
+  float cLit=mix(cloudField(qb+.13*sun.xz),cloudField(qa+.13*sun.xz),weight);
+  float vapor=band(.39,.57,cloud)*band(.0,.105,y);
+  float lit = sat(0.34 + 3.85 * (cloud - cLit) + 0.35 * sq(s));
+  vec3 cShadow = neutral ? vec3(0.45) : vec3(0.16, 0.23, 0.32);
   vec3 cBright = neutral ? vec3(0.85) : vec3(1.14, 1.00, 0.84);
   col = mix(col, mix(cShadow, cBright, lit), vapor * 0.86);
 
@@ -556,7 +469,12 @@ vec3 aces(vec3 x) {
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
 
-void main() {
+// Gravity-relative sediment fabric on exposed surfaces.
+float fabric(vec3 p,vec3 n){
+ vec3 w=n*n;
+ return dot(w,vec3(fbm3(p.zy),fbm3(p.xz),fbm3(p.xy)));
+}
+vec3 sampleScene(vec2 pixel) {
   int camMode = (uCamMode != 0) ? uCamMode : uView;
   bool neutral = (uLightMode == 1);
   bool refMode = (uReference != 0);
@@ -570,10 +488,10 @@ void main() {
   if (camMode == 1) {
     // Close-up: inside the slump amphitheater mouth looking directly at the rugged horseshoe headwall,
     // exposed foliated ice wedges, drooping peat lip, jagged stepped turf blocks & glossy mudflow
-    vec2 eXZ = vec2( 12.0,  2.0);
-    vec2 lXZ = vec2(-42.0, 26.0);
-    eye  = vec3(eXZ.x, max(height(eXZ) + 8.5, 10.5), eXZ.y);
-    look = vec3(lXZ.x, 7.2, lXZ.y);
+    vec2 eXZ = vec2( -2., 14.);
+    vec2 lXZ = vec2(-42.0, 23.0);
+    eye  = vec3(eXZ.x, max(height(eXZ) + 7.4, 8.5), eXZ.y);
+    look = vec3(lXZ.x, 8.2, lXZ.y);
   } else if (camMode == 2) {
     // Reverse vantage: elevated across-lake viewpoint looking back over the billowing sediment plume,
     // emergent lobate mudflow delta, and horseshoe headwall carved into the tundra plateau
@@ -583,9 +501,9 @@ void main() {
     // Hero 3/4 lakeshore vantage over mossy polygon tundra rim framing the ENTIRE horseshoe headwall
     // & exposed foliated ice wedges -> jagged stepped thaw blocks -> glossy rounded multi-lobed debris
     // tongue -> swirling ochre/turquoise sediment plume in the dark reflective lake -> Arctic horizon!
-    vec2 eXZ = vec2(14.0, -38.0);
-    eye  = vec3(eXZ.x, max(height(eXZ) + 17.5, 30.0), eXZ.y);
-    look = vec3( 5.0,  2.8, 36.0);
+    vec2 eXZ = vec2(66., 23.);
+    eye  = vec3(eXZ.x, max(height(eXZ) + 18., 24.), eXZ.y);
+    look = vec3( -15.,  6., 24.);
   }
 
   if (length(uEye - uTarget) > 0.001) {
@@ -598,8 +516,8 @@ void main() {
   vec3 up = cross(fwd, right);
   eye += uSlide * right;
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(1.0, uResolution.y);
-  vec3 rd = normalize(fwd + 0.50 * (uv.x * right + uv.y * up));
+  vec2 uv = (2.0 * pixel - uResolution) / max(1.0, uResolution.y);
+  vec3 rd = normalize(fwd + (camMode==1?.37:.425) * (uv.x * right + uv.y * up));
 
   // --- Lighting Modes ---
   int effLight = (uLightMode != 0) ? uLightMode : uLight;
@@ -626,9 +544,9 @@ void main() {
     bounceCol = vec3(0.18, 0.19, 0.17);
   } else {
     // Hero low Arctic sun shining cleanly into the horseshoe headwall ice wedges & raking across the mudflow
-    sun = normalize(vec3(0.75, 0.34, -0.57));
-    sunCol = vec3(2.18, 1.66, 1.14);
-    skyAmb = vec3(0.20, 0.31, 0.50);
+    sun = normalize(vec3(0.69, 0.42, 0.62));
+    sunCol = vec3(2.46, 1.96, 1.51);
+    skyAmb = vec3(0.38, 0.53, 0.72);
     bounceCol = vec3(0.19, 0.17, 0.13);
   }
 
@@ -636,12 +554,12 @@ void main() {
   float t = 0.0, lo = 0.0;
   bool hit = false;
   int steps = 0;
-  float ceiling = 180.0;
+  float ceiling = 202.;
   if (eye.y > ceiling) {
     t = (rd.y < 0.0) ? (eye.y - ceiling) / -rd.y : FAR + 1.0;
   }
 
-  int maxSteps = refMode ? 960 : 480;
+  int maxSteps = refMode ? 960 : 750;
   float stepMul = refMode ? 0.48 : 0.88;
   for (int i = 0; i < 960; i++) {
     steps = i;
@@ -658,8 +576,10 @@ void main() {
       break;
     }
     lo = t;
-    float minSt = max(0.018, t * (refMode ? 0.0011 : 0.0020));
+    float minSt=max(.012,t*(refMode?.0005:.00076));
     float bound = gap / (0.18 + max(0.0, -rd.y) + (refMode ? SLOPE * 1.45 : SLOPE) * length(rd.xz));
+    if(t>123.)minSt=max(minSt,(t-123.)*.003);
+    if(length(p.xz)>166.) minSt=max(minSt, t*.004);
     t += max(minSt, min(bound * stepMul, FAR * 0.014));
   }
 
@@ -672,47 +592,16 @@ void main() {
     }
   }
 
-  // --- 3D Rooted Arctic Dwarf Shrubs DDA Pass ---
-  float shT;
-  vec3 shN, shCol;
-  bool shHit = false;
-  if (uDebug != 1) {
-    shHit = traceShrubs(eye, rd, hit ? t : FAR, loopAng, refMode ? 34 : 24, shT, shN, shCol);
-  }
 
-  vec2 cloudShift = vec2(26.0 * cos(loopAng), 16.0 * sin(loopAng));
   vec3 color = skyColor(rd, sun, loopAng, neutral, neutral ? 0.25 : 1.0);
 
-  if (shHit) {
-    vec3 p = eye + shT * rd;
-    float cShad = 0.80 + 0.20 * band(0.30, 0.75, fbm3((p.xz + cloudShift) * 0.006));
-    float tVis = 1.0;
-    for (int j = 1; j <= 5; j++) {
-      float r = float(j * j) * 1.4;
-      vec3 a = p + sun * r;
-      if (a.y < height(a.xz)) { tVis = 0.24; break; }
-    }
-    float wrap = sat((dot(shN, sun) + 0.36) / 1.36);
-    vec3 baseAlb = neutral ? vec3(dot(shCol, vec3(0.2126, 0.7152, 0.0722))) : shCol;
-    vec3 illum = skyAmb * (0.48 + 0.52 * shN.y)
-               + bounceCol * (0.50 - 0.50 * shN.y)
-               + sunCol * wrap * tVis * cShad;
-    color = baseAlb * illum;
-    float haze = 1.0 - exp(-shT / HAZE);
-    vec3 fogCol = mix(skyColor(vec3(rd.x, 0.04, rd.z), sun, loopAng, neutral, 0.65),
-                      neutral ? vec3(0.58) : vec3(0.50, 0.59, 0.70), 0.30);
-    color = mix(color, fogCol, haze);
-
-    if (uDebug == 2) {
-      color = vec3(0.18, 0.90, 0.34) * (0.45 + 0.55 * sat(dot(shN, sun) * 0.7 + 0.3));
-    }
-  } else if (hit) {
+  if (hit) {
     vec3 p = eye + t * rd;
     vec2 q = p.xz;
     SlumpSample ss = evalTerrainFull(q);
     float depth = max(0.0, WATER_Y - ss.h);
     float footprint = max(0.0005, t / max(1.0, uResolution.y));
-    float eps = max(0.030, footprint * (refMode ? 0.50 : 0.80));
+    float eps = max(.031,footprint*(refMode?.70:1.12));
 
     float hx = height(q + vec2(eps, 0.0)) - height(q - vec2(eps, 0.0));
     float hz = height(q + vec2(0.0, eps)) - height(q - vec2(0.0, eps));
@@ -740,7 +629,7 @@ void main() {
     }
 
     // Wet dark peat in polygon troughs ONLY on dry flat upland
-    float troughWet = (1.0 - band(0.010, 0.080, ss.polyEdge)) * band(0.82, 0.95, N.y)
+    float troughWet = (1.-band(75.,170.,length(q)))* (1.0 - band(0.010, 0.080, ss.polyEdge)) * band(0.82, 0.95, N.y)
                     * (1.0 - ss.bluffMask) * band(1.5, 4.5, ss.h);
     tundraCol = mix(tundraCol, vec3(0.050, 0.046, 0.032), troughWet * 0.68);
     // Clean dark submerged lake silt wherever below water level
@@ -770,17 +659,27 @@ void main() {
     }
 
     // --- 2. Horseshoe Headwall: Exposed Polygon-Aligned Foliated Ice Wedges & Dark Tabular Ground Ice ---
-    float wedgeHalfW = 0.044 + 0.105 * pow(sat(ss.wallFrac / 0.80), 1.40);
-    float iceWedgeMask = ss.headwallMask * (1.0 - band(wedgeHalfW * 0.36, wedgeHalfW, ss.polyEdge))
+    // Section through tilted beds and the melting ice table.
+     float fineLimit=1.-band(.036,.17,footprint);
+     float grit=fabric(p*vec3(6.,8.,6.),N);
+     float flake=fabric(p*vec3(1.8,4.3,1.8)+grit*.64,N);
+     float sand=mix(.5,fabric(p*15.,N),fineLimit);
+     vec2 bed=vec2(dot(q,vec2(.81,.59)),p.y+.06*q.y+.44*fbm4(q*.28));
+     float lamina=fbm4(bed*vec2(.57,3.8));
+     float stain=fbm3(vec2(dot(q,vec2(-.41,.91))*1.3,p.y*.27));
+     float chips=mix(grit,flake,.41);
+     float wedgeHalfW = .013+(.06+.19*band(.32,.68,fbm3(q*.1+15.))) * pow(sat(ss.wallFrac / 0.80), 1.40);
+    float iceWedgeMask = ss.headwallMask * (1.0 - band(wedgeHalfW * 0.36, wedgeHalfW, ss.polyEdge+.098*(chips-.5)+.09*(lamina-.5)))
                        * band(0.16, 0.36, ss.wallFrac) * (1.0 - ss.peatLipMask * 0.92);
-    float tabIceBand = ss.headwallMask * band(0.24, 0.46, ss.wallFrac) * (1.0 - band(0.68, 0.80, ss.wallFrac))
-                     * (0.30 + 0.70 * band(0.42, 0.80, fbm3(vec2(q.x * 0.16, p.y * 0.52))));
-    float angHW = atan(ss.slumpUV.y, ss.slumpUV.x);
+    float lower=ss.wallFrac+.31*(fbm3(q*.22)-.5)+.26*(lamina-.5)+.17*(chips-.5);
+     float tabIceBand=ss.headwallMask*band(.17,.27,lower)*(1.-band(.63,.71,lower))
+                     *band(.23,.55,stain+.38*(nMed-.5));
+     float angHW = atan(ss.slumpUV.y, ss.slumpUV.x+1e-6);
     float dripNoise = fbm3(vec2(angHW * 36.0, p.y * 0.24));
     float mudDrips = ss.headwallMask * band(0.46, 0.74, dripNoise) * (1.0 - 0.42 * iceWedgeMask);
 
     // Translucent smoky-glacial cyan-blue & vertically foliated ice wedges against dark frozen permafrost silt
-    float iceFol = 0.5 + 0.5 * sin(ss.polyEdge * 190.0 + 3.8 * fbm3(vec2(q.x * 0.7, p.y * 0.5)));
+    float iceFol = .17+.63*fbm4(vec2(ss.polyEdge*67.+flake,p.y*.74))+.20*grit;
     vec3 wedgeIceCol = mix(vec3(0.24, 0.46, 0.58), vec3(0.70, 0.84, 0.90), 0.35 + 0.65 * iceFol);
     float tabStrata = fbm3(vec2(angHW * 8.0, p.y * 1.4));
     vec3 tabIceCol = mix(vec3(0.085, 0.120, 0.145), vec3(0.18, 0.24, 0.27), tabStrata);
@@ -788,12 +687,15 @@ void main() {
     vec3 peatLipCol = mix(vec3(0.062, 0.040, 0.022), vec3(0.125, 0.076, 0.038), nFine);
 
     vec3 wallCol = mix(frozenSilt, tabIceCol, tabIceBand * 0.68);
-    wallCol = mix(wallCol, wedgeIceCol, iceWedgeMask * 0.95);
+    wallCol = mix(wallCol, wedgeIceCol, iceWedgeMask * 0.78);
     wallCol = mix(wallCol, vec3(0.062, 0.050, 0.038), mudDrips * 0.78);
     wallCol = mix(wallCol, peatLipCol, ss.peatLipMask * 0.94);
 
     // Crisp icy specular concentrated on clean exposed ice wedges (eliminates flat bright band on dark silt!)
-    float exposedIceAmt = sat(max(iceWedgeMask * 0.96, tabIceBand * 0.22) * (1.0 - mudDrips * 0.75) * (1.0 - ss.peatLipMask));
+    wallCol=mix(wallCol,vec3(.18,.30,.34)*(.42+lamina),tabIceBand*(1.-iceWedgeMask)*.87);
+     wallCol*=clamp(.26+1.04*chips+.28*(lamina-.25),.36,1.6);
+     wallCol*=1.-.58*band(.55,.8,stain)*band(.25,.7,ss.wallFrac);
+     float exposedIceAmt = sat(max(iceWedgeMask * 0.96, tabIceBand * 0.22) * (1.0 - mudDrips * 0.75) * (1.0 - ss.peatLipMask));
 
     // --- 3. Glossy Saturated Liquefied Debris Tongue & Submerged Deposited Silt/Mud Apron ---
     vec3 wetMudDark  = vec3(0.058, 0.050, 0.042);
@@ -817,23 +719,51 @@ void main() {
     vec3 blockTopCol = tundraCol * (0.88 + 0.22 * nFine);
     vec3 blockSideCol = mix(vec3(0.068, 0.048, 0.032), vec3(0.135, 0.092, 0.062), nMed);
 
-    vec3 albedo = tundraCol;
+    float cover=band(.51,.95,N.y+.39*(nFine-.5))*band(.4,3.,ss.h);
+     float colony=band(.36,.7,fbm4(q*.32+vec2(15.,0.))+.27*(chips-.5));
+     vec3 soil=vec3(.084,.057,.042)*(.48+lamina);
+     tundraCol=mix(soil,mix(tundraCol,vec3(.14,.135,.031),colony),cover);
+     tundraCol=mix(tundraCol,vec3(.215,.137,.039)*(.56+chips),colony*band(.26,.7,N.y)*ss.bluffMask);
+     tundraCol*=.55+.86*fbm4(q*1.27);
+     tundraCol=mix(tundraCol,vec3(.34,.228,.063),cover*band(.52,.75,fbm4(q*.73))*.74);
+     mudWetness*=band(.66,.98,N.y)*(1.-ss.blockSideMask);
+     float strat=mix(1.,.53+.44*chips+.45*lamina,1.-band(.48,.87,N.y));
+     vec3 albedo = tundraCol;
     albedo = mix(albedo, mudCol, sat(ss.scarMask * 0.95 + max(ss.mudTongueMask, ss.subApronMask)));
     albedo = mix(albedo, blockSideCol, ss.blockSideMask * 0.92);
     albedo = mix(albedo, blockTopCol, ss.blockTopMask * 0.95);
+    float torn=ss.blockSideMask*(1.-band(.31,.8,N.y));
+    float shear=fabric(p*vec3(1.2,3.8,1.2)+.51*nFine,N);
+    albedo*=mix(strat,.53+.78*shear+.18*grit,torn);
+    albedo=mix(albedo,vec3(.039,.027,.021),torn*band(.51,.71,shear+.4*(grit-.5)));
+
     albedo = mix(albedo, wallCol, ss.headwallMask);
     // Darken capillary wet strandline seamlessly right up to the waterline
     albedo *= 1.0 - 0.24 * wetShoreEdge * (1.0 - ss.headwallMask) * (1.0 - ss.mudTongueMask * 0.6);
 
     // Multi-scale micro-normal roughness (crisp mossy tussocks vs smooth glossy ice & wet mud)
-    float bScale = 0.36;
+    float turf=(1.-band(75.,162.,t))*band(.55,.9,N.y)*max(ss.blockTopMask,(1.-ss.scarMask)*band(2.,6.,p.y));
+    // Wind flexes sunlit shoot tips in local patches. Reduce the response
+    // as a pixel spans multiple shoots. Root and peat contacts stay fixed.
+    float gust=sin(loopAng-dot(q,vec2(.45,.83))+2.*fbm3(q*.18+15.));
+    float tips=turf*band(.39,.74,fbm3(q*2.1+4.))*band(.37,.67,fbm3(q*.18+15.));
+    float rust=band(.42,.67,fbm4(q*.098)+.22*(grit-.5));
+    albedo=mix(albedo, mix(vec3(.109,.124,.034),vec3(.265,.077,.024),rust),turf*.87);
+    albedo=mix(albedo,vec3(.48,.36,.15),turf*band(.58,.78,grit+.27*(sand-.5)));
+    float granules=.92+0.68*(grit-.5)+.95*(sand-.5)+.42*(flake-.5);
+    albedo*=mix(1.,clamp(granules,.32,1.59), (1.-.85*ss.stream)*(1.-band(95.,228.,t)));
+    float gritBank=band(.35,.68,fbm3(q*.28))*band(.48,.77,fbm3(q*1.32));
+    albedo=mix(albedo,vec3(.051,.039,.026)*(.68+flake),gritBank*ss.scarMask*(1.-ss.headwallMask));
+    float wash=ss.mudTongueMask*band(.78,.98,N.y);
+    albedo=mix(albedo,vec3(.062,.046,.034)*(.72+ss.mudWrinkle),wash*.61);
+    float bScale = 0.21;
     float bFade = 1.0 - band(0.08, 0.76, footprint / bScale);
     if (bFade > 0.001) {
       vec2 bp = q / bScale;
       float bx = fbm3(bp + vec2(0.13, 0.0)) - fbm3(bp - vec2(0.13, 0.0));
       float bz = fbm3(bp + vec2(0.0, 0.13)) - fbm3(bp - vec2(0.0, 0.13));
       float glossSuppress = 1.0 - 0.68 * max(exposedIceAmt, mudWetness);
-      float bAmp = 0.34 * glossSuppress * bFade;
+      float bAmp = 0.68 * glossSuppress * bFade;
       N = normalize(N + vec3(bx * bAmp, 0.0, bz * bAmp));
     }
 
@@ -851,14 +781,27 @@ void main() {
     }
     vis = sat(vis);
 
-    float cShad = 0.78 + 0.22 * band(0.30, 0.76, fbm3((q + cloudShift) * 0.0058));
-    float nd = max(dot(N, sun), 0.0);
+    float lightPool=exp(-sq((q.x+44.)/46.)-sq((q.y-9.)/48.));
+    float cShad = .52+.49*lightPool+.21*band(.30,.76,fbm3(q*.0118));
+    vec3 leafNormal=normalize(N+vec3(.13,0.,.08)*gust);
+    float nd = max(mix(dot(N,sun),dot(leafNormal,sun),tips),0.);
 
     vec3 surfAlb = neutral ? vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))) : albedo;
     vec3 illum = skyAmb * (0.45 + 0.55 * N.y)
                + bounceCol * (0.50 - 0.50 * N.y)
                + sunCol * nd * vis * cShad;
-    color = surfAlb * illum;
+    // Cross-slope horizon occlusion at two radii.
+     float cavity=0.;
+     if(t<165.&&depth<.1){
+       for(int i=0;i<6;i++){
+         float a=float(i)*2.4;
+         float rad=.39+float(i*i)*.146;
+         vec2 d=vec2(cos(a),sin(a))*rad;
+         vec3 delta=vec3(d.x,height(q+d)-ss.h,d.y);
+         cavity+=max(0.,dot(N,normalize(delta))-.08);
+       }
+     }
+     color = surfAlb * illum*exp(-.27*cavity);
 
     // Glossy wet reflections & sharp specular on exposed ice wedges and saturated debris tongue!
     vec3 halfV = normalize(sun - rd);
@@ -876,57 +819,76 @@ void main() {
     }
 
     if (mudWetness > 0.01 && depth <= 0.0) {
-      float runShimmer = 0.84 + 0.16 * sin(ss.slumpUV.x * 1.5 - loopAng * 2.0 + 3.0 * nMed);
-      float mudSpec = pow(max(dot(N, halfV), 0.0), 74.0) * vis * nd * cShad * 0.95 * runShimmer;
+      float runShimmer = .84+.16*ss.stream*sin(ss.slumpUV.x*4.-loopAng*2.+nMed);
+      float mudSpec = pow(max(dot(N, halfV), 0.0), 34.0) * vis * nd * cShad * 0.18 * runShimmer;
       vec3 mudSkyR = skyColor(reflG, sun, loopAng, neutral, 0.72);
-      color = mix(color, mudSkyR * 0.80, fresG * mudWetness * 0.58);
+      color = mix(color, mudSkyR * 0.80, min(fresG,.29) * mudWetness * .37);
       color += sunCol * mudSpec * mudWetness;
     }
 
-    // --- 5. Thermokarst Lake Water, Depth-Mixed Submerged Apron Substrate & Swirling Sediment Plume ---
+    float down=ss.slumpUV.x;
+     float eddy=fbm3(vec2(down*2.2,ss.slumpUV.y*3.1));
+     vec2 uvFlow=vec2(down,ss.slumpUV.y)+.33*vec2(nFine,eddy);
+     float fw=.5-.5*cos(loopAng);
+     vec2 slide=vec2(3.7,.13);
+     float rapid=(mix(fbm3((uvFlow-slide*fract(phase+.5))*vec2(2.1,1.4)),
+                      fbm3((uvFlow-slide*phase)*vec2(2.1,1.4)),fw)-.5)*3.8;
+     float ripple=sin(down*10.-loopAng*4.+7.*nFine+5.*eddy);
+     float glitter=band(.51,.98,.52*rapid+.22*ripple+.6*(eddy-.42));
+     vec3 runoff=mix(vec3(.055,.048,.036),vec3(.26,.353,.42),
+                   sat(.28+.26*rapid+.076*ripple+.56*(nFine-.5)+.26*vis));
+     runoff+=vec3(.44,.46,.47)*glitter*band(.32,.64,grit);
+     color=mix(color,runoff,ss.stream*.94);
+     // --- 5. Thermokarst Lake Water, Depth-Mixed Submerged Apron Substrate & Swirling Sediment Plume ---
     float plumeAmt = 0.0;
     if (depth > 0.0) {
       vec2 pl = evalSedimentPlume(q, loopAng);
       plumeAmt = pl.x;
       float plSwirl = pl.y;
-      float wFade = 1.0 - band(0.05, 0.60, footprint / 0.55);
-      vec2 wShift = vec2(0.72 * cos(loopAng), 0.48 * sin(loopAng));
-      vec2 wq = q * 0.55 + wShift;
-      float wx = fbm3(wq + vec2(0.08, 0.0)) - fbm3(wq - vec2(0.08, 0.0));
-      float wz = fbm3(wq + vec2(0.0, 0.08)) - fbm3(wq - vec2(0.0, 0.08));
-      float slick = 0.38 + 0.62 * vnoise(q * 0.065 + wShift * 0.22);
-      // Damp wind ripples gently over very shallow submerged mudflats so transition from wet mud is continuous
-      float ripDamp = band(0.02, 0.45, depth);
-      vec3 wN = normalize(vec3(wx * 0.22 * slick * wFade * ripDamp, 1.0, wz * 0.22 * slick * wFade * ripDamp));
-      vec3 refl = reflect(rd, wN);
+
+      float fetch=fbm3(q*.19);
+       vec2 wind=vec2(dot(q,vec2(.14,-.99))*1.3,dot(q,vec2(.99,.14))*3.1);
+       wind+=vec2(nMed,fetch)*2.+.85*vec2(fbm3(q*.76),fbm3(q*.57));
+       float a=fract(phase+.5);
+       vec2 current=vec2(.32,6.1);
+       float weight=.5-.5*cos(loopAng);
+       float slope=(mix(fbm3(wind-a*current),fbm3(wind-phase*current),weight)-.5)
+                    *inversesqrt(sq(weight)+sq(1.-weight));
+       float crossWave=sin(dot(q,vec2(-1.5,3.1))-loopAng*2.+fetch*8.);
+       float ripDamp=band(.0,.13,depth)*(.32+.72*fetch)*(1.-.72*band(.068,.22,footprint))*(1.-band(.21,.54,footprint));
+       vec3 wN=normalize(vec3((slope*.65-.032*crossWave)*ripDamp,1.,(slope*.56+.043*crossWave)*ripDamp));
+       vec3 refl = reflect(rd, wN);
       vec3 rSky = skyColor(refl, sun, loopAng, neutral, neutral ? 0.25 : 0.92);
       float fres = 0.035 + 0.92 * pow(max(1.0 - sat(dot(-rd, wN)), 1e-6), 5.0);
 
       // Deep indigo-teal clear thermokarst lake vs crisp swirling ochre-khaki & turquoise-olive silt plume!
-      vec3 clearWater  = neutral ? vec3(0.08) : vec3(0.018, 0.052, 0.088);
+      vec3 clearWater  = neutral ? vec3(0.08) : vec3(0.012, 0.063, 0.085);
       vec3 plumeTeal   = neutral ? vec3(0.26) : vec3(0.14, 0.22, 0.185);
-      vec3 plumeSilt   = neutral ? vec3(0.46) : vec3(0.46, 0.35, 0.20);
-      vec3 plumeBright = neutral ? vec3(0.62) : vec3(0.62, 0.49, 0.29);
+      vec3 plumeSilt   = neutral ? vec3(0.46) : vec3(.32,.213,.114);
+      vec3 plumeBright = neutral ? vec3(0.62) : vec3(0.43, 0.32, 0.18);
       vec3 plumeCol = mix(plumeTeal, plumeSilt, band(0.10, 0.58, plumeAmt * (0.55 + 0.78 * plSwirl)));
       plumeCol = mix(plumeCol, plumeBright, band(0.42, 0.88, plumeAmt * plSwirl));
-      vec3 waterBody = mix(clearWater, plumeCol, band(0.04, 0.52, plumeAmt));
+      vec3 waterBody = mix(clearWater, plumeCol, band(.0,.75,plumeAmt));
 
       // Physically continuous Beer-Lambert depth mixing of the actual submerged mud/silt apron substrate
       // with the overlying turbid plume (shallow 0-50 cm water reveals submerged mud bars & silt ripples!)
       float extScale = mix(1.45, 0.62, plumeAmt);
-      float trans = exp(-depth / extScale);
+      float trans=exp(-depth/(extScale*.64));
       vec3 waterLit = waterBody * (skyAmb * 0.95 + sunCol * max(sun.y, 0.12) * vis * cShad * 0.78);
       // Submerged substrate retains wet dark-silt detail right below the surface and mixes smoothly by depth
       vec3 subSubstrate = color * mix(0.95, 0.62, band(0.0, 0.85, depth));
       vec3 subCol = mix(waterLit, subSubstrate, trans);
 
       // Smoothly ramp Fresnel reflection from matching wet-mud sky sheen into open-lake reflection
-      float reflWeight = fres * mix(0.42, mix(0.96, 0.50, plumeAmt), band(0.0, 0.55, depth));
-      vec3 waterCol = mix(subCol, rSky * (0.78 + 0.22 * vis), reflWeight);
+      float reflWeight = fres * mix(0.42, mix(1.0, 0.92, plumeAmt), band(0.0, 0.55, depth));
+      float shore=height(q+refl.xz/max(length(refl.xz),.00001)*17.);
+       float horizonAngle=band(-.08,.26,refl.y+.08*(fetch-.5)-.48*sat(shore/17.));
+       rSky=mix(vec3(.035,.041,.046),rSky,horizonAngle);
+       vec3 waterCol=mix(subCol,rSky*(.78+.22*vis),min(.84,reflWeight*2.45));
       float sunGlint = pow(max(dot(refl, sun), 0.0), 340.0) * vis * cShad * ripDamp * (neutral ? 0.35 : 1.15);
       waterCol += sunCol * sunGlint;
       // Continuous depth feathering from wet submerged mud substrate -> turbid lake surface (zero razor cut!)
-      color = mix(subSubstrate, waterCol, band(0.0, 0.32, depth));
+      color = mix(subSubstrate, waterCol, band(0.0, 0.105, depth));
     }
 
     // Optional uOpen subtle polygon-trough & turbidity contour overlay
@@ -939,8 +901,12 @@ void main() {
       color = ov;
     }
 
-    float haze = 1.0 - exp(-t / HAZE);
-    vec3 fogCol = mix(skyColor(vec3(rd.x, 0.04, rd.z), sun, loopAng, neutral, 0.65),
+    float haze=1.-exp(-t/3950.-max(t-155.,0.)*.00185);
+     if(t>175.){
+       vec3 hill=mix(vec3(.069,.10,.12),vec3(.24,.19,.11),band(.29,.72,nBroad));
+       color=mix(color,hill*(.32+1.12*nd*vis)*(.57+.58*nMed+.4*fbm4(q*.37)),band(175.,265.,t));
+     }
+    vec3 fogCol = mix(vec3(.36,.49,.63),
                       neutral ? vec3(0.58) : vec3(0.50, 0.59, 0.70), 0.30);
     color = mix(color, fogCol, haze);
 
@@ -1002,5 +968,14 @@ void main() {
     float l = dot(outCol, vec3(0.2126, 0.7152, 0.0722));
     outCol = vec3(l);
   }
-  fragColor = vec4(outCol, 1.0);
+  return outCol;
+}
+
+void main(){
+  vec3 sum=vec3(0.);
+  for(int i=0;i<2;i++){
+    vec2 offset=(float(i)-.5)*vec2(.5,-.43);
+    sum+=sampleScene(gl_FragCoord.xy+offset);
+  }
+  fragColor=vec4(.5*sum,1.);
 }

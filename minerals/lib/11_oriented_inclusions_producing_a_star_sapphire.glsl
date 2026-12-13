@@ -25,108 +25,128 @@ float cloud(vec2 p) {
     return .52*noise2(p)+.27*noise2(p*2.13+5.)+.14*noise2(p*4.37-9.)+.07*noise2(p*9.17);
 }
 
-vec2 frame() {
-    return (2.*gl_FragCoord.xy-uResolution.xy)/min(uResolution.y,uResolution.x*.9);
-}
+uniform int uCamMode;
+uniform int uLightMode;
+uniform float uOpen;
+const vec3 R=vec3(1.045,.693,.886);
+const float base=.102;
 
-// Cut cabochon: an oblique view intersects the polished crown and its straight girdle.
-// The internal half vector is evaluated in corundum before testing the three needle axes.
-vec3 radiance(vec3 d,vec3 lamp){
-    float skylight=smoothstep(.08,.92,d.y);
-    float bounce=exp(-pow(abs((d.y-.08)/.13),2.))*(.3+.7*smoothstep(-.2,.7,-d.x));
-    float strip=exp(-pow(abs((d.z+.43)/.15),4.)-pow(abs((d.x+.54)/.46),4.))*skylight;
-    float hot=dot(d,lamp);
-    return mix(vec3(.016,.019,.027),vec3(.22,.29,.40),skylight)+bounce*vec3(.16,.13,.11)
-         +strip*vec3(1.6,1.7,1.9)+vec3(7.5,7.2,6.8)*(.83*exp(-980.*(1.-hot))+.17*exp(-145.*(1.-hot)));
+float bell(float x){return exp(-x*x);}
+vec2 roots(vec3 p,vec3 d){
+    vec3 o=p/R,r=d/R;
+    float a=dot(r,r),b=dot(o,r),h=b*b-a*(dot(o,o)-1.);
+    return h<0.?vec2(100.,-100.):(-b+vec2(-1.,1.)*sqrt(h))/a;
 }
-float crown(vec3 origin,vec3 ray,vec3 radii,out float farT){
-    vec3 o=origin/radii,r=ray/radii;
-    float a=dot(r,r),b=dot(r,o),c=dot(o,o)-1.;
-    float d=b*b-a*c;
-    farT=(-b+sqrt(max(0.,d)))/a;
-    return d>0.?(-b-sqrt(d))/a:100.;
-}
-vec3 groundColor(vec3 p){
-    float broad=cloud(p.xz*2.2);
-    float grain=noise2(p.xz*160.);
-    return vec3(.064,.066,.074)*(.67+.52*broad+.14*grain);
-}
-vec3 sampleGem(vec2 screen){
-    vec3 v=normalize(vec3(.79,.99,1.57)),right=normalize(cross(vec3(0,1,0),v)),up=cross(v,right);
-    vec3 target=vec3(0,.25,0),o=target+4.8*v,rd=normalize(-4.8*v+1.0*(screen.x*right+screen.y*up));
-    vec3 radii=vec3(1.09,.64,.80);
-    vec3 origin=o-vec3(0,.078,0);
-    float farT, front=crown(origin,rd,radii,farT);
-    float floorT=-o.y/rd.y;
-    vec3 gp=o+floorT*rd;
-    vec3 lamp=normalize(vec3(-.75+.98*sin(uTime*.91),1.36,-.50+.26*sin(uTime*.91)));
-    vec3 floorCol=groundColor(gp);
-
-    float penumbra=0.;
-    for(int k=0;k<8;k++){
-        float a=2.39996*float(k)+6.28*hash2(gl_FragCoord.xy);
-        vec3 key=normalize(lamp+.18*sqrt((float(k)+.5)/8.)*vec3(cos(a),0,sin(a)));
-        float exitS,enterS=crown(gp-vec3(0,.13,0)+key*.001,key,radii,exitS);
-        penumbra+=exitS>0. && enterS<50.?1./8.:0.;
-    }
-    floorCol*=1.-.47*penumbra;
-    float prox=length((gp.xz-vec2(.02,.03))/radii.xz);
-    floorCol*=.44+.56*smoothstep(.77,1.35,prox);
-    vec3 c=floorCol;
-    // Front of the low vertical band below the widest part of the cabochon.
-    vec2 ox=origin.xz/radii.xz,rx=rd.xz/radii.xz;
-    float a=dot(rx,rx),b=dot(ox,rx),dis=b*b-a*(dot(ox,ox)-1.);
-    float cylinder=(-b-sqrt(max(0.,dis)))/a;
-    vec3 wall=origin+cylinder*rd;
-    if(dis>0. && wall.y<0. && wall.y>-.078){
-        vec3 n=normalize(vec3(wall.x/(radii.x*radii.x),0.,wall.z/(radii.z*radii.z)));
-        float bevel=exp(-pow(abs((wall.y+.061)/.011),2.));
-        n=normalize(n+vec3(0,bevel*.35,0));
-        c=vec3(.011,.017,.04)+.13*radiance(reflect(rd,n),lamp)+vec3(.012,.017,.027)*bevel;
-    }
-    vec3 hit=origin+front*rd;
-    if(front<floorT && hit.y>=0.){
-        vec3 n=normalize(hit/(radii*radii));
-        vec3 inside=refract(rd,n,1./1.766),inLight=-refract(-lamp,n,1./1.766);
-        vec3 halfI=normalize(inLight-inside);
-        float path=max(.005,hit.y/-min(-.001,inside.y));
-        float exitT; crown(hit+.001*inside,inside,radii,exitT);path=min(path,max(.001,exitT));
-        vec3 absorb=vec3(3.5,2.1,.73),trans=exp(-path*absorb);
-        float zon=cloud(hit.xz*3.+inside.xz*.3);
-        vec3 cBody=vec3(.002,.008,.052)+trans*vec3(.018,.036,.12);
-        vec3 zpos=hit+.23*path*inside;
-        float growth=cloud(zpos.xz*3.8+zpos.y*7.);
-        float hexSector=max(abs(zpos.x),max(abs(.5*zpos.x+.866*zpos.z),abs(.5*zpos.x-.866*zpos.z)));
-        float band=smoothstep(.32,.65,noise2(vec2(hexSector*16.,.61)));
-        cBody*=.42+.65*growth+.44*band;
-        cBody+=vec3(.009,.024,.086)*(1.-trans)*(.42+.7*zon);
-        float beams=0.,needles=0.;
-        for(int layer=0;layer<4;layer++){
-            vec3 vol=hit+inside*path*(.075+.17*float(layer));
-            for(int k=0;k<3;k++){
-                float phi=.26+float(k)*1.04719755;
-                vec2 along=vec2(cos(phi),sin(phi)), perpendicular=vec2(-along.y,along.x);
-                vec2 tex=vec2(dot(vol.xz,along),dot(vol.xz,perpendicular));
-                float bundle=cloud(tex*vec2(8.,14.)+float(k+layer)*5.);
-                float strand=noise2(tex*vec2(18.,346.)+float(layer)*13.);
-                vec3 cAxis=normalize(vec3(.055,1.,.52));
-                vec3 crystalX=normalize(cross(cAxis,vec3(0.,0.,1.)));
-                vec3 crystalZ=cross(crystalX,cAxis);
-                float angular=dot(halfI,along.x*crystalX+along.y*crystalZ)+.008*(bundle-.5);
-                float width=.009+.008*float(layer);
-                beams+=(exp(-angular*angular/(width*width))+.15*exp(-angular*angular/.004))*(.38+.76*bundle)*(.37-.055*float(layer));
-                needles+=pow(strand,6.)*bundle*.035;
-            }
-        }
-        float nv=max(0.,dot(n,-rd));
-        float fresnel=.077+.923*pow(1.-nv,5.);
-        vec3 scattered=vec3(.57,.64,.78)*beams*(.41+.56*max(0.,dot(n,lamp)))*(1.-exp(-13.*path));
-        c=(cBody+scattered+needles*vec3(.31,.40,.54))*(1.-fresnel)+fresnel*radiance(reflect(rd,n),lamp);
-    }
+vec3 studio(vec3 r,vec3 l){
+    float d=length(r-l);
+    vec3 c=vec3(.014,.019,.033)+vec3(.065,.09,.16)*smoothstep(.0,1.,r.y);
+    c+=vec3(1.,.95,.86)*(21.*(1.-smoothstep(.033,.051,d))+2.*bell(d/.077)+.42*bell(d/.23));
+    float side=abs(r.y+.28*r.z-.41);
+    c+=vec3(.78,.87,1.)*smoothstep(.58,.78,-r.x)*bell(side/.092)*bell((r.z+.31)/.48);
+    c+=vec3(.25,.22,.19)*smoothstep(.54,.84,r.x)*bell((r.y-.15)/.052)*bell((r.z+.28)/.38);
     return c;
 }
+vec3 suede(vec2 q,vec3 l){
+    vec3 o=vec3(q.x,-base,q.y)/R,d=normalize(l/R);
+    float dist=length(o-d*min(0.,dot(o,d)));
+    float gap=max(0.,length(o)-1.);
+    float blur=.016+.32*gap;
+    float lit=smoothstep(1.-blur,1.+blur,dist);
+    float grain=noise2(q*286.)-.5;
+    float nap=cloud(q*vec2(42.,80.))-.5;
+    vec3 c=vec3(.065,.054,.051)*(.83+.36*cloud(q*3.)+.49*grain+.6*nap);
+    c*=.33+.67*lit;
+    c*=1.-.94*exp(-11.*gap);
+    return c*exp(-.28*dot(q+.5*l.xz,q+.5*l.xz));
+}
+// Finite needles in basal coordinates. Offset individual strands within staggered rows.
+float silk(vec2 t,float seed){
+    float row=floor(t.y*285.);
+    vec2 grid=vec2(t.x*11.+hash2(vec2(row,seed)),t.y*285.);
+    vec2 id=floor(grid)+seed;
+    vec2 f=fract(grid)-.5;
+    float h=hash2(id);
+    float width=.17+.105*h;
+    return smoothstep(.55,.99,h)*bell((f.y-.23*(hash2(id+7.)-.5))/width)
+        *(1.-smoothstep(.03,.12+.35*hash2(id-3.),abs(f.x)));
+}
+vec3 stone(vec3 p,vec3 ray,vec3 l){
+    vec3 n=normalize(p/(R*R));
+    vec3 dir=refract(ray,n,1./1.766);
+    float end=roots(p,dir).y;
+    float t=min(end,(base+p.y)/max(.0001,-dir.y));
+    vec3 q=p+dir*t;
+    float nv=clamp(dot(n,-ray),0.,1.);
+    float nl=max(0.,dot(n,l));
+    vec3 h=normalize(-refract(-l,n,1./1.766)-dir);
+    vec3 trans=exp(-t*vec3(5.4,3.5,1.24));
+    vec3 body=vec3(.003,.006,.022);
+    vec3 axisC=normalize(vec3(.067,1.,.239));
+    vec3 axisX=normalize(cross(axisC,vec3(0,0,1)));
+    vec3 axisZ=cross(axisX,axisC);
+    mat3 crystal=transpose(mat3(axisX,axisC,axisZ));
+    h=crystal*h;
+    float haze=0.,star=0.,threads=0.;
+    for(int i=0;i<4;i++){
+        float j=float(i);
+        vec3 v=crystal*(p+dir*t*(.054+.19*j));
+        vec2 a=v.xz+vec2(.16,-.23);
+        float sector=max(abs(a.x),abs(a.x)*.5+.8660254*abs(a.y))+.14*v.y;
+        float zone=noise2(vec2(sector*18.,.5));
+        float density=.19+.83*smoothstep(.27,.82,cloud(v.xz*4.+v.y*2.7)+.36*(zone-.5));
+        float pocket=smoothstep(.36,.76,cloud(v.xz*10.+j*8.)+.35*(density-.55));
+        haze+=density*.25;
+        for(int k=0;k<3;k++){
+            float phi=.03+float(k)*1.04719755;
+            vec2 axis=vec2(cos(phi),sin(phi));
+            vec2 uv=vec2(dot(axis,v.xz),dot(vec2(-axis.y,axis.x),v.xz));
+            float bundle=noise2(uv*vec2(13.,69.)+j*17.);
+            float fiber=silk(uv,j*14.+float(k))*(.065+1.55*pocket);
+            float err=dot(h.xz,axis)+.004*(bundle-.5);
+            float beam=bell(err/(.005+.004*j))+.26*bell(err/.036)+.07*bell(err/.095);
+            star+=beam*(.19-.039*j)*(.24+.89*density)*(.54+.8*bundle+.94*fiber);
+            threads+=fiber*(.061-.013*j)*density;
+        }
+    }
+    body+=vec3(.018,.085,.44)*(.26+nl)*haze*haze*(1.-trans);
+    body+=trans*vec3(.018,.15,.52)*(.16+.93*smoothstep(.52,.97,length(q.xz/R.xz)))*haze;
+    float depth=smoothstep(0.,.38,p.y+base);
+    body*=.09+.91*depth;
+    // Diffuse light returned through the curved flank, attenuated by depth.
+    body+=vec3(.012,.099,.53)*bell((length(q.xz/R.xz)-.88)/.108)*(.21+haze)*depth*(.5-.45*dot(n,l));
+    body+=vec3(.36,.52,.86)*threads*(.15+nl);
+    body+=vec3(.79,.9,1.)*star*(.19+.96*nl)*(1.-exp(-18.*t));
+    float F=.077+.923*pow(1.-nv,5.);
+    vec3 refl=reflect(ray,n);
+    vec3 env=studio(refl,l);
+    env+=vec3(.48,.61,.85)*bell((refl.x+.82)/.16)*bell((refl.y-.3)/.28)*smoothstep(.19,.39,-refl.z);
+    // Narrow reflection of the lit edge of a studio card.
+    float edge=abs(refl.x+.86-.12*refl.y);
+    env+=vec3(2.,2.4,2.9)*(1.-smoothstep(.009,.028,edge))*smoothstep(.18,.34,-refl.z)*bell((refl.y-.08)/.17);
+    env+=vec3(.78,.9,1.1)*bell((refl.y+.27)/.084)*smoothstep(.44,.82,refl.x)*smoothstep(.06,.46,-refl.z);
+    return mix(body,env,F)*(.32+.68*smoothstep(0.,.046,p.y+base));
+}
+vec3 render(vec2 xy){
+    float phase=6.2831853*fract(uTime/3.)-2.513274;
+    vec3 light=vec3(.48*sin(phase)-.31,1.,-.72+.24*cos(phase));
+    if(uLightMode==2)light+=vec3(-.73,-.51,.32);
+    if(uLightMode==3)light+=vec3(.38,-.39,-.9);
+    vec3 l=normalize(light);
+    vec3 view=normalize(vec3(.32,1.,.85)),right=normalize(cross(vec3(0,1,0),view)),up=cross(view,right);
+    vec2 screen=(2.*xy-uResolution)/min(uResolution.y,uResolution.x*.80);
+    bool macro=uCamMode==1;
+    vec3 o=5.2*view+vec3(0,macro?.24:.025,0);
+    vec3 ray=normalize(-5.2*view+(right*screen.x+up*screen.y)*(macro?.405:1.04));
+    float hit=roots(o,ray).x;
+    vec3 p=o+ray*hit;
+    if(hit<20. && p.y>=-base)return stone(p,ray,l);
+    return suede((o-ray*((o.y+base)/ray.y)).xz,l);
+}
 void main(){
-    vec2 p=frame()*1.01;vec2 dx=vec2(.52,.29)/uResolution.y;
-    vec3 c=.5*(sampleGem(p-dx)+sampleGem(p+dx));
-    fragColor=vec4(pow(c/(.87+.36*c),vec3(.4545)),1);
+    vec2 xy=gl_FragCoord.xy,dx=vec2(.23,-.27);
+    vec3 c=.5*(render(xy+dx)+render(xy-dx));
+    // Narkowicz ACES filmic fit
+    c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),.0003,1.);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(pow(c,vec3(.454545)),1.);
 }

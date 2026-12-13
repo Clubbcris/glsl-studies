@@ -32,7 +32,7 @@ const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
 const float FAR  = 1550.0;
-const float HAZE = 1500.0;
+const float HAZE = 950.0;
 
 // Discrete postglacial paleo sea levels (metres above present MSL)
 const float BENCH1_Y = 3.8;
@@ -41,15 +41,15 @@ const float BENCH3_Y = 13.6;
 const float BENCH4_Y = 19.4;
 
 // Camera presets (world metres, +Y up)
-const vec3 EYE     = vec3(42.0, 18.0, -58.0);
-const vec3 LOOK    = vec3(-12.0, 10.5, 42.0);
-const vec3 CLOSE   = vec3(19.0, 4.4, -18.0);
-const vec3 CLOOK   = vec3(-9.0, 4.2, 16.0);
-const vec3 REVERSE = vec3(-38.0, 26.5, 76.0);
+const vec3 EYE     = vec3(13., 38., -51.);
+const vec3 LOOK    = vec3(-13., 11., 28.);
+const vec3 CLOSE   = vec3(-1.6, 1.46, -18.);
+const vec3 CLOOK   = vec3(-5.5, -.57, -10.);
+const vec3 REVERSE = vec3(-32.0, 44.5, 76.0);
 const vec3 RLOOK   = vec3(14.0, 4.5, -24.0);
 
 // Sun directions (low crisp high-latitude cross-light to carve every cobble ridge & fractured cliff riser)
-const vec3 SUN_HERO    = vec3(0.76, 0.29, 0.58);
+const vec3 SUN_HERO    = vec3(0.72, 0.48, 0.67);
 const vec3 SUN_HIGH    = vec3(0.36, 0.85, 0.38);
 const vec3 SUN_GRAZING = vec3(0.92, 0.135, 0.37);
 const vec3 SUN_BACKLIT = vec3(-0.30, 0.21, 0.93);
@@ -105,113 +105,15 @@ float fbm(vec2 p) {
 float fbm2(vec2 p) {
   return 0.66 * vnoise(p) + 0.34 * vnoise(R2 * p * 2.07 + vec2(13.2, -7.8));
 }
-
-float ridge2(vec2 p) {
-  return 1.0 - abs(2.0 * fbm2(p) - 1.0);
-}
-
-float ridge3(vec2 p) {
-  float r = 0.58 * (1.0 - abs(2.0 * vnoise(p) - 1.0));
-  p = R2 * p * 2.08 + vec2(9.1, -5.3);
-  r += 0.28 * (1.0 - abs(2.0 * vnoise(p) - 1.0));
-  p = R2 * p * 2.04 + vec2(-7.4, 11.8);
-  r += 0.14 * (1.0 - abs(2.0 * vnoise(p) - 1.0));
-  return r;
-}
-
-// Deterministic rounded cobble Voronoi cells with aspect elongation (natural wave-flattened beach pebbles)
-vec3 cobbleCells(vec2 p) {
-  vec2 b = floor(p);
-  float d1 = 8.0, d2 = 9.0, id = 0.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 g = b + vec2(float(i), float(j));
-      vec2 h = hash2(g);
-      vec2 v = g + 0.14 + 0.72 * h - p;
-      // Subtle random oval aspect per cobble so clasts never look like uniform spheres
-      float ang = h.y * TAU;
-      float ca = cos(ang), sa = sin(ang);
-      vec2 vr = vec2(ca * v.x + sa * v.y, -sa * v.x + ca * v.y) * vec2(0.86, 1.16);
-      float d = dot(vr, vr);
-      if (d < d1) {
-        d2 = d1;
-        d1 = d;
-        id = h.x;
-      } else if (d < d2) {
-        d2 = d;
-      }
-    }
-  }
-  float s1 = sqrt(d1);
-  return vec3(s1, sqrt(d2) - s1, id);
-}
-
 float animPhase() {
   return fract(uTime / 3.0) * TAU;
 }
 
 float seaDatum() {
-  return uOpen > 0.5 ? (BENCH2_Y - 0.15) : 0.0;
+  return uOpen > 0.5 ? BENCH2_Y : 0.0;
 }
 
-// C1-smooth geological ridge (prevents pinched knife-edge peaks on distant fjord mountains!)
-float sridge(float x) {
-  float d = 2.0 * x - 1.0;
-  return 1.0 - sqrt(d * d + 0.09);
-}
-
-float smoothRidge3(vec2 p) {
-  float r = 0.58 * sridge(vnoise(p));
-  p = R2 * p * 2.04 + vec2(9.1, -5.3);
-  r += 0.28 * sridge(vnoise(p));
-  p = R2 * p * 2.02 + vec2(-7.4, 11.8);
-  r += 0.14 * sridge(vnoise(p));
-  return r;
-}
-
-// Craggy rocky offshore skerry reef with broad submerged wave-cut rock apron (no hard cookie-cutter cliff cut)
-float headlandCoord(vec2 p, out float promontory, out float farMask, out float isSkerry) {
-  float coveCurve = 12.5 * sin(p.y * 0.028 + 0.4) - 8.5 * cos(p.y * 0.055 - 0.6) +
-                    10.5 * (fbm2(p * 0.012 + vec2(3.1, -1.7)) - 0.5);
-  float tipWrap = max(p.y - 116.0, 0.0);
-  float shoreX = 6.0 + coveCurve - 0.011 * tipWrap * tipWrap;
-  float dMain = shoreX - p.x;
-
-  // Midground rocky spur promontory jutting into the sound
-  float dSpur = 19.5 - length((p - vec2(12.0, 96.0)) * vec2(0.86, 0.55)) +
-                4.2 * (fbm2(p * 0.032 + 5.0) - 0.5);
-  float dNear = smax(dMain, dSpur, 9.5);
-
-  // Broad connected offshore skerry reef shelf sloping gently beneath clear shallow water
-  vec2 skRel = p - vec2(45.0, 48.0);
-  float dSkerry = 9.2 - length(skRel * vec2(0.58, 1.05) + vec2(3.8 * (fbm2(p * 0.075) - 0.5), 2.0 * (fbm2(p * 0.09 + 4.0) - 0.5))) +
-                  3.2 * (smoothRidge3(p * 0.085) - 0.5);
-  isSkerry = band(dNear - 2.0, dNear + 2.0, dSkerry) * band(-6.0, 4.0, dSkerry);
-  dNear = smax(dNear, dSkerry, 4.5);
-
-  promontory = band(-6.0, 14.0, coveCurve) * (1.0 - band(130.0, 175.0, p.y));
-  farMask = band(235.0, 340.0, p.y);
-  return dNear;
-}
-
-// Layered receding glacial fjord headlands with broad connected coastal toes & rounded massif shoulders (zero pinched tips!)
-float distantFjordHeight(vec2 p) {
-  // Nearer fjord cape (~395 m) with broad gently sloping coastal apron into the sound
-  float dCape = (p.y - 385.0) - 70.0 * sin(p.x * 0.0065 + 1.4) + 0.16 * max(p.x + 120.0, 0.0) -
-                34.0 * (fbm2(p * 0.005) - 0.5);
-  float capeFoot = band(-45.0, 85.0, dCape);
-  float capeMass = band(10.0, 190.0, dCape);
-  float capeH = -7.5 + 8.5 * capeFoot + capeMass * (22.0 * fbm(p * 0.0075 + vec2(4.2, -2.1)) +
-                                                     14.0 * smoothRidge3(p * 0.0085));
-  // Farther mistier glaciated mountain range (~550 m) with broad rolling shoulders (no pinched triangles!)
-  float dFar = (p.y - 540.0) - 115.0 * sin(p.x * 0.0038 + 0.6) - 58.0 * (fbm2(p * 0.0032 + 7.0) - 0.5);
-  float farFoot = band(-60.0, 110.0, dFar);
-  float farMass = band(25.0, 260.0, dFar);
-  float farH = -7.5 + 10.0 * farFoot + farMass * (38.0 * fbm(p * 0.0042 + vec2(1.4, -3.2)) +
-                                                  24.0 * smoothRidge3(p * 0.0055));
-  return max(capeH, farH);
-}
-
+// Primary land surface attributes shared by shading and teaching modes.
 struct StairData {
   float h;
   float benchIdx;     // 0 = active shore/seabed, 1..4 = paleo benches, 5 = above marine limit
@@ -223,151 +125,79 @@ struct StairData {
   float isDistant;
   float isSkerry;
 };
-
-StairData evalStaircase(vec2 p, bool detailed) {
-  StairData s;
-  float prom = 0.0, farM = 0.0, skerryM = 0.0;
-  float d = headlandCoord(p, prom, farM, skerryM);
-  s.dCoast = d;
-  s.isDistant = farM;
-  s.isSkerry = skerryM;
-
-  if (farM > 0.995) {
-    s.h = distantFjordHeight(p);
-    s.benchIdx = s.h > 20.0 ? 5.0 : (s.h > 10.0 ? 3.0 : (s.h > 2.0 ? 1.0 : 0.0));
-    s.cliffMask = band(2.0, 18.0, s.h) * 0.45;
-    s.talusMask = 0.0;
-    s.ridgeCrest = 0.0;
-    s.notchLine = 0.0;
-    return s;
-  }
-
-  float macroN = fbm2(p * 0.020);
-  float medN   = detailed ? fbm(p * 0.082) : fbm2(p * 0.082);
-  float cliffCrag = ridge3(p * 0.068 + vec2(2.4, -4.1));
-
-  // Vary bench width organically along strike (wider shingle sweeps in embayments, tighter steps on promontories)
-  float widthScale = mix(1.12, 0.84, prom) + 0.14 * (macroN - 0.5);
-  float dw = d * widthScale + 2.4 * (macroN - 0.5) + 0.72 * (medN - 0.5);
-
-  // Varied foreshore shelf geometry: gentle wave-cut cobble ramp in coves, broad submerged rock-apron shoal around skerry
-  float shelfSlope = mix(6.5, 4.8, prom);
-  float h = -6.8 + 5.9 * band(-34.0, -4.5, dw) + 2.35 * band(-7.5, 4.8, dw);
-  // Broad submerged cobble/boulder shelf extending offshore (prevents sharp cliff drop at shoreline)
-  h += 0.55 * exp(-sq((dw + 9.5) / 5.5)) * (0.55 + 0.45 * medN);
-  // Active storm shingle berm above swash
-  h += (0.62 * (0.72 + 0.45 * vnoise(p * 0.045))) * exp(-sq((dw - 5.6) / 2.2)) * (1.0 - skerryM);
-  // Offshore skerry: broad sloping submerged reef apron rising organically to a low craggy rock back
-  h += skerryM * (0.65 * band(-5.0, 1.5, dw) + (1.15 + 1.25 * cliffCrag) * band(0.5, 5.2, dw));
-
-  // --- Four isostatically uplifted wave-cut benches with craggy fractured cliff risers ---
-  // Modulate riser positions slightly with fracture noise so cliff walls aren't ruler-extruded!
-  float cliffJagged = 1.15 * (cliffCrag - 0.5) + 0.85 * (medN - 0.5);
-  float rw = mix(3.4, 2.0, prom);
-  float s1 = band(9.5  - rw * 0.5, 9.5  + rw * 0.5, dw + cliffJagged * 0.75);
-  float s2 = band(23.5 - rw * 0.5, 23.5 + rw * 0.5, dw + cliffJagged * 0.95);
-  float s3 = band(38.0 - rw * 0.5, 38.0 + rw * 0.5, dw + cliffJagged * 1.05);
-  float s4 = band(53.0 - rw * 0.5, 53.0 + rw * 0.5, dw + cliffJagged * 1.15);
-  float s5 = band(67.2, 75.8, dw + cliffJagged * 1.45);
-
-  float tilt1 = 0.62 * band(11.0, 22.0, dw);
-  float tilt2 = 0.68 * band(25.0, 36.5, dw);
-  float tilt3 = 0.72 * band(39.5, 51.5, dw);
-  float tilt4 = 0.74 * band(54.5, 66.5, dw);
-
-  h += s1 * 2.55 + tilt1;
-  h += s2 * 4.00 + tilt2;
-  h += s3 * 4.55 + tilt3;
-  h += s4 * 5.10 + tilt4;
-
-  // Frost-shattered glaciated bedrock massif above the marine limit (broad connected shoulders, no pinched peaks)
-  float torRidges = 7.6 * smoothRidge3(p * 0.024 + vec2(1.7, -3.4)) + 4.8 * fbm2(p * 0.052) +
-                    0.15 * max(dw - 72.0, 0.0);
-  h += s5 * (4.4 + torRidges);
-
-  // Natural meltwater/erosion cross-chutes incising the paleo-cliff risers & dumping scree cones onto the benches below
-  float chuteWave = ridge2(vec2(p.y * 0.036 + 0.8 * macroN, p.x * 0.011));
-  float chuteCut  = pow(sat(chuteWave - 0.54) / 0.46, 2.0) * band(14.0, 62.0, dw);
-  h -= 1.85 * chuteCut * (0.45 + 0.55 * s5);
-
-  float c1 = 4.0 * s1 * (1.0 - s1);
-  float c2 = 4.0 * s2 * (1.0 - s2);
-  float c3 = 4.0 * s3 * (1.0 - s3);
-  float c4 = 4.0 * s4 * (1.0 - s4);
-  float c5 = 4.0 * s5 * (1.0 - s5);
-  s.cliffMask = sat(c1 + c2 + c3 + c4 + c5 + skerryM * 0.85);
-
-  // Exact paleo-shoreline cliff-foot notches
-  float n0 = exp(-sq((dw - 7.8)  / 0.65));
-  float n1 = exp(-sq((dw - 21.8) / 0.65));
-  float n2 = exp(-sq((dw - 36.2) / 0.65));
-  float n3 = exp(-sq((dw - 51.2) / 0.70));
-  float n4 = exp(-sq((dw - 66.8) / 0.75));
-  s.notchLine = sat(n0 + n1 + n2 + n3 + n4) * (1.0 - skerryM);
-  h -= 0.28 * s.notchLine;
-
-  // --- Organic Non-Repetitive Concentric Strandline Cobble Storm Ridges ---
-  float b1Mask = band(11.4, 13.4, dw) * (1.0 - band(19.8, 21.8, dw));
-  float b2Mask = band(25.4, 27.4, dw) * (1.0 - band(34.2, 36.2, dw));
-  float b3Mask = band(39.9, 41.9, dw) * (1.0 - band(49.2, 51.2, dw));
-  float b4Mask = band(54.9, 56.9, dw) * (1.0 - band(64.6, 66.6, dw));
-  float benchInterior = sat(b1Mask + b2Mask + b3Mask + b4Mask) * (1.0 - skerryM);
-
-  // Variable ridge wavelength, storm-packet modulation, and bifurcating secondary crests (eliminates corduroy repetition!)
-  float phaseWarp = 2.1 * (fbm2(p * 0.026 + vec2(5.1, -2.3)) - 0.5) + 0.9 * sin(p.y * 0.048);
-  float pMain = dw * 1.85 + phaseWarp;
-  float pBif  = dw * 3.15 - phaseWarp * 0.85 + 1.4 * vnoise(p * 0.035);
-  float stormEnv = 0.45 + 0.55 * fbm2(vec2(p.y * 0.028, dw * 0.14) + 3.0);
-  // Asymmetric storm-berm wave: steeper seaward face, broader shingle crest
-  float w1 = pow(sat(0.5 + 0.5 * sin(pMain + 0.32 * cos(pMain))), 1.55);
-  float w2 = pow(sat(0.5 + 0.5 * sin(pBif)), 2.2) * band(0.38, 0.76, vnoise(p * 0.032 + 9.0));
-  float ridgeProfile = sat(mix(w1, max(w1 * 0.82, w2 * 0.78), 0.42) * (0.55 + 0.65 * stormEnv));
-
-  // Occasional storm overwash gaps / drainage swales interrupting individual berms
-  float overwash = 1.0 - 0.55 * band(0.64, 0.86, fbm2(vec2(p.y * 0.062, dw * 0.035)));
-  float ridgeAmp = (0.50 * b1Mask + 0.56 * b2Mask + 0.48 * b3Mask + 0.40 * b4Mask) * overwash * (0.76 + 0.24 * medN);
-  h += ridgeProfile * ridgeAmp;
-  s.ridgeCrest = sat(ridgeProfile * benchInterior * overwash + exp(-sq((dw - 5.4) / 1.45)) * 0.82 * (1.0 - skerryM));
-
-  // Angular frost-shattered bedrock buttresses & vertical cleavage ribs on steep paleo-cliff risers
-  float buttress = (0.68 * (cliffCrag - 0.42) + 0.36 * sin(p.y * 0.28 + 3.2 * macroN) * (0.5 + 0.5 * medN)) *
-                   sat(s.cliffMask * 1.15 + s5 * 1.10);
-  h += buttress;
-
-  // Scree & angular talus fans spilling out below paleo-cliff chutes onto the rear of each bench
-  float talusBand = sat(exp(-sq((dw - 20.5) / 2.2)) + exp(-sq((dw - 34.8) / 2.2)) +
-                        exp(-sq((dw - 49.8) / 2.2)) + exp(-sq((dw - 65.0) / 2.4)));
-  float talusFan = talusBand * (0.35 + 0.85 * band(0.32, 0.78, chuteWave + 0.25 * medN)) * (1.0 - skerryM);
-  s.talusMask = sat(talusFan);
-  h += s.talusMask * (0.52 + 0.35 * cliffCrag);
-
-  // Multi-scale physical cobble & angular boulder relief on close-up detail pass
-  if (detailed) {
-    float cobbleZone = sat(benchInterior + band(-2.0, 8.0, dw) * (1.0 - s1)) * (1.0 - skerryM);
-    vec3 cb1 = cobbleCells(p * 1.85);
-    vec3 cb2 = cobbleCells(R3 * p * 3.65 + vec2(7.3, -4.1));
-    float d1 = sq(1.0 - band(0.14, 0.56, cb1.x));
-    float d2 = sq(1.0 - band(0.14, 0.56, cb2.x));
-    float clastH = mix(d2 * (0.6 + 0.4 * cb2.z), d1 * (0.6 + 0.4 * cb1.z), 0.35 + 0.55 * s.ridgeCrest);
-    h += cobbleZone * (0.032 + 0.036 * s.ridgeCrest) * (clastH - 0.25);
-    // Crisp fractured rock roughness on cliff risers & talus blocks
-    h += sat(s.cliffMask + s.talusMask * 0.7) * 0.16 * (ridge2(p * 1.05) - 0.5);
-  }
-
-  if (farM > 0.005) {
-    h = mix(h, distantFjordHeight(p), farM);
-  }
-
-  s.benchIdx = 0.0;
-  if (dw > 9.5)  s.benchIdx = 1.0;
-  if (dw > 23.5) s.benchIdx = 2.0;
-  if (dw > 38.0) s.benchIdx = 3.0;
-  if (dw > 53.0) s.benchIdx = 4.0;
-  if (dw > 69.0) s.benchIdx = 5.0;
-  s.h = h;
-  return s;
+float jag(vec2 p){
+ vec2 i=floor(p), f=fract(p);
+ return mix(hash(i),hash(i+1.),min(f.x,f.y))+max(f.x-f.y,0.)*(hash(i+vec2(1,0))-hash(i))+max(f.y-f.x,0.)*(hash(i+vec2(0,1))-hash(i));
 }
-
+float lobe(float z,float w){return exp(-sq(z/w));}
+// Overlapping clasts embedded in the sediment surface.
+vec2 drift(vec2 p){
+ return vec2(vnoise(.77*p+31.),vnoise(.84*R2*p+19.))-.5;
+}
+vec2 shingle(vec2 q){
+ vec2 id=floor(q),v=fract(q);
+ vec2 best=vec2(0);
+ for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+  vec2 k=vec2(i,j);
+  vec2 r=hash2(id+k);
+  vec2 a=v-k-.81*(r-.5);
+  vec2 axis=normalize(r-.5+vec2(.00001,0.));
+  a=mat2(axis.x,axis.y,-axis.y,axis.x)*a;
+  a.y*=1.06+.84*r.x;
+  float size=.136+.322*hash(id+k+9.);
+  a*=1.+.09*abs(a.yx)*3.;
+  float bevel=max(abs(a.x+.18*a.y),abs(a.y-.29*a.x));
+  float y=size*(.65+.47*r.x)*(sqrt(max(0.,1.-mix(dot(a,a),bevel*bevel,.88*r.y)/(size*size)))-.27);
+  y=smin(y,size*(.46+.38*r.y)+.23*a.y-.14*a.x,.075);
+  if(y>best.x)best=vec2(y,r.y);
+ }
+ return best;
+}
+StairData evalStaircase(vec2 p,bool detail){
+ float z=p.y;
+ float spur=33.*lobe(z-54.,26.)-9.*lobe(z-6.,22.)+8.*lobe(z+39.,17.);
+ float d=spur-p.x-.014*sq(max(z-87.,0.))+8.*(fbm2(p*.035)-.5);
+ float n=jag(R2*p*.28)-.5, f=jag(p*1.12)-.5;
+ float fault=4.4*(jag(p*.097)-.5)+1.55*n+.54*f;
+ float gully=lobe(z-23.+.45*p.x+3.*n,4.+.065*max(d,0.));
+ d-=gully*(3.+.118*max(d,0.));
+ float breakage=band(.26,.69,fbm2(p*.115+28.));
+ float split=abs(jag(R3*p*vec2(.18,.61))-.48);
+ float crack=(1.-band(.01,.124,split))*(.34+.66*breakage);
+ float h=clamp(.168*d,-14.,1.58);
+ float cliff=0.,ridge=0.,idx=0.,tal=0.,notch=0.;
+ for(int i=0;i<5;i++){
+  float a=float(i);
+  float b=d-(11.7+14.6*a)+fault*(1.+.17*a)+8.*(vnoise(vec2(z*.048,a*5.3))-.5);
+  float slide=lobe(z-12.-a*10.,8.)+.6*lobe(z+10.+2.*a,5.);
+  b+=slide*(a-2.)*1.9+(jag(p*.39+a*8.)-.5)*1.28;
+  b+=breakage*(1.57*n+.46*f)-.19*crack;
+  float w=1.64+2.86*vnoise(vec2(7.+a,z*.053))+2.88*slide;
+  float k=band(-w,w,b);
+  k=mix(k, .38*band(-w,-.36*w,b)+.62*band(-.1*w,w,b),.73*breakage);
+  float fall=lobe(b+.8*w,1.1+.7*w);
+  h+=k*(i==0?2.22:i==1?4.6:i==2?5.2:i==3?5.8:6.3);
+  float r=lobe(b-4.6-1.7*n,1.38+.3*a)*(1.-.9*slide);
+  h+=  .52*r+(.25+1.75*gully+.83*slide+.82*n+.21*f)*fall;
+  ridge+=r;cliff+=4.*k*(1.-k);tal+=fall;notch+=lobe(b+w,.28);
+  idx+=step(0.,b);
+ }
+ h+=(.32*n+.105*f)*(1.+sat(cliff+tal)*1.35)-.13*crack*sat(cliff+.56*tal)+band(73.,98.,d)*(13.*fbm(p*.043)+5.*n+5.*lobe(z-57.,12.));
+ float sk=5.-length((R2*(p-vec2(29.,29.)))*vec2(.47,.87))+fault;
+ float reef=sk*.88-3.*lobe(p.x-28.,1.86)+1.85*n+1.18*f-.9*crack;
+ float rock=band(h-.3,h+.3,reef);
+ h=max(reef,h);
+ float cluster=band(.45,.69,fbm2(p*.34));
+ float fan=band(.3,.71,fbm2(p*.17+9.));
+ float blocks=shingle(R3*p*.68+.42*drift(p*.61)+vec2(.55*n,.2*f)).x;
+ float slab=blocks*(.05+1.94*fan*(.12+.35*cluster+tal+.52*rock))*(1.-.7*sat(cliff));
+ float cobble=shingle(R2*p*1.52+.64*drift(p)+vec2(n,f*.28)).x*(.155+.41*cluster+.33*tal*fan+.25*ridge*cluster)*(1.-.86*sat(cliff))
+    +.016*(jag(R3*p*8.)-.5);
+ // Coarse stones displace the finer shingle underneath them.
+ float gravel=d<15.?max(.15*shingle(R3*p*7.6).x,.062*shingle(R2*p*15.3).x)*(1.-band(10.,15.,d)):0.;
+ h+=max(slab,max(cobble,gravel));
+ return StairData(h,idx,max(rock,cliff),tal,ridge,notch,d,0.,rock);
+}
 float terrainHeight(vec2 p) {
   return evalStaircase(p, false).h;
 }
@@ -377,39 +207,18 @@ float terrainHeightHi(vec2 p) {
 }
 
 // Refracted swell + surging active swash sheet (seamless 3.0s loop)
-float waterLevel(vec2 p, out float swashPhase, out float swashPulse) {
-  float ph = animPhase();
-  float datum = seaDatum();
-  float prom = 0.0, farM = 0.0, skM = 0.0;
-  float d = headlandCoord(p, prom, farM, skM);
-
-  float groupMod = 0.65 + 0.35 * fbm2(p * 0.022 + vec2(0.0, 2.3));
-  float arg1 = -d * 0.29 + 0.055 * p.y + 1.8 * vnoise(p * 0.030) + ph;
-  float arg2 = -d * 0.50 - 0.095 * p.y + 1.5 * vnoise(p * 0.045 + 7.0) + 2.0 * ph;
-  float offshore = 1.0 - band(-16.0, 2.0, d);
-  float swell = (0.22 * sin(arg1) + 0.09 * sin(arg2)) * groupMod * (0.32 + 0.68 * offshore);
-
-  swashPulse = 0.5 + 0.5 * sin(ph - d * 0.24 + 1.1 * sin(p.y * 0.075));
-  float swashSheet = (0.30 * swashPulse + 0.06) * band(-9.0, 1.5, d) * (1.0 - band(3.6, 7.2, d));
-  if (uOpen > 0.5) {
-    swashSheet = 0.16 * swashPulse * band(20.0, 24.0, d) * (1.0 - band(27.0, 31.0, d));
-  }
-  swashPhase = arg1;
-  return datum + swell + swashSheet * (1.0 - farM);
+float waterLevel(vec2 p,out float a,out float b){
+ a=.48*p.x-.15*p.y+animPhase()+.6*sin(p.y*.19)+1.3*fbm2(p*.115);
+ b=sin(a);
+ return seaDatum()+.247*b+.048*b*b+.058*sin(p.x*.84+.34*p.y+2.*animPhase())+.019*sin(1.86*p.x-.72*p.y+3.*animPhase()+2.*vnoise(p*.24));
 }
-
-float waterHeight(vec2 p) {
-  float sp, su;
-  return waterLevel(p, sp, su);
-}
-
-// Crisp sub-arctic North Atlantic sky with layered marine stratocumulus
+float waterHeight(vec2 p){float a,b;return waterLevel(p,a,b);}
 vec3 skyColor(vec3 rd, vec3 sunDir, vec3 sunCol) {
   float y = max(0.001, rd.y);
   float s = max(dot(rd, sunDir), 0.0);
   float ph = animPhase();
 
-  vec3 zenith  = vec3(0.075, 0.20, 0.45);
+  vec3 zenith  = vec3(0.026, 0.143, 0.284);
   vec3 horizon = mix(vec3(0.58, 0.70, 0.80), vec3(0.95, 0.80, 0.60), pow(s, 2.6));
   if (uLightMode == 2) {
     zenith  = vec3(0.065, 0.15, 0.34);
@@ -418,16 +227,20 @@ vec3 skyColor(vec3 rd, vec3 sunDir, vec3 sunCol) {
     zenith  = vec3(0.08, 0.17, 0.36);
     horizon = mix(vec3(0.52, 0.63, 0.74), vec3(1.12, 0.76, 0.44), pow(s, 1.9));
   }
-  vec3 col = mix(horizon, zenith, pow(sat(y), 0.46));
+  vec3 col = mix(horizon, zenith, pow(sat(2.1*y), 0.51));
   col += sunCol * 0.20 * pow(s, 7.0) * (1.0 - 0.55 * sat(y));
 
-  vec2 q = rd.xz / (y + 0.065);
-  q = R2 * q * vec2(0.65, 1.35) + vec2(18.0, -7.0);
-  vec2 drift = vec2(0.08 * sin(ph), 0.05 * cos(ph));
-  float cl = 0.62 * fbm(q * 0.65 + drift) + 0.26 * fbm(q * 2.3 - drift * 1.4) + 0.12 * vnoise(q * 7.6);
-  float clMask = band(0.46, 0.72, cl) * band(0.015, 0.17, y);
-  float clLit = band(0.44, 0.69, cl + 0.09 * pow(s, 2.0));
-  vec3 cShadow = mix(vec3(0.32, 0.40, 0.52), vec3(0.58, 0.54, 0.54), pow(s, 2.4));
+  vec2 q = rd.xz / (y + 0.14);
+  q = R3 * q * vec2(1.5, 1.28) + vec2(8.0, 13.0);
+
+  // Two overlapping windows of wind transport, fading before each reset.
+  float u=ph/TAU,v=fract(u+.5);
+  vec2 wind=vec2(.18,-.04);
+  float scud=mix(fbm(q*2.3-wind*(u-.5)),fbm(q*2.3-wind*(v-.5)),.5+.5*cos(ph));
+  float cl=.49*fbm(q*vec2(.53,1.1))+.31*scud+.2*fbm(q*6.1);
+  float clMask = band(0.41, 0.595, cl) * band(0.005, 0.085, y);
+  float clLit = band(0.63, 0.89, 1.19-cl + 0.09 * pow(s, 2.0));
+  vec3 cShadow = mix(vec3(0.185, 0.249, 0.326), vec3(0.58, 0.54, 0.54), pow(s, 2.4));
   vec3 cBright = mix(vec3(0.96, 0.98, 1.02), sunCol * 0.74, 0.34 + 0.36 * pow(s, 2.0));
   col = mix(col, mix(cShadow, cBright, clLit), clMask * 0.85);
 
@@ -448,122 +261,58 @@ vec3 aces(vec3 x) {
   vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
   return clamp(m2 * (a / b), 0.0, 1.0);
 }
-
-// Physically differentiated materials: dark fractured metamorphic sea-cliffs vs pale bleached sorted quartzite shingle
-void evalMaterial(vec3 p, vec3 N, StairData st, float px, float waterY,
-                  out vec3 albedo, out float wetMask, out vec3 microN) {
-  vec2 q = p.xz;
-  float macro = fbm(q * 0.055);
-  float med   = fbm(q * 0.30);
-  float fine  = fbm2(q * 1.65);
-
-  // Dual-scale rotated non-grid cobbles (boulders on storm crests + sorted medium beach shingle)
-  float fadeBig = 1.0 - band(0.032, 0.20, px);
-  float fadeMed = 1.0 - band(0.012, 0.09, px);
-
-  // Physically differentiated raised-beach chronosequence:
-  // Active shore = clean wet dark/grey shingle -> Bench 1 = bright bleached pale quartzite ->
-  // Bench 2 = warm buff-grey + subtle map lichen -> Bench 3 & 4 = olive-moss & russet tundra swales contrasting bright pale storm crests!
-  float b1Age = band(1.8, 5.2, p.y);
-  float b2Age = band(6.4, 10.2, p.y);
-  float b3Age = band(11.6, 16.5, p.y);
-
-  vec3 shingleCrest = mix(vec3(0.42, 0.43, 0.43), vec3(0.64, 0.61, 0.54), b1Age * (0.55 + 0.45 * med));
-  // Upper older crests gain subtle warm ivory-buff weathering while staying distinctly pale against dark cliff risers
-  shingleCrest = mix(shingleCrest, vec3(0.56, 0.53, 0.44), b2Age * 0.45);
-  vec3 shingleSwale = mix(vec3(0.20, 0.22, 0.24), vec3(0.30, 0.29, 0.26), med);
-  shingleSwale = mix(shingleSwale, vec3(0.23, 0.25, 0.16), b2Age * 0.55);
-  shingleSwale = mix(shingleSwale, vec3(0.16, 0.20, 0.095), b3Age * 0.72);
-  vec3 cobbleCol = mix(shingleSwale, shingleCrest, sat(0.16 + 0.78 * st.ridgeCrest + 0.12 * (macro - 0.5)));
-
-  // Sharp geological differentiation computed BEFORE cobble bump so cobble fish-scales NEVER bleed onto steep cliff risers!
-  float slopeRock = 1.0 - band(0.74, 0.92, N.y);
-  float summitMask = band(BENCH4_Y + 0.6, BENCH4_Y + 4.2, p.y);
-  float cobbleCover = (1.0 - sat(slopeRock * 1.45 + st.cliffMask * 0.92 + st.isSkerry * 1.25)) *
-                      (1.0 - summitMask) * (1.0 - st.isDistant);
-  cobbleCover = sat(cobbleCover + st.ridgeCrest * 0.55 * (1.0 - summitMask) * (1.0 - st.isDistant) * (1.0 - st.cliffMask * 0.95));
-
-  vec3 bump = vec3(0.0);
-  if (fadeBig > 0.01 && cobbleCover > 0.05 && st.isDistant < 0.5) {
-    vec3 c1 = cobbleCells(q * 2.10);
-    vec3 c2 = cobbleCells(R3 * q * 4.25 + vec2(7.3, -4.1));
-    float sizeMix = sat(0.26 + 0.54 * st.ridgeCrest + 0.20 * st.talusMask);
-    // Natural coastal lithology with softer realistic crevice shading (zero harsh black fish-scale outlines!)
-    vec3 col1 = mix(vec3(0.28, 0.30, 0.33), vec3(0.62, 0.58, 0.51), c1.z);
-    col1 = mix(col1, vec3(0.46, 0.36, 0.29), band(0.66, 0.90, hash(floor(q * 2.10) + 41.0)) * 0.50);
-    vec3 col2 = mix(vec3(0.30, 0.32, 0.35), vec3(0.56, 0.53, 0.47), c2.z);
-    float crev1 = 0.80 + 0.20 * band(0.02, 0.16, c1.y);
-    float crev2 = 0.84 + 0.16 * band(0.02, 0.18, c2.y);
-    vec3 multiClast = mix(col2 * crev2, col1 * crev1, sizeMix);
-    cobbleCol = mix(cobbleCol, multiClast, fadeBig * cobbleCover * (0.48 + 0.32 * st.ridgeCrest));
-
-    float e = 0.045;
-    float h0 = mix(sq(1.0 - band(0.14, 0.56, c2.x)), sq(1.0 - band(0.14, 0.56, c1.x)), sizeMix);
-    float hx = mix(sq(1.0 - band(0.14, 0.56, cobbleCells(R3 * (q + vec2(e, 0.0)) * 4.25 + vec2(7.3, -4.1)).x)),
-                   sq(1.0 - band(0.14, 0.56, cobbleCells((q + vec2(e, 0.0)) * 2.10).x)), sizeMix);
-    float hz = mix(sq(1.0 - band(0.14, 0.56, cobbleCells(R3 * (q + vec2(0.0, e)) * 4.25 + vec2(7.3, -4.1)).x)),
-                   sq(1.0 - band(0.14, 0.56, cobbleCells((q + vec2(0.0, e)) * 2.10).x)), sizeMix);
-    bump += vec3(h0 - hx, 0.0, h0 - hz) * (1.25 * fadeBig * cobbleCover);
-  }
-  if (fadeMed > 0.01 && cobbleCover > 0.05 && st.isDistant < 0.5) {
-    vec3 cFine = cobbleCells(R2 * q * 7.2 + vec2(-3.4, 9.1));
-    cobbleCol *= mix(1.0, (0.92 + 0.16 * cFine.z) * (0.88 + 0.12 * band(0.02, 0.18, cFine.y)), fadeMed * cobbleCover * 0.55);
-  }
-
-  // Dark weathered metamorphic quartzite-slate bedrock on steep paleo-cliff risers, skerry & summit tors
-  // Deliberately darker & cooler than the bleached pale shingle benches so every paleo step separates crisply!
-  float rockCrack = ridge3(q * 0.32 + vec2(p.y * 0.25, -p.y * 0.14));
-  float strata = mix(0.5 + 0.5 * sin(p.y * 1.75 + 3.4 * macro + 0.20 * q.x), 0.5, st.isDistant);
-  vec3 cliffCharcoal = vec3(0.052, 0.062, 0.078);
-  vec3 cliffOchre    = vec3(0.19, 0.165, 0.138);
-  vec3 bedrock = mix(cliffCharcoal, cliffOchre, 0.45 * med + 0.35 * strata + 0.20 * rockCrack);
-  bedrock *= mix(0.68 + 0.44 * rockCrack, 0.90 + 0.18 * macro, st.isDistant);
-  float ironStain = st.cliffMask * band(0.50, 0.80, fbm(vec2(q.y * 0.18, p.y * 0.08) + 4.0)) * (1.0 - st.isDistant);
-  bedrock = mix(bedrock, vec3(0.24, 0.145, 0.080), ironStain * 0.52);
-
-  vec3 base = mix(bedrock, cobbleCol, cobbleCover);
-  // Angular frost-shattered scree talus apron darkening the rear bench foot beneath each cliff riser
-  vec3 talusCol = mix(bedrock * 1.15, cobbleCol * 0.74, 0.45);
-  base = mix(base, talusCol, st.talusMask * 0.72 * (1.0 - st.isDistant));
-
-  // --- Paleo-chronosequence biological weathering patina ---
-  float age = band(BENCH1_Y + 1.5, BENCH4_Y + 2.5, p.y);
-  float swale = (1.0 - st.ridgeCrest) * band(0.74, 0.95, N.y) * (1.0 - st.cliffMask);
-  float mapLichen = age * band(0.42, 0.72, fbm(q * 0.24 + 5.0)) * band(0.55, 0.90, N.y) * (1.0 - st.isDistant);
-  vec3 lichenCol = mix(vec3(0.24, 0.26, 0.145), vec3(0.35, 0.32, 0.155), med);
-  base = mix(base, lichenCol, mapLichen * 0.46);
-
-  // Sparse wind-clipped sub-arctic crowberry/moss cushions tucked strictly in sheltered upper swales & summit pockets
-  float tundraMask = band(BENCH2_Y + 1.5, BENCH4_Y + 3.0, p.y) * sat(swale + summitMask * band(0.72, 0.94, N.y)) *
-                     band(0.45, 0.74, fbm(q * 0.14 - 3.0));
-  vec3 tundraCol = mix(vec3(0.095, 0.135, 0.056), vec3(0.23, 0.16, 0.068), fbm(q * 0.45));
-  base = mix(base, tundraCol, tundraMask * 0.72);
-
-  // Spray-zone orange Xanthoria lichen on rocky ledges 1.8..5.5 m above datum
-  float sprayBand = band(waterY + 1.4, waterY + 2.7, p.y) * (1.0 - band(waterY + 4.8, waterY + 6.8, p.y));
-  float orangeLichen = sprayBand * (1.0 - cobbleCover * 0.78) * band(0.56, 0.80, fbm(q * 0.75)) * (1.0 - st.isDistant);
-  base = mix(base, vec3(0.44, 0.27, 0.070), orangeLichen * 0.50);
-
-  // Dark seaweed/kelp wrack strandline right above the active high-tide swash reach
-  float wrack = exp(-sq((p.y - (waterY + 1.15)) / 0.36)) * band(0.44, 0.74, fbm(q * 0.85 + 2.0)) * (1.0 - st.isDistant);
-  base = mix(base, vec3(0.060, 0.050, 0.028), wrack * 0.60);
-
-  // Continuous wet substrate transition from submerged cobbles -> glistening wet swash apron -> dry shingle
-  float swashReach = waterY + 1.65 + 0.55 * (med - 0.5);
-  wetMask = (1.0 - band(waterY - 0.25, swashReach, p.y)) * (1.0 - st.isDistant);
-  base *= mix(1.0, 0.48, wetMask);
-
-  // Fractured cliff micro-bump on exposed rock risers & talus
-  float rockBumpFade = (1.0 - band(0.04, 0.42, px)) * (1.0 - cobbleCover) * (1.0 - st.isDistant);
-  if (rockBumpFade > 0.01) {
-    vec2 bp = q * 1.45 + vec2(p.y * 0.85, 0.0);
-    float b0 = fbm2(bp);
-    bump += vec3(fbm2(bp + vec2(0.14, 0.0)) - b0, 0.0, fbm2(bp + vec2(0.0, 0.14)) - b0) * (1.35 * rockBumpFade);
-  }
-  microN = normalize(N + bump);
-  albedo = base;
+void evalMaterial(vec3 p,vec3 N,StairData st,float px,float waterY,out vec3 base,out float wet,out vec3 microN){
+ vec2 q=p.xz;
+ float rock=sat(max(st.cliffMask,.23*(1.-band(.57,.89,N.y)))+band(21.,26.,p.y));
+ float m=fbm(q*.22+p.y*.38);
+ base=mix(vec3(.38,.336,.28),vec3(.136,.119,.105),rock)*(.5+m);
+ vec2 stone=shingle(R2*q*1.52+.64*drift(q)+vec2(jag(R2*q*.28)-.5,(jag(q*1.12)-.5)*.28));
+ vec2 grit=shingle(R3*q*7.6);
+ float fine=mix(fbm2(q*47.),.5,band(.02,.085,px));
+ float gravel=mix(.61,.89*grit.y+.5,band(0.,.13,grit.x));
+ vec2 block=shingle(R3*q*.68+.42*drift(q*.61)+vec2(.55*(jag(R2*q*.28)-.5),.2*(jag(q*1.12)-.5)));
+ float slab=block.x;
+ float fan=band(.3,.71,fbm2(q*.17+9.));
+ float cluster=band(.45,.69,fbm2(q*.34));
+ float bHeight=slab*(.05+1.94*fan*(.12+.35*cluster+st.talusMask+.52*st.isSkerry))*(1.-.7*sat(st.cliffMask));
+ float cHeight=stone.x*(.155+.41*cluster+.33*st.talusMask*fan+.25*st.ridgeCrest*cluster)*(1.-.86*sat(st.cliffMask))+.016*(jag(R3*q*8.)-.5);
+ float gHeight=.15*grit.x;
+ float leader=mix(stone.y,block.y,step(cHeight,bHeight));
+ float relief=max(bHeight,cHeight);
+ float seed=mix(grit.y,leader,step(gHeight,relief));
+ gravel=mix(gravel,.77,band(.04,.18,slab));
+ base*=mix(.84,mix(gravel, .37+1.12*stone.y,band(0.,.14,stone.x)),1.-band(.025,.093,px))*(.73+.54*fine);
+ base*=.78+.35*m;
+ float surface=band(.004,.024,max(relief,gHeight));
+ vec3 mineral=mix(vec3(.049,.055,.062),vec3(.265,.234,.189),band(.17,.77,seed));
+ mineral=mix(mineral,vec3(.39,.366,.33),band(.82,.93,seed));
+ float vein=abs(fract(dot(q,vec2(3.4,2.6))+seed*15.+.145*fbm(q*26.))-.5);
+ mineral+=.18*(1.-band(.004,.027,vein))*band(.49,.7,m);
+ base=mix(base,mineral*(.82+.32*fine+.39*(fbm(q*134.)-.5)*(1.-band(.004,.012,px))),surface*(1.-band(.026,.091,px)));
+ base*=mix(.71,1.,max(surface,band(.0,.11,grit.x)))*(1.+.36*band(.022,.12,px));
+ // Dipping bedding and steep cross-joints, sampled on the exposed face.
+ vec2 uv=vec2(dot(q,vec2(.48,.87)),p.y-.175*p.z+.11*p.x);
+ uv+=.054*vec2(jag(uv*4.),jag(uv.yx*5.));
+ vec2 crossBed=vec2(dot(q,vec2(-.87,.48)),uv.y);
+ float bed=uv.y+.26*fbm(uv*.8)+.084*jag(uv*3.);
+ float layer=fbm(vec2(uv.x*2.3,bed*5.));
+ float seam=abs(jag(vec2(uv.x*.86+.31*bed,bed*.31))-.5);
+ float exposure=fbm(crossBed*vec2(2.6,4.3)+.13*uv);
+ layer=.56*layer+.44*exposure;
+ float iron=band(.42,.72,.57*fbm(uv*.32+2.)+.43*fbm(crossBed*.55)+.21*(layer-.5));
+ vec3 slate=mix(vec3(.075,.077,.081),vec3(.194,.122,.082),iron);
+ slate*=(.38+1.19*layer)*(.52+.55*band(.01,.073,seam))*(.41+1.19*fbm2(uv*9.));
+ slate*=.55+.88*fbm2(crossBed*10.2+q*.65);
+ base=mix(base,slate,rock);
+ float age=band(2.9,9.,p.y);
+ float cover=band(.25,.56,fbm(q*.22)+.32*(m-.5)+.12*(fine-.5));
+ float heath=age*band(.48,.92,N.y)*cover*(1.-st.ridgeCrest*.77);
+ base=mix(base,mix(vec3( .088,.096,.028),vec3(.39,.205,.041),band(.32,.69,m))*(.39+1.06*fine),heath);
+ base=mix(base,vec3(.24,.124,.052),rock*band(.63,.78,fbm(uv*1.21))*band(.9,2.,p.y)*(1.-band(5.,7.,p.y)));
+ wet=1.-band(.08,1.33,p.y-seaDatum());
+ base*=1.-.43*wet;
+ microN=normalize(N+rock*vec3(layer-.5,jag(uv*4.)-.5,seam-.2)*.99+vec3(jag(q*23.)-.5,0.,fine-.5)*(.49*(1.-band(.017,.088,px))));
 }
-
 // uDebug == 1: Paleo Sea-Level Epochs & Concentric Strandline Chronosequence
 vec3 debugPalette1(vec3 p, vec3 N, StairData st, float waterY, float depth) {
   vec3 c;
@@ -610,6 +359,34 @@ vec3 debugPalette2(vec3 p, vec3 N, StairData st, float depth, float t) {
   return c;
 }
 
+// Remote fjord shores projected at three distances.
+vec3 sound(vec3 eye,vec3 rd,vec3 sky){
+ vec3 c=sky;
+ float a=atan(rd.x,rd.z+.000001);
+ if(rd.y<0.){
+   float t=(eye.y-seaDatum())/max(.0001,-rd.y);
+   float wind=fbm2((eye.xz+rd.xz*t)*vec2(.094,.085));
+   c=mix(vec3(.135,.218,.263)*(.71+.55*wind+.19*fbm2((eye.xz+rd.xz*t)*vec2(.086,.67))),sky,band(225.,1850.,t)*.84);
+ }
+ for(int i=0;i<3;i++){
+   float k=float(i),D=2500.-930.*k;
+   vec2 q=vec2(sin(a)*5.+eye.x/D*5.,4.72+k*12.+(1.-cos(a))*3.);
+   float mass=fbm(q)+.16*jag(q*6.)+.05*jag(q*19.);
+   float angle=sin(a);
+   float h=(.128-.034*k)*mass-.024-.035*lobe(angle+.03,.18)+.027*k*band(.07,.49,angle);
+   if(i==0)h+=.036*lobe(angle+.37,.151)+.027*lobe(angle-.17,.05);
+   if(i==1)h+=.035*lobe(angle-.11,.104)-.051*lobe(angle+.29,.27);
+   if(i==2)h+=.024*lobe(angle-.24,.08)-.038+.013*(jag(q*3.5)-.5);
+   h+=.006*(jag(q*37.)-.5);
+   float y=rd.y+(eye.y-seaDatum())/D;
+   vec3 crag=mix(vec3(.105,.166,.21),vec3(.48,.59,.69),.81-.301*k);
+   float couloir=fbm(q*vec2(14.,3.)+y*39.);
+   crag*=.71+.26*fbm(q*vec2(13.,2.)+y*21.)+.22*couloir+.13*fbm(q*vec2(41.,5.)+vec2(y*44.,y*83.));
+   crag=mix(crag,vec3(.71,.77,.8),.67*band(.061,.109,y+.08*(couloir-.5))*band(.32,.65,couloir));
+   c=mix(c,crag,band(-.002,.001,y)*(1.-band(h-.002,h+.001,y)));
+ }
+ return c;
+}
 void main() {
   vec3 eye = EYE, look = LOOK;
   int viewSel = uView;
@@ -626,6 +403,7 @@ void main() {
     look = uTarget;
   }
 
+  if(uOpen>.5 && viewSel==1 && length(uEye-uTarget)<.001){eye=vec3(-12.,11.,-20.);look=vec3(-23.,8.4,-4.);}
   vec3 fwd = normalize(look - eye);
   vec3 right = normalize(cross(fwd, abs(fwd.y) > 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0)));
   vec3 up = cross(right, fwd);
@@ -640,7 +418,7 @@ void main() {
 
   vec3 sunDir = normalize(SUN_HERO);
   vec3 sunCol = vec3(2.25, 1.98, 1.62);
-  vec3 skyAmb = vec3(0.26, 0.38, 0.54);
+  vec3 skyAmb = vec3(0.29, 0.395, 0.545);
   if (uLightMode == 0) {
     if (uLight == 1) {
       sunDir = normalize(SUN_HIGH);
@@ -665,7 +443,7 @@ void main() {
     skyAmb = vec3(0.24, 0.34, 0.50);
   }
 
-  float ceiling = 115.0;
+  float ceiling = 48.0;
   float t = 0.0, tPrev = 0.0;
   bool hit = false;
   if (eye.y > ceiling) {
@@ -673,23 +451,25 @@ void main() {
     else t = FAR + 1.0;
   }
 
-  int maxSteps = uReference ? 500 : 280;
-  float stepScale = uReference ? 0.30 : 0.45;
+  int maxSteps = uReference ? 500 : 390;
+  float stepScale = uReference ? 0.16 : 0.28;
   for (int i = 0; i < 500; i++) {
-    if (i >= maxSteps || t > FAR) break;
+    if (i >= maxSteps || t > 260.) break;
     vec3 p = eye + t * rd;
     if (p.y > ceiling + 0.5 && rd.y >= 0.0) {
       t = FAR + 1.0;
       break;
     }
-    float surfY = max(terrainHeight(p.xz), waterHeight(p.xz));
+    float surfY = terrainHeight(p.xz);
+    if(p.y<seaDatum()+.38)surfY=max(surfY,waterHeight(p.xz));
+    else surfY=max(surfY,seaDatum()+.19);
     float gap = p.y - surfY;
-    if (gap <= 0.0025 * (1.0 + 0.025 * t)) {
+    if (gap <= 0.00075 * (1.0 + 0.085 * t)) {
       hit = true;
       break;
     }
     tPrev = t;
-    float dtMin = (uReference ? 0.04 : 0.09) + t * (uReference ? 0.0018 : 0.0042);
+    float dtMin = (uReference ? 0.002 : 0.0025) + t * (uReference ? 0.00092 : 0.0012);
     float dt = max(dtMin, min(gap * stepScale, 12.0));
     t += dt;
   }
@@ -714,7 +494,7 @@ void main() {
     float wY = waterLevel(q, swashPhase, swashPulse);
     float depth = max(0.0, wY - st.h);
 
-    float eps = max(0.055, footprint * 0.88);
+    float eps = max(0.0015, footprint * 0.86);
     float hx = terrainHeightHi(q + vec2(eps, 0.0)) - terrainHeightHi(q - vec2(eps, 0.0));
     float hz = terrainHeightHi(q + vec2(0.0, eps)) - terrainHeightHi(q - vec2(0.0, eps));
     vec3 N = normalize(vec3(-hx, 2.0 * eps, -hz));
@@ -725,14 +505,14 @@ void main() {
       col = debugPalette2(p, N, st, depth, t);
     } else {
       float vis = 1.0;
-      float reach = max(0.28, footprint * 2.0);
+      float reach = max(0.009, footprint * 1.3);
       for (int i = 0; i < 36; i++) {
-        vec3 sp = p + sunDir * reach;
+        vec3 sp = p + N*min(.027,footprint*.45)+sunDir * reach;
         if (sp.y > ceiling) break;
         float g = sp.y - terrainHeight(sp.xz);
-        vis = min(vis, sat(0.5 + g / (0.14 + reach * 0.055)));
+        vis = min(vis, sat(0.5 + g / (0.042 + reach * 0.092)));
         if (vis < 0.005) { vis = 0.0; break; }
-        reach += clamp(g * 0.55, 0.28 + reach * 0.08, 5.5 + reach * 0.22);
+        reach += clamp(g * 0.55, 0.016 + reach * 0.19, 5.5 + reach * 0.22);
       }
 
       vec3 albedo, microN;
@@ -741,14 +521,14 @@ void main() {
 
       float ndl = max(dot(microN, sunDir), 0.0);
       float hemi = 0.44 + 0.56 * microN.y;
-      float ao = 1.0 - 0.30 * st.notchLine - 0.16 * st.cliffMask * (1.0 - microN.y);
+      float ao = 1.0 - 0.18 * st.notchLine - 0.16 * st.cliffMask * (1.0 - microN.y);
       vec3 bounce = vec3(0.14, 0.16, 0.19) * sat(-microN.y * 0.5 + 0.5) * 0.34;
       vec3 illum = (skyAmb * hemi + bounce) * ao + sunCol * ndl * vis;
       col = albedo * illum;
 
       vec3 H = normalize(sunDir - rd);
       float specPow = mix(18.0, 96.0, wet);
-      float specGain = mix(0.05, 0.62, wet);
+      float specGain = mix(0.016, 0.135, wet);
       col += sunCol * pow(max(dot(microN, H), 0.0), specPow) * specGain * vis;
       if (wet > 0.05) {
         float fresWet = 0.03 + 0.35 * pow(1.0 - sat(dot(-rd, microN)), 4.0) * wet;
@@ -758,8 +538,8 @@ void main() {
       if (depth > 0.001) {
         float ph = animPhase();
         // Multi-scale glancing-angle wind-chop & swell normals (zero horizontal grating in mid-sound!)
-        float ampNear = 1.0 - band(0.10, 0.95, footprint);
-        float ampWind = 1.0 - band(0.35, 3.2, footprint);
+        float ampNear = 1.0 - band(0.043, 0.24, footprint);
+        float ampWind = 1.0 - band(0.24, 1.8, footprint);
         vec2 wuv = q * 0.48;
         vec2 capGrad = vec2(
           vnoise(wuv * 3.1 + vec2(sin(ph), cos(ph)) * 0.45) - vnoise(wuv * 3.1 + vec2(0.18, 0.0) + vec2(sin(ph), cos(ph)) * 0.45),
@@ -772,74 +552,71 @@ void main() {
         );
         // Damp wave slope cleanly right at the thin film edge so water-to-wet-cobble contact has zero normal pop
         float depthCalm = band(0.0, 0.28, depth);
-        float swellTilt = 0.055 * cos(swashPhase) * ampNear * depthCalm;
-        vec3 wn = normalize(vec3(swellTilt + (0.12 * capGrad.x * ampNear + 0.18 * windGrad.x * ampWind) * depthCalm,
+        float swellTilt = -0.102 * cos(swashPhase) * ampNear * depthCalm;
+        vec3 wn = normalize(vec3(swellTilt + (0.32 * capGrad.x * ampNear + 0.29 * windGrad.x * ampWind) * depthCalm,
                                  1.0,
-                                 0.028 * cos(swashPhase * 1.4) * ampNear * depthCalm + (0.12 * capGrad.y * ampNear + 0.18 * windGrad.y * ampWind) * depthCalm));
+                                 0.028 * cos(swashPhase) * ampNear * depthCalm + (0.32 * capGrad.y * ampNear + 0.29 * windGrad.y * ampWind) * depthCalm));
 
         // Physical shallow transmission over continuous wet cobbles (no abrupt jump at depth = 0!)
+        vec2 ripple=q*vec2(2.19,4.8);
+        float windSea=sin(dot(q,vec2(1.86,-.72))+3.*ph+2.*vnoise(q*.24)+1.57);
+        float cap=fbm2(ripple+vec2(sin(ph),cos(ph))*.34)-.5;
+        wn=normalize(wn+vec3(-.035*windSea+.21*cap,0.,.014*windSea-.31*cap)*depthCalm*(1.-band(.08,.25,footprint)));
         vec3 refr = refract(rd, wn, 1.0 / 1.333);
         float pathLen = depth / max(0.35, -refr.y);
         vec3 tr = exp(-pathLen * vec3(0.58, 0.22, 0.17));
-        vec3 waterBody = mix(vec3(0.022, 0.130, 0.142), vec3(0.009, 0.042, 0.078), band(0.9, 7.0, pathLen));
+        vec3 waterBody = mix(vec3(0.021, 0.257, 0.213), vec3(0.008, 0.064, 0.094), band(0.9, 7.0, pathLen));
         float sss = pow(sat(dot(rd, sunDir)), 3.0) * (0.35 + 0.65 * vis);
         waterBody += vec3(0.03, 0.16, 0.15) * sss * (1.0 - band(1.5, 8.0, depth));
 
         // At depth -> 0, refracted wet bed matches dry-side wet substrate (col) continuously!
-        vec3 underCol = mix(col, albedo * illum * 0.85, band(0.0, 0.45, depth)) * tr + waterBody * (1.0 - tr);
+        vec3 underCol = mix(col, vec3(.056,.104,.096), band(0.0, 0.22, depth)) * tr + waterBody * (1.0 - tr);
         vec3 reflDir = reflect(rd, wn);
-        vec3 reflSky = skyColor(reflDir, sunDir, sunCol);
+        vec3 reflSky = mix(skyColor(reflDir, sunDir, sunCol),vec3(.305,.466,.59),band(.035,.19,footprint)*.84);
         float windStreak = 0.78 + 0.22 * fbm2(q * vec2(0.022, 0.065) + vec2(0.2 * sin(ph), 0.0));
         // Ramp Fresnel reflection smoothly across shallow film depth & glancing view angle (eliminates hard waterline cut!)
         float filmRamp = band(0.0, max(0.22, footprint * 0.90), depth);
-        float fres = (0.025 + 0.84 * pow(1.0 - sat(dot(-rd, wn)), 4.6)) * windStreak * filmRamp;
+        float fres = (0.052 + 0.58 * pow(1.0 - sat(dot(-rd, wn)), 4.6)) * windStreak * filmRamp;
         vec3 waterCol = mix(underCol, reflSky * (0.66 + 0.34 * vis), fres);
         waterCol += sunCol * pow(max(dot(reflDir, sunDir), 0.0), 260.0) * vis * 0.92 * filmRamp;
 
-        // Scale-dependent, wave-surge-driven foam ONLY where incoming swell crests actively break
-        // (ZERO universal painted foam line around the shoreline or skerry!)
-        float foamCells = ridge2(q * 1.45 + vec2(0.5 * sin(ph), 0.5 * cos(ph)));
-        float foamWeb   = fbm(q * 0.82 - vec2(0.35 * cos(ph), 0.35 * sin(ph)));
-        float wavePatch = band(0.34, 0.82, fbm2(q * 0.055 + vec2(0.2 * sin(ph), 0.2 * cos(ph))));
-        // Scale-dependent fade so tiny distant shores/skerries never get thick painted white rings
-        float surfScale = (1.0 - st.isDistant) * (1.0 - band(0.28, 1.40, footprint));
-        // Active swash surge tongue only during positive wave-surge phase (not continuous!)
-        float surgeAct  = band(0.22, 0.78, swashPulse) * wavePatch;
-        float swashLace = band(0.04, 0.22, depth) * (1.0 - band(0.26, 1.05, depth)) *
-                          pow(sat(foamCells), 1.9) * band(0.36, 0.72, foamWeb) * surgeAct * 0.85;
-        // Patchy offshore shoaling breaker crest (depth ~0.55..1.1 m) where waves steepen
-        float breaker   = exp(-sq((depth - 0.82) / 0.30)) * band(0.46, 0.78, foamWeb + 0.32 * sin(swashPhase)) *
-                          wavePatch * (1.0 - st.isSkerry * 0.65);
-        float foamMask  = sat((swashLace + breaker * 0.82) * surfScale);
-
+        // Shoaling fronts and bubble streaks follow crest phase and local depth.
+        vec2 foamQ=q+vec2(-1.02*cos(swashPhase),.14*sin(swashPhase));
+        float foamWeb=fbm(foamQ*vec2(1.6,1.05));
+        float bubbles=mix(fbm(foamQ*vec2(22.,31.)),.5,band(.016,.05,footprint));
+        foamWeb+=.63*(bubbles-.5);
+        float lace=abs(fbm2(foamQ*4.2)-.5);
+        float breaking=band(.05,.89,swashPulse+.64*(foamWeb-.5));
+        float tongues=1.-band(.26,1.61,depth+.48*(foamWeb-.5));
+        float breaker=band(.37,.63,foamWeb+.33*breaking-.09*depth+.08);
+        float foamMask=tongues*breaker*(.32+.65*breaking)*(.39+.63*band(.02,.15,lace+.24*(bubbles-.5)))*(.47+.91*bubbles)*
+          band(.01,.145,depth)*(1.-band(.17,.48,footprint));
+        float runup=band(.005,.076,depth)*(1.-band(.07,.24,depth))*(.36+.47*foamWeb);
+        float crest=band(.74,1.06,swashPulse+.36*(foamWeb-.5))*band(.21,.8,depth)*(1.-band(.9,2.6,depth));
+        foamMask=sat(foamMask+(.52*runup+.68*crest)*band(.26,.63,foamWeb+.28*(bubbles-.5)));
         vec3 foamCol = vec3(0.86, 0.90, 0.93) * (skyAmb * 0.68 + sunCol * 0.40 * vis);
         waterCol = mix(waterCol, foamCol, foamMask);
 
         // Wavelength- & footprint-aware shallow edge coverage (eliminates razor-sharp land/water seams!)
-        float edgeCoverage = band(0.0, max(0.14, footprint * 0.75), depth);
+        float edgeCoverage = band(0.0, max(0.043, footprint * 0.48), depth);
         col = mix(col, waterCol, edgeCoverage);
       }
 
       // Layered cool maritime atmospheric depth
       float haze = 1.0 - exp(-t / HAZE);
       float lowMist = (1.0 - band(-1.0, 18.0, p.y)) * (1.0 - exp(-t / 520.0)) * 0.22;
-      vec3 fogCol = mix(vec3(0.48, 0.60, 0.70), skyColor(vec3(rd.x, 0.04, rd.z), sunDir, sunCol) * 0.88, 0.58);
+      vec3 fogCol = mix(vec3(.28,.39,.51),vec3(.69,.63,.55),pow(sat(dot(rd,sunDir)),4.));
       col = mix(col, fogCol, sat(haze + lowMist));
     }
-  } else if (rd.y < 0.0 && uDebug == 0) {
-    float openT = (seaDatum() - eye.y) / rd.y;
-    float fres = 0.025 + 0.90 * pow(1.0 - sat(-rd.y), 5.0);
-    vec3 deepSea = mix(vec3(0.011, 0.050, 0.088), skyColor(reflect(rd, vec3(0.0, 1.0, 0.0)), sunDir, sunCol), fres);
-    vec3 fogCol = skyColor(vec3(rd.x, 0.035, rd.z), sunDir, sunCol) * 0.88;
-    col = mix(deepSea, fogCol, 1.0 - exp(-openT / HAZE));
-  }
+    if(t>145. && uDebug==0) col=mix(col,sound(eye,rd,skyColor(rd,sunDir,sunCol)),band(145.,245.,t));
+  } else if(uDebug==0) col=sound(eye,rd,col);
 
   if (uDebug == 0) {
     col = aces(col * 1.08);
   }
   col = pow(max(col, 0.0), vec3(1.0 / 2.2));
 
-  if (uLightMode == 1 && uDebug == 0) {
+  if (uLightMode == 1) {
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = vec3(lum);
   }

@@ -2,8 +2,12 @@
 // Hash adapted from David Hoskins, Hash without Sine. See THIRD_PARTY_NOTICES.md.
 // Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-plants-lib-06-hanging-aerial-roots
 // Banyan | descending adventitious roots, branching rootlets and pale growing tips.
-// uResolution: viewport in pixels. No optional uniforms.
 precision highp float;
+precision highp int;
+uniform float uTime,uOpen;
+uniform int uLightMode;
+uniform int uCamMode;
+// ACES approximation by Krzysztof Narkowicz.
 uniform vec2 uResolution;
 out vec4 fragColor;
 
@@ -27,172 +31,167 @@ float fbm(vec2 p){
          +.13*noise2(p*4.57-9.)+.05*noise2(turn*p*9.12);
 }
 float gauss(float x){return exp(-x*x);}
-float pixel(){return 2./min(uResolution.x,uResolution.y);}
-vec2 viewport(){return (2.*gl_FragCoord.xy-uResolution)*(.5*pixel());}
-float cover(float d){return 1.-smoothstep(-pixel()*.65,pixel()*.65,d);}
-// All primitives are intersected along the camera's z axis. Shading uses the
-// foremost intersection, including across separate whorls and branch junctions.
-struct Hit { float z; vec3 normal; vec2 uv; float id; float seed; };
-Hit blank(){return Hit(-100.,vec3(0,0,1),vec2(0),0.,0.);}
-void tube(inout Hit h,vec2 p,vec3 a,vec3 b,float ra,float rb,float id,float seed){
-    vec3 ba=b-a;
-    float length3=max(length(ba),1e-7);
-    vec3 along=ba/length3;
-    vec3 w=vec3(p-a.xy,0.);
-    float fromA=dot(w,along);
-    float taper=(rb-ra)/length3;
-    float r=ra+taper*fromA;
-    vec3 transverse=w-along*fromA;
-    vec3 ray=vec3(0,0,1)-along*along.z;
-    float slope=taper*along.z;
-    float A=dot(ray,ray)-slope*slope;
-    float B=dot(transverse,ray)-r*slope;
-    float C=dot(transverse,transverse)-r*r;
-    float disc=B*B-A*C;
-    if(disc>=0. && A>.00001){
-        float dz=(-B+sqrt(disc))/A;
-        float s=fromA+dz*along.z;
-        if(s>=0. && s<=length3 && a.z+dz>h.z){
-            vec3 local=w+vec3(0,0,dz)-along*s;
-            vec3 n=normalize(local-along*(ra+taper*s)*taper);
-            h=Hit(a.z+dz,n,vec2(s/length3,atan(n.x,n.z)),id,seed);
-        }
+float px,phase,mask;
+vec3 sun;
+float rnd(float s){return hash(vec2(s,4.3));}
+float axis(float x){return .64+.14*x+.085*sin(3.4*x)+.026*cos(8.*x)+.043*(noise2(vec2(9.*x,2.))-.5);}
+float rad(float x){return .194-.057*x+.035*noise2(vec2(x*8.,7.))+.04*gauss((x+.24)*6.);}
+float dap(vec2 p){return .24+1.3*smoothstep(.35,.68,fbm(p*3.8+4.));}
+vec3 grove(vec2 p){
+    float f=fbm(1.9*p+8.);
+    float gap=gauss((p.x+.05)*1.18)*gauss((p.y+.18)*1.4);
+    vec3 c=mix(vec3(.004,.023,.021),vec3(.158,.217,.068),smoothstep(.22,.81,f));
+    c+=gap*vec3(.16,.21,.148);
+    for(int i=0;i<3;i++){
+        float j=float(i);
+        vec2 q=p*(3.6+j*2.7)+j*18.;
+        vec2 a=floor(q);
+        vec2 d=fract(q)-.5-.25*(vec2(hash(a),hash(a+6.))-.5);
+        float m=smoothstep(.53,.91,hash(a-3.))*(.22+gap)*f*.61;
+        c+=vec3(1.,.96,.6)*m*(1.-smoothstep(.11,.368,length(d)));
     }
-    for(int i=0;i<2;i++){
-        vec3 center=i==0?a:b; float radius=i==0?ra:rb;
-        vec2 off=p-center.xy;
-        float cap=radius*radius-dot(off,off);
-        if(cap<=0.)continue;
-        float dz=sqrt(cap);
-        vec3 normal=vec3(off,dz)/max(radius,1e-8);
-        float axial=dot(normal,along);
-        if((i==0 && axial>0.)||(i==1 && axial<0.))continue;
-        if(center.z+dz>h.z)h=Hit(center.z+dz,normal,vec2(float(i),atan(normal.x,normal.z)),id,seed);
+    for(int i=0;i<18;i++){
+        float j=float(i),s=rnd(j+92.);
+        float x=3.*(rnd(j+39.)-.5)+(.5-s)*(.04+.66*step(.76,s))*p.y+.025*sin(4.*p.y+j);
+        float r=.014+.11*s*s;
+        c=mix(c,vec3(.009,.022,.017),.72*(1.-smoothstep(r*.3,r+.08,abs(x-p.x))));
     }
-}
-struct Vertex { vec3 pos; vec2 uv; };
-vec3 backdrop(vec2 p,vec3 dark,vec3 light,float seed){
-    // Defocused canopy gaps and out-of-focus branches at two depth planes.
-    vec2 q=mat2(.8,.6,-.6,.8)*p+seed;
-    float shade=.48*noise2(q*1.25)+.34*noise2(p*2.7-seed)+.18*noise2(q*5.3+6.);
-    vec3 c=mix(dark,light,smoothstep(.25,.77,shade));
-    for(int i=0;i<8;i++){
-        float k=float(i),r=hash(vec2(k,seed));
-        float x=-1.9+.48*k+.37*r+(.18-r*.59)*p.y+.026*sin(4.*p.y+k);
-        c=mix(c,dark,.22*gauss((p.x-x)/(.027+.073*r)));
+    // A second, defocused root curtain in the shade across the glade.
+    for(int i=0;i<28;i++){
+        float j=float(i);
+        float x=.218+1.08*sin(floor(j*.205)*4.1)+.26*(rnd(j+147.)-.5);
+        float d=.78-p.y;
+        x+=.023*sin(j+6.*d)+.064*d*(rnd(j+23.)-.5)+.033*d*sin(phase-d-x);
+        float fade=smoothstep(d,d+.16,.47+1.82*rnd(j+381.));
+        c=mix(c,vec3(.024,.028,.014),.48*fade*gauss((p.x-x)/(.017+.028*rnd(j+22.))));
     }
-    vec2 grid=q*3.1,cell=floor(grid);
-    vec2 d=fract(grid)-.24-.50*vec2(hash(cell),hash(cell+13.));
-    float bokeh=1.-smoothstep(.085,.215,length(d));
-    c+=vec3(.078,.075,.049)*bokeh*smoothstep(.52,.90,hash(cell+9.))*(.35+.65*shade);
-    return c;
+    return c*(.4+.66*gap+.24*f);
 }
-vec3 lit(vec3 albedo,vec3 n,float gloss,float power){
-    vec3 key=normalize(vec3(-.57,.68,.62));
-    float diffuse=max(dot(n,key),0.);
-    float sky=.45+.16*n.y;
-    float spec=pow(max(dot(n,normalize(key+vec3(0,0,1))),0.),power);
-    return albedo*(sky+vec3(.66,.59,.49)*diffuse+.10*max(-n.x,0.))
-          +vec3(1.,.91,.73)*gloss*spec;
+float relief(vec2 p){
+    vec2 q=p*vec2(7.,43.);
+    q.y+=3.*fbm(p*7.)+.46*noise2(p*56.);
+    return .68*fbm(q)+.22*noise2(q*vec2(4.,3.))+.1*noise2(p*226.);
 }
-
-vec3 branch(float x){
-    return vec3(x,.58+.19*x+.12*sin(x*2.7)+.03*cos(6.*x),.11*sin(2.1*x));
+vec3 wood(vec3 c,vec2 p){
+    float x=p.x,y=p.y-axis(x),r=rad(x);
+    if(abs(y)>r+.075)return c;
+    float m=fbm(p*14.)+.21*fbm(p*117.);
+    float moss=smoothstep(.50,.69,m+.29*y/r-.12);
+    float h=relief(p);
+    r+=.048*(h-.5)+.034*moss;
+    float v=clamp(y/r,-1.,1.);
+    float slope=(axis(x+.003)-axis(x-.003))/.006;
+    vec3 n=normalize(vec3(-slope*v,v,sqrt(max(0.,1.-v*v)))+
+        vec3(h-relief(p+vec2(.002,0)),h-relief(p+vec2(0,.002)),0.)*3.7);
+    float l=sat(dot(sun,n))*dap(p);
+    vec3 bark=mix(vec3(.044,.017,.009),vec3(.45,.302,.191),smoothstep(.32,.77,h));
+    bark=mix(bark,vec3(.079,.133,.021)*(.12+1.1*noise2(p*280.)+.63*fbm(p*77.)),moss);
+    vec3 color=bark*(vec3(.148,.172,.19)+vec3(1.55,1.31,.86)*l)*(.36+h)*(.60+.4*smoothstep(-1.,-.56,v));
+    return mix(c,color,1.-smoothstep(-px,px,abs(y)-r));
 }
-float diameter(float x){return .132-.043*x+.016*cos(4.*x);}
-vec3 hanging(vec3 base,float t,float len,float seed){
-    float a=seed*TAU;
-    float flex=.021*sin(6.*t+a)+.012*sin(13.*t+a);
-    // Strongest curvature is at the insertion. The growing end hangs freely.
-    return base+vec3(.056*(1.-exp(-8.*t))*sin(a)+t*(.102*cos(a)+flex),
-                     -len*t,.044*sin(3.4*t+a)*t);
+// Shared bending field evaluated in distance down the parent.
+float wind(float y,float x){
+    float a=phase-1.36*y-1.1*x;
+    return .091*y*y/(.66+y)*(sin(a)+.24*sin(2.*a+.7));
 }
-Hit fig(vec2 p){
-    Hit h=blank();
-    for(int i=0;i<22;i++){
-        float x=-1.9+.18*float(i),v=x+.18;
-        tube(h,p,branch(x),branch(v),diameter(x),diameter(v),1.,0.);
-    }
-    vec3 fork=branch(-.46);
-    tube(h,p,fork,vec3(-.17,1.0,-.18),.096,.049,1.,.5);
-    tube(h,p,vec3(-.17,1.0,-.18),vec3(.07,1.36,-.22),.049,.023,1.,.6);
-    for(int cluster=0;cluster<8;cluster++){
-        float j=float(cluster),x=-1.09+.316*j+.147*sin(j*4.7);
-        float large=hash(vec2(j,17.));
-        for(int k=0;k<5;k++){
-            float seed=hash(vec2(j,k)+14.);
-            if(k>1 && seed<.22)continue;
-            float bx=x+.175*(seed-.5);
-            if(abs(p.x-bx)>.28)continue;
-            vec3 base=branch(bx);
-            float offset=.82*(hash(vec2(j,k)+5.)-.5);
-            base.z+=diameter(bx)*offset;
-            base.y-=diameter(bx)*sqrt(1.-offset*offset)*.91;
-            float len=.24+(.43+.90*large)*(.35+.71*seed);
-            if(k==0)len+=.25;
-            if(p.y>base.y+.06||p.y<base.y-len-.04)continue;
-            float r=(k==0?.011+.017*large:.004)+.007*seed;
-            // Each ray tests only the segments near its own vertical position.
-            float at=sat((base.y-p.y)/len);
-            int index=int(min(18.,floor(at*19.)));
-            for(int s=-1;s<=1;s++){
-                float t=clamp(float(index+s)/19.,0.,1.),u=min(1.,t+1./19.);
-                vec3 a=hanging(base,t,len,seed),b=hanging(base,u,len,seed);
-                float ra=r*(1.-.85*t)+.011*exp(-t*23.);
-                float rb=r*(1.-.85*u)+.011*exp(-u*23.);
-                tube(h,p,a,b,ra,rb,2.,t+seed*.015);
-            }
-            if(k>1)continue;
-            for(int s=0;s<6;s++){
-                float t=.15+.12*float(s)+.10*hash(vec2(s,j)+seed);
-                vec3 a=hanging(base,t,len,seed);
-                float side=mod(float(s+k),2.)*2.-1.;
-                vec3 b=a+vec3(side*(.018+.032*seed),-.049,.014);
-                vec3 end=b+vec3(.012*side,-.058-.064*seed,.009);
-                vec3 mid=mix(a,b,.5)+vec3(.005*side,.006,0.);
-                tube(h,p,a,mid,.0048,.0039,3.,t);
-                tube(h,p,mid,b,.0039,.003,3.,t);
-                vec3 elbow=mix(b,end,.46)+vec3(side*.004,.004,0.);
-                tube(h,p,b,elbow,.003,.0022,3.,t);
-                tube(h,p,elbow,end,.0022,.0009,3.,.98);
+float path(float d,float s){
+    return (rnd(s)-.5)*.178*(1.-exp(-8.*d))+
+      .048*(noise2(vec2(4.2*d,s)) - noise2(vec2(0,s)))+
+      .013*(noise2(vec2(16.*d,s))-noise2(vec2(0,s)));
+}
+void fibre(inout vec3 c,float dx,float d,float len,float r,float s,float ao,float light){
+    if(abs(dx)>r+px || d<0. || d>len+px)return;
+    float u=clamp(dx/r,-1.,1.);
+    float tip=smoothstep(-.074,-.004,d-len);
+    vec2 st=vec2(u*r*225.+s,d*21.);
+    st.x+=.83*noise2(vec2(s,d*23.));
+    float grain=fbm(st);
+    float pores=noise2(vec2(st.x*1.6+.55*grain,d*243.+.43*noise2(st*3.)));
+    float fleck=smoothstep(.76,.94,pores+.17*(grain-.5));
+    float groove=grain-fbm(st+vec2(.31,0));
+    vec3 n=normalize(vec3(u+1.18*groove+.34*(pores-.5),-.12*tip+.29*(pores-.5),sqrt(max(.001,1.-u*u))));
+    float l=sat(dot(n,sun))+(uLightMode==3?.39*abs(u):0.);
+    vec3 a=mix(vec3(.095,.032,.015),vec3(.44,.193,.088),.45*rnd(s+5.)+.55*grain);
+    a*=.43+1.08*grain+.32*(pores-.5);
+    a+=vec3(.134,.088,.05)*fleck;
+    a=mix(a,vec3(.94,.69,.334),tip*.94);
+    vec3 color=(a*(vec3(.21,.203,.216)+vec3(1.53,1.21,.82)*l*light)
+      +vec3(.21,.16,.11)*pow(max(0.,dot(n,normalize(sun+vec3(0,0,1)))),23.)*light)*ao;
+    float dist=length(vec2(dx,max(0.,d-len+r)))-r;
+    float alpha=sat(.5-dist/(1.28*px))*min(1.,2.*r/px);
+    mask=mix(mask,1.,alpha); c=mix(c,color,alpha);
+}
+void tuft(inout vec3 c,vec2 p,float x,float len,float count,float seed,float light,bool front){
+    if(abs(p.x-x)>.71 || p.y>axis(x))return;
+    for(int i=0;i<9;i++){
+        float j=float(i);
+        if(j>=count)break;
+        if(front!=(i==2 || i==4))continue;
+        float s=seed+j*13.;
+        float bx=x+.21*(rnd(s+1.)-.5);
+        float d=axis(bx)-rad(bx)+.068-p.y;
+        float L=len*(.29+.72*rnd(s+2.));
+        if(i==2)L=len;
+        if(d<0.||d>L+.345)continue;
+        float dx=p.x-bx-wind(d,x)-path(d,s);
+        float base=i==2?.026:.005+.012*rnd(s+3.);
+        float r=base*(1.-.83*sat(d/L))*(.82+.36*noise2(vec2(s,d*23.)))+.037*exp(-16.*d);
+        if(front){
+            // Collar grows from below the bark, flaring across its lower face.
+            float rise=smoothstep(.0,.065,d);
+            r*=.19+.81*sqrt(rise);
+            if(d<.15){
+                float contact=gauss(dx/(r+.012))*smoothstep(.0,.045,d);
+                c*=1.-.66*contact*(1.-smoothstep(.074,.15,d));
             }
         }
+        float ao=(.29+.71*smoothstep(.04,.36,d))*(.54+.46*j/count);
+        if(abs(dx)<.275){
+            for(int k=0;k<7;k++){
+                float b=s+float(k)*7.51;
+                if(rnd(b+9.)>base*44.)continue;
+                float start=(.11+.71*rnd(b+4.))*L;
+                float t=d-start,ell=.054+.28*rnd(b+6.);
+                if(t<0.||t>ell+px)continue;
+                float side=sign(rnd(b+8.)-.5);
+                float off=side*(.021+.079*rnd(b+12.))*(1.-exp(-(9.+26.*rnd(b+10.))*t));
+                off+=.019*(noise2(vec2(t*20.,b))-noise2(vec2(0.,b)))+.009*(noise2(vec2(t*63.,b))-noise2(vec2(0.,b)));
+                off+=.47*(path(t,b+3.)-path(d,s)+path(start,s));
+                if(ell>.195){
+                    float a=t-.43*ell;
+                    float e=.052+.059*rnd(b+1.);
+                    float split=side*(.035*(1.-exp(-28.*max(0.,a)))+.32*path(max(0.,a),b));
+                    if(a>=0. && a<e)fibre(c,dx-off-split,a,e,.0019*(1.-.72*a/e),b+6.,ao,light);
+                }
+                fibre(c,dx-off,t,ell,(.002+.0036*rnd(b+19.))*(1.-.78*t/ell),b,ao,light);
+            }
+        }
+        if(d<L)c*=1.-mask*.58*gauss((dx+sign(sun.x)*.89*r)/(r+.006))*smoothstep(.0,.024,L-d);
+        vec3 under=c;
+        fibre(c,dx,d,L,r,s,ao,light);
+        if(front)c=mix(under,c,smoothstep(.0,.048,d));
     }
-    return h;
-}
-vec3 foliage(vec3 c,vec2 p,vec2 base,float angle,float size){
-    vec2 q=mat2(cos(angle),-sin(angle),sin(angle),cos(angle))*(p-base)/size;
-    float t=sat(q.y);
-    float width=.29*pow(max(.0001,sin(PI*t)),.74)*(1.25-.49*t);
-    float d=max(abs(q.x)-width,max(-q.y,q.y-1.));
-    float line=gauss(q.x/.011);
-    float ribs=gauss((fract((q.y-.58*abs(q.x))/.115+.5)-.5)/.065);
-    vec3 blade=mix(vec3(.137,.242,.128),vec3(.33,.438,.228),fbm(q*8.)+.14*sign(q.x));
-    blade+=vec3(.09,.10,.05)*(line+.36*ribs);
-    return mix(c,blade,cover(d*size));
-}
-vec3 banyan(vec2 p){
-    vec3 bg=backdrop(p,vec3(.165,.216,.165),vec3(.72,.735,.565),7.);
-    bg=foliage(bg,p,vec2(.68,.84),1.99,.59);
-    bg=foliage(bg,p,vec2(.82,.91),-1.32,.54);
-    bg=foliage(bg,p,vec2(-.89,.63),2.48,.43);
-    Hit h=fig(p);
-    if(h.id==0.)return bg;
-    if(h.id==1.){
-        float grain=fbm(vec2(p.x*6.5,19.*(p.y-branch(p.x).y)+.31*noise2(p*18.)));
-        float moss=fbm(p*18.)+.38*h.normal.y;
-        vec3 wood=mix(vec3(.249,.208,.163),vec3(.48,.397,.284),grain);
-        wood=mix(wood,vec3(.36,.405,.215),.83*smoothstep(.57,.89,moss));
-        return lit(wood,h.normal,.045,24.);
-    }
-    float t=h.seed;
-    float fibers=fbm(vec2(h.uv.y*7.,p.y*27.));
-    vec3 root=mix(vec3(.26,.144,.090),vec3(.61,.37,.198),fibers);
-    root=mix(root,vec3(.79,.58,.352),smoothstep(.77,.97,t)*.87);
-    float diffuse=.68+.32*smoothstep(.0,.19,t);
-    return lit(root,h.normal,.095,24.)*diffuse;
 }
 void main(){
-    vec2 p=viewport()*1.01;
-    fragColor=vec4(.5*(banyan(p+pixel()*vec2(.25,-.17))+banyan(p-pixel()*vec2(.25,-.17))),1.);
+    px=2./uResolution.y*(uCamMode==1?.405:1.);
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px+(uCamMode==1?vec2(-.29,.095):vec2(0));
+    phase=TAU*fract(uTime/3.);
+    sun=normalize(uLightMode==3?vec3(-.8,.33,-.74):uLightMode==2?vec3(1.,.18,.09):vec3(-.84,.55,.53));
+    vec3 c=grove(p);
+    float light=dap(p);
+    mask=0.;
+    for(int layer=0;layer<2;layer++){
+    bool front=layer==1;
+    if(front)c=wood(c,p);
+    tuft(c,p,-1.18,1.66,7.,21.,light,front);
+    tuft(c,p,-.84,.85,4.,43.,light,front);
+    tuft(c,p,-.30,1.19,9.,56.,light,front);
+    tuft(c,p,.078,.74,3.,88.,light,front);
+    tuft(c,p,.49,1.43,6.,109.,light,front);
+    tuft(c,p,.92,.83,3.,158.,light,front);
+    tuft(c,p,1.20,1.88,6.,211.,light,front);
+    }
+    c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.454545));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

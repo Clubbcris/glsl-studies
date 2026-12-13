@@ -4,6 +4,8 @@
 precision highp float;
 precision highp int;
 uniform vec2 uResolution;
+uniform float uTime, uOpen;
+uniform int uCamMode,uLightMode;
 out vec4 fragColor;
 
 float hash2(vec2 cell) {
@@ -26,32 +28,6 @@ float cloud(vec2 p) {
 
 mat2 rot(float a) { return mat2(cos(a),sin(a),-sin(a),cos(a)); }
 
-float cover(float distanceToEdge) {
-    float aa=max(fwidth(distanceToEdge)*.65,.0001);
-    return 1.-smoothstep(-aa,aa,distanceToEdge);
-}
-
-vec2 pulpMat(vec2 uv){
-    float height=0.,occlusion=0.;
-    for(int sheet=0;sheet<3;sheet++){
-        vec2 q=rot(.29+1.08*float(sheet))*uv*vec2(54.,116.)+float(sheet)*15.37;
-        vec2 cell=floor(q),f=fract(q)-.5;
-        for(int j=-1;j<=1;j++){
-            vec2 id=cell+vec2(j,0);
-            float seed=hash2(id+vec2(19.,37.));
-            vec2 offset=vec2(.37*(seed-.5),.70*(hash2(id+81.)-.5));
-            vec2 t=f-vec2(j,0)-offset;
-            float s=clamp(t.x/(.33+.53*seed),-1.,1.);
-            float dy=t.y-s*(hash2(id+9.)-.5)*.45-.075*sin(3.*s+seed*5.);
-            float radius=(.08+.11*seed)*sqrt(max(0.,1.-s*s));
-            float ribbon=clamp(1.-abs(dy)/max(.005,radius),0.,1.);
-            height+=ribbon*(.15+.20*seed);
-            occlusion+=exp(-pow(abs((dy+.13)/.085),2.))*(1.-s*s)*.14;
-        }
-    }
-    return vec2(height,occlusion);
-}
-
 vec2 frame() {
     return (2.*gl_FragCoord.xy-uResolution.xy)/min(uResolution.y,uResolution.x*.9);
 }
@@ -64,20 +40,25 @@ vec2 bezier(vec2 a,vec2 b,vec2 c,vec2 d,float t){
     return mix(mix(e,f,t),mix(f,g,t),t);
 }
 float stroke(vec2 p,vec2 a,vec2 b,vec2 c,vec2 d,float wa,float wb){
-    float best=6.;vec2 start=a;
+    float best=6.,metric=.62;vec2 start=a;
     // Work in the nib frame; its round cross-section maps to a slanted ellipse on paper.
     mat2 twist=rot(-.39);
     vec2 scale=vec2(1.0,2.54);
-    for(int j=1;j<=10;j++){
-        float t=float(j)*.1;
+    for(int j=1;j<=24;j++){
+        float t=float(j)/24.;
         vec2 finish=bezier(a,b,c,d,t);
         vec2 v=(twist*(finish-start))*scale,q=(twist*(p-start))*scale;
         float u=clamp(dot(v,q)/max(.000001,dot(v,v)),0.,1.);
-        float w=mix(wa,wb,t-.1+.1*u);
-        best=min(best,(length(q-u*v)-w)*.72);
+        float w=mix(wa,wb,t+(u-1.)/24.);
+        // Convert ellipse-space gaps to paper units in the boundary layer.
+        vec2 r=q-u*v;
+        float l=length(r);
+        float gap=l-w;
+        float conversion=max(l,.00001)/max(length(r*scale),.00001);
+        if(gap<best){best=gap;metric=conversion;}
         start=finish;
     }
-    return best;
+    return best*mix(metric,.62,smoothstep(.03,.085,abs(best)));
 }
 float mark(vec2 p){
     float d=stroke(p,vec2(.69,-.411),vec2(.58,-.63),vec2(.412,-.649),vec2(.268,-.418),.034,.102);
@@ -89,42 +70,104 @@ float mark(vec2 p){
     d=min(d,stroke(p,vec2(.348,-.207),vec2(.525,.087),vec2(.509,.193),vec2(.678,.163),.041,.058));
     return d;
 }
-float mount(float d){return -.014*(1.-smoothstep(-.007,.019,d))+.0017*exp(-pow(abs((d-.021)/.011),2.));}
-void main(){
-    vec2 film=frame();vec2 uv=rot(-.14)*(film*vec2(.84,.94)+vec2(.070,.014));
-    uv.x-=.10*uv.y;
-    vec2 viewTilt=vec2(.23,-.65);
-    vec2 p=uv;float d=0.;
-    for(int k=0;k<3;k++){
-        d=mark(p);
-        p=uv+viewTilt*mount(d);
+// Cotton stock. Each tapered fibre contributes a crown and a transverse slope.
+vec3 strands(vec2 p,float a,float freq,float px){
+    mat2 basis=rot(a);
+    vec2 q=(basis*p)*vec2(freq,8.*freq);
+    vec2 cell=floor(q);
+    vec3 sum=vec3(0);
+    for(int i=-1;i<=1;i++){
+        vec2 id=cell+vec2(i,0);
+        float seed=hash2(id);
+        vec2 v=q-id-vec2(.5,.5)-.39*(vec2(seed,hash2(id+42.))-.5);
+        float x=v.x/(.47+.30*seed);
+        float y=v.y-.085*sin(x*3.+seed*7.)-.07*x;
+        float w=.064+.081*hash2(id-71.)+min(.1,px*freq*1.6);
+        float z=y/w;
+        float f=max(0.,1.-x*x)*exp(-z*z*2.);
+        sum+=vec3(f,(vec2(0.,1.)*basis)*z*f);
     }
-    d=mark(p);
-    vec2 fiber=pulpMat(p*1.06);
-    float tooth=cloud(p*83.),speck=noise2(p*336.);
-    float edge=d+.0035*(speck-.5)+.0047*(tooth-.5);
-    float inked=cover(edge);
-    float pressure=1.-smoothstep(-.015,.028,d);
-    float meniscus=exp(-pow(abs((edge+.004)/(.0078+.003*tooth)),2.));
-    float dry=exp(-pow(abs((edge+.018)/.0075),2.));
-    float deposit=(.57+.27*tooth+.26*meniscus-.14*dry);
-    float miss=smoothstep(.59,.93,fiber.x+.29*tooth)*smoothstep(-.004,.033,-edge);
-    float coat=inked*(1.-.91*miss);
-    float relief=mount(d)+.00094*tooth+.00115*fiber.x*(1.-.76*pressure)
-                 +inked*(.0015*deposit+.0018*meniscus);
-    vec2 dx=dFdx(p),dy=dFdy(p);
-    float det=dx.x*dy.y-dx.y*dy.x;
-    vec2 grad=vec2(dFdx(relief)*dy.y-dFdy(relief)*dx.y,dx.x*dFdy(relief)-dy.x*dFdx(relief))/max(.00000001,det);
-    vec3 n=normalize(vec3(-grad,1)),light=normalize(vec3(-.79,.40,.49));
-    vec3 linen=mix(vec3(.698,.602,.453),vec3(.91,.829,.675),.54+.34*cloud(p*7.));
-    linen*=.96+.054*fiber.x-.07*fiber.y;
-    vec3 pigment=exp(-deposit*vec3(1.8,5.1,4.8));
-    pigment=mix(pigment,vec3(.078,.011,.013),meniscus*.81);
-    pigment+=.074*dry*vec3(.82,.23,.10);
-    vec3 albedo=mix(linen,pigment,coat);
-    float cavity=1.-.20*pressure*(1.-smoothstep(-.027,.012,d));
-    vec3 c=albedo*(.40*cavity+.86*max(0.,dot(n,light)));
-    vec3 halfV=normalize(light+normalize(vec3(viewTilt,1.)));
-    c+=coat*.031*pow(max(0.,dot(n,halfV)),21.)*(.52+meniscus);
-    fragColor=vec4(pow(c/(.89+.20*c),vec3(.4545)),1);
+    return sum;
+}
+float bell(float x){return exp(-x*x);}
+float profile(float d){
+    return -.012*(1.-smoothstep(-.006,.017,d))+.00125*bell((d-.020)/.010);
+}
+// ACES fit by Krzysztof Narkowicz
+vec3 displayRGB(vec3 x){
+    return pow(clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.),vec3(.454545));
+}
+void main(){
+    bool macro=uCamMode==1;
+    vec2 uv=rot(-.19)*(frame()*vec2(.79,.93)*(macro?.39:1.))+
+            (macro?vec2(-.136,.123):vec2(.116,-.008));
+    float px=length(dFdx(uv));
+    vec2 tilt=rot(-.19)*vec2(0.,-.535);
+    vec2 p=uv;
+    for(int i=0;i<4;i++){
+        float d0=mark(p);
+        p=mix(p,uv+tilt*profile(d0),.84);
+    }
+    float d=mark(p);
+    vec2 gx=dFdx(p),gy=dFdy(p);
+    mat2 J=mat2(gy.y,-gy.x,-gx.y,gx.x)/(gx.x*gy.y-gx.y*gy.x);
+    vec2 outward=J*vec2(dFdx(d),dFdy(d));
+    outward/=max(1.,length(outward));
+    float formation=cloud(p*8.);
+    float tooth=cloud(p*69.);
+    float grain=noise2(p*354.);
+    float fleck=noise2(p*728.);
+    vec3 fiber=vec3(0);
+    for(int i=0;i<7;i++){
+        float k=float(i);
+        fiber+=strands(p+13.17*k,k*1.367+.14,27.+k*6.,px);
+    }
+    // Longer loose ends are pressed flush inside the die footprint.
+    vec3 ends=vec3(0);
+    for(int i=0;i<5;i++){
+        float k=float(i);
+        ends+=strands(p+4.4*k,k*1.90+.7,15.+k*2.,px);
+    }
+    fiber+=ends;
+    float rough=tooth-.5+.48*(grain-.5)+.29*(fleck-.5);
+    float edge=d+.0022*(tooth-.5)+.00078*(grain-.5)+.00048*(fiber.x-.68)-.0012;
+    float ink=1.-smoothstep(-px*.69,px*.69,edge);
+    float compact=1.-smoothstep(-.004,.016,d);
+    float bead=bell((edge+.0026)/(.0033+.002*tooth));
+    float drain=bell((edge+.011)/.005);
+    float depth=profile(d+.00086*(tooth-.5));
+    float lift=.0011*bead*ink;
+    float pulp=.0021*tooth+.00045*grain+.00015*fleck;
+    float h=depth+lift+(pulp-.0015)*(1.-.73*compact);
+    vec2 grad=J*vec2(dFdx(h),dFdy(h))-.225*fiber.yz*(1.-.74*compact);
+    vec3 N=normalize(vec3(-grad,1));
+    float phase=6.2831853*fract(uTime/3.);
+    float angle=phase+.23;
+    float elevation=.57+.18*cos(phase+.7);
+    if(uLightMode==2)elevation=.19;
+    if(uLightMode==3)angle=1.54+.5*sin(phase);
+    vec2 axis=vec2(cos(angle),sin(angle));
+    vec3 ray=vec3(2.9*axis-p,2.9*elevation);
+    vec3 L=normalize(ray);
+    vec3 V=normalize(vec3(tilt,1));
+    vec3 H=normalize(L+V);
+    float nl=dot(N,L);
+    float incidence=.5*(nl+sqrt(nl*nl+.045));
+    float horizon=max(0.,dot(outward,L.xy))*.013/max(.013,.019-d);
+    float shadow=mix(1.,smoothstep(-.21,.21,L.z-horizon),1.-smoothstep(-.005,.014,d));
+    float ao=1.-.42*bell((d-.001)/.012)-.09*compact;
+    float falloff=clamp(11./dot(ray,ray),.34,1.78);
+    float light=.184*ao+1.16*incidence*shadow*falloff;
+    vec3 paper=vec3(1.,.858,.668)*(.93+.23*(formation-.5)+.17*rough+.047*fiber.x+.071*ends.x);
+    float density=.78+.23*rough+.22*(formation-.5)+.36*bead-.10*drain;
+    vec3 pigment=exp(-density*vec3(2.63,6.32,5.57));
+    float skip=smoothstep(.24,.61,-rough+.12*(.4-fiber.x))*smoothstep(.004,.028,-edge);
+    vec3 color=mix(paper,pigment,ink*(1.-.117*skip))*light;
+    color+=ink*vec3(.008,.003,.0035)*ao;
+    float gloss=pow(max(0.,dot(N,H)),27.);
+    color+=ink*shadow*falloff*(.068+.18*bead)*gloss;
+    if(uLightMode==3)color+=paper*(1.-ink)*(.26-.26*formation);
+    color=displayRGB(color);
+    if(uLightMode==1)color=vec3(dot(color,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(color,1);
 }

@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-ceramics-lib-12-crystalline-zinc-silicate-glaze-fans
 // Study 12: Crystalline Zinc Silicate Glaze Fans (Willemite Macro-Crystalline Porcelain)
 // Slender wheel-thrown porcelain bud vase standing in an unglazed alumina-washed
 // kiln catch saucer with a glassy pooled glaze runoff moat. Radiating acicular
@@ -82,86 +83,60 @@ float fbm2(vec2 p) {
     return s;
 }
 
-// Slow specimen turntable angle so anisotropic crystal shimmer sweeps across fans
-float vaseYaw() {
-    return TAU * fract((uTime - 1.2) / 3.0);
-}
 
-// Graceful high-shouldered crystalline porcelain bottle profile r(y)
-float vaseOuterRadius(float y) {
-    float t = clamp((y - 0.11) / 1.32, 0.0, 1.0);
-    // Slender foot -> swelling high shoulder -> narrow graceful neck -> subtle flared lip
-    float r = 0.205;
-    // Full belly & high shoulder peaking around t = 0.52
-    r += 0.275 * sin(PI * pow(t, 0.82)) * smoothstep(0.0, 0.22, t);
-    // High-shoulder fullness boost
-    r += 0.068 * exp(-sq((t - 0.58) / 0.22));
-    // Slender waist & neck taper
-    r -= 0.095 * exp(-sq((t - 0.86) / 0.12));
-    // Delicate rolled porcelain lip at top
-    r += 0.036 * smoothstep(0.88, 1.0, t);
-    // Pedestal glaze-runoff swell right near the foot
-    r += 0.018 * exp(-sq((t - 0.04) / 0.06));
-    return r;
-}
+float yaw(){return .51*sin(TAU*(fract(uTime/3.)-.4));}
+float profile(float y){
+ y=clamp(y,.066,1.49); float t;
+ t=(y-0.0660000)/0.0740000; if(y<=0.1400000)return 0.2010000+t*(0.0000000+t*(0.0062400+t*0.0017600));
+ t=(y-0.1400000)/0.1600000; if(y<=0.3000000)return 0.2090000+t*(0.0384000+t*(0.0594000+t*-0.0188000));
+ t=(y-0.3000000)/0.3400000; if(y<=0.6400000)return 0.2880000+t*(0.2142000+t*(0.0685000+t*-0.0757000));
+ t=(y-0.6400000)/0.1950000; if(y<=0.8350000)return 0.4950000+t*(0.0711750+t*(-0.0253500+t*-0.0068250));
+ t=(y-0.8350000)/0.2450000; if(y<=1.0800000)return 0.5340000+t*(0.0000000+t*(-0.0773000+t*-0.0187000));
+ t=(y-1.0800000)/0.2400000; if(y<=1.3200000)return 0.4380000+t*(-0.2064000+t*(-0.3354000+t*0.2588000));
+ t=(y-1.3200000)/0.1000000; if(y<=1.4200000)return 0.1550000+t*(-0.0420000+t*(0.0370000+t*-0.0080000));
+ t=(y-1.4200000)/0.0700000; if(y<=1.4900000)return 0.1420000+t*(0.0056000+t*(0.0203000+t*-0.0119000));
+return .156;}
+float meridian(float y){
+ if(y<0.1210000)return 0.0000000+(y-0.0660000)*1.0039931;
+ if(y<0.1760000)return 0.0552196+(y-0.1210000)*1.0397682;
+ if(y<0.2310000)return 0.1124069+(y-0.1760000)*1.1081562;
+ if(y<0.2860000)return 0.1733555+(y-0.2310000)*1.1628049;
+ if(y<0.3410000)return 0.2373097+(y-0.2860000)*1.1900555;
+ if(y<0.3960000)return 0.3027628+(y-0.3410000)*1.2107796;
+ if(y<0.4510000)return 0.3693557+(y-0.3960000)*1.2131261;
+ if(y<0.5060000)return 0.4360776+(y-0.4510000)*1.1960164;
+ if(y<0.5610000)return 0.5018585+(y-0.5060000)*1.1613829;
+ if(y<0.6160000)return 0.5657346+(y-0.5610000)*1.1138145;
+ if(y<0.6710000)return 0.6269944+(y-0.6160000)*1.0655119;
+ if(y<0.7260000)return 0.6855975+(y-0.6710000)*1.0379262;
+ if(y<0.7810000)return 0.7426835+(y-0.7260000)*1.0160755;
+ if(y<0.8360000)return 0.7985676+(y-0.7810000)*1.0025153;
+ if(y<0.8910000)return 0.8537060+(y-0.8360000)*1.0039694;
+ if(y<0.9460000)return 0.9089243+(y-0.8910000)*1.0302039;
+ if(y<1.0010000)return 0.9655855+(y-0.9460000)*1.0901563;
+ if(y<1.0560000)return 1.0255441+(y-1.0010000)*1.1896697;
+ if(y<1.1110000)return 1.0909759+(y-1.0560000)*1.3678238;
+ if(y<1.1660000)return 1.1662062+(y-1.1110000)*1.6686653;
+ if(y<1.2210000)return 1.2579828+(y-1.1660000)*1.7566109;
+ if(y<1.2760000)return 1.3545964+(y-1.2210000)*1.5742715;
+ if(y<1.3310000)return 1.4411813+(y-1.2760000)*1.2058782;
+ if(y<1.3860000)return 1.5075046+(y-1.3310000)*1.0191986;
+ if(y<1.4410000)return 1.5635606+(y-1.3860000)*1.0051883;
+ if(y<1.4900000)return 1.6188459+(y-1.4410000)*1.0243585;
+return 1.6690395;}
 
-// ---------------------------------------------------------------------------
-// Scene SDF
-// Returns vec2(dist, matId):
-//   1.0 = crystalline glazed porcelain vase
-//   2.0 = unglazed refractory kiln catch saucer
-//   3.0 = pooled glassy glaze runoff moat inside catch saucer
-// ---------------------------------------------------------------------------
-vec2 mapScene(vec3 p) {
-    vec3 pv = p;
-    pv.xz = rot2(vaseYaw()) * pv.xz;
-
-    float r = length(pv.xz);
-    float theta = atan(pv.z, pv.x);
-
-    // 1. Porcelain Vase (y in [0.11, 1.43])
-    float yClamped = clamp(pv.y, 0.11, 1.43);
-    float rOut = vaseOuterRadius(yClamped);
-
-    // Subtle organic fluid glaze thickness beads pooling around lower waist & dripping into catch saucer
-    float dripWave = 0.016 * sin(theta * 6.0 + 0.6) + 0.010 * sin(theta * 11.0 - 1.1);
-    float dripBead = exp(-sq((pv.y - 0.19 - dripWave) / 0.048)) * 0.018 * (0.55 + 0.45 * sin(theta * 6.0 + 0.6));
-    float rSurf = rOut + dripBead;
-
-    // Outer solid profile + top/bottom caps
-    float dOuter = r - rSurf;
-    float dTop = pv.y - 1.43;
-    float dBot = 0.105 - pv.y;
-    float dVase = smax(dOuter, smax(dTop, dBot, 0.018), 0.016);
-
-    // Hollow porcelain mouth opening (carves interior from y = 1.43 downward)
-    float rIn = max(0.05, rOut - 0.036);
-    float dCavity = smax(r - rIn, 0.30 - pv.y, 0.025);
-    dVase = smax(dVase, -dCavity, 0.014);
-
-    // 2. Wider Unglazed Kiln Catch Saucer (y in [0.0, 0.135], outer radius ~0.52)
-    // Clearly exposes the gleaming glassy cobalt-amber runoff glaze puddle moat!
-    float saucY = clamp(p.y, 0.0, 0.135);
-    float saucOuterR = 0.465 + 0.068 * smoothstep(0.0, 0.135, saucY);
-    float dSaucOuter = smax(r - saucOuterR, smax(p.y - 0.135, -p.y, 0.008), 0.012);
-    // Wide shallow moat inside catch saucer
-    float dishFloor = 0.050 + 0.14 * sq(r / 0.50);
-    float dDishCav = smax(r - (saucOuterR - 0.042), dishFloor - p.y, 0.016);
-    float dSaucer = smax(dSaucOuter, -dDishCav, 0.009);
-
-    // 3. Thick Glassy Glaze Runoff Puddle pooled inside the catch saucer moat
-    float poolY = 0.108 + 0.006 * sin(theta * 6.0 + 0.6) + 0.012 * exp(-sq((r - 0.23) / 0.065));
-    float dPool = smax(r - 0.468, smax(p.y - poolY, 0.045 - p.y, 0.01), 0.010);
-    dPool = smax(dPool, -(r - 0.195), 0.014);
-
-    // Combine with smooth vitreous meniscus where vase drips fuse into the glassy catch pool
-    float dGlazeVase = smin(dVase, dPool, 0.028);
-
-    if (dSaucer < dGlazeVase) {
-        return vec2(dSaucer, 2.0);
-    }
-    float matId = (p.y < 0.135 && r > 0.230) ? 3.0 : 1.0;
-    return vec2(dGlazeVase, matId);
+vec2 mapScene(vec3 p){
+ float r=length(p.xz),y=p.y;
+ float wall=r-profile(y);
+ float bottle=smax(wall,max(.066-y,y-1.49),.022);
+ bottle=smax(bottle,-smax(wall+.035,.148-y,.035),.021);
+ float dish=smax(r-.536-.67*y,max(-y,y-.146),.024);
+ dish=smax(dish,-smax(r-.454-.93*y,.066-y,.054),.019);
+ float meniscus=.098+.023*exp(-max(0.,r-.21)*41.)+.014*exp(-max(0.,.544-r)*60.);
+ float pool=max(y-meniscus,max(.066-y,r-.56));
+ float body=smin(bottle,pool,.022);
+ if(dish<body)return vec2(dish,2.);
+ return vec2(body,y<.128&&r>.219?3.:1.);
 }
 
 float mapDist(vec3 p) {
@@ -180,10 +155,10 @@ vec3 calcNormal(vec3 p) {
 }
 
 vec2 traceScene(vec3 ro, vec3 rd, float tMax) {
-    float t = 0.04;
+    float t = max(.04,ro.z-.65);
     float tPrev = t;
-    const float hitEps = 0.00045;
-    for (int i = 0; i < 120; i++) {
+    const float hitEps = 0.00014;
+    for (int i = 0; i < 170; i++) {
         if (t > tMax) break;
         vec2 h = mapScene(ro + rd * t);
         if (h.x < hitEps) {
@@ -200,7 +175,7 @@ vec2 traceScene(vec3 ro, vec3 rd, float tMax) {
             return vec2(t, h.y);
         }
         tPrev = t;
-        t += clamp(h.x * 0.72, 0.0002, 0.22);
+        t += clamp(h.x * 0.49, 0.00006, 0.22);
     }
     return vec2(-1.0, 0.0);
 }
@@ -211,8 +186,8 @@ float calcShadow(vec3 ro, vec3 rd) {
     for (int i = 0; i < 42; i++) {
         float h = mapDist(ro + rd * t);
         if (h < 0.0004) return 0.0;
-        res = min(res, 12.0 * h / t);
-        t += max(h * 0.78, 0.014);
+        res = min(res, 4.0 * h / t);
+        t += max(h * 0.51, 0.009);
         if (t > 6.5) break;
     }
     return clamp(res, 0.0, 1.0);
@@ -231,439 +206,160 @@ float calcAO(vec3 p, vec3 n) {
 }
 
 // ---------------------------------------------------------------------------
-// Radiating Zinc-Silicate (Willemite) Crystal Fan Field
-// Periodic cylindrical surface grid with exact Voronoi impingement walls,
-// radiating acicular needle fibers, concentric kiln-hold thermal rings,
-// and radial needle orientation vector for anisotropic chatoyancy!
-// ---------------------------------------------------------------------------
-struct CrystalSample {
-    float mask;         // 0 = glassy matrix, 1 = willemite crystal fan
-    float radialNorm;   // 0 at nucleation core -> 1 at scalloped growth front
-    float needles;      // high-frequency acicular radial crystal blade pattern
-    float holdRing;     // concentric thermal-hold banding
-    float impingeEdge;  // crisp collision seam between neighboring crystal fans
-    float seedTone;     // crystal chemistry tint variation (0..1)
-    vec2  radDirUV;     // unit radial vector pointing away from crystal seed in UV space
-};
 
-CrystalSample evalWillemiteLayer(vec2 uv, float cols, float seedSalt, float growthScale) {
-    // uv.x is in [0, cols) periodically wrapped; uv.y is scaled height
-    vec2 idBase = floor(uv);
-    vec2 fBase = uv - idBase;
-
-    // Pass 1: find nearest & second-nearest crystal nucleation sites (3x3 wrapped)
-    float d1 = 1e5;
-    float d2 = 1e5;
-    vec2 bestVec = vec2(0.0);
-    vec2 bestCell = vec2(0.0);
-    float bestWeight = 1.0;
-
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            vec2 g = vec2(float(i), float(j));
-            vec2 cid = idBase + g;
-            // Wrap x periodically so there is zero theta seam on the vase
-            float wx = mod(cid.x + cols * 8.0, cols);
-            vec2 key = vec2(wx, cid.y) + vec2(seedSalt, seedSalt * 1.7);
-            vec2 rnd = hash22(key);
-            float seedActive = hash12(key + vec2(19.3, 41.7));
-
-            // Keep ~76% of cells active so open glassy cobalt-teal matrix pools breathe between fans
-            if (seedActive < 0.24) continue;
-
-            vec2 site = g + 0.16 + 0.68 * rnd;
-            vec2 v = fBase - site; // vector from crystal nucleus to sample point
-            float r = length(v);
-            float weight = 0.80 + 0.42 * hash12(key + vec2(5.1, 13.7));
-            float dw = r / weight;
-
-            if (dw < d1) {
-                d2 = d1;
-                d1 = dw;
-                bestVec = v;
-                bestCell = key;
-                bestWeight = weight;
-            } else if (dw < d2) {
-                d2 = dw;
-            }
-        }
-    }
-
-    CrystalSample cs;
-    cs.mask = 0.0;
-    cs.radialNorm = 1.0;
-    cs.needles = 0.0;
-    cs.holdRing = 0.0;
-    cs.impingeEdge = 0.0;
-    cs.seedTone = 0.5;
-    cs.radDirUV = vec2(1.0, 0.0);
-
-    if (d1 > 50.0) return cs;
-
-    float r = length(bestVec);
-    float ang = atan(bestVec.y, bestVec.x);
-    float orient = hash12(bestCell + vec2(3.7, 9.1)) * TAU;
-    float aRel = ang - orient;
-
-    float fanType = hash12(bestCell + vec2(27.4, 2.9));
-    float lobes = floor(5.0 + 5.0 * hash12(bestCell + vec2(11.8, 31.2)));
-
-    // Authentic willemite (Zn2SiO4) macro-crystal habit:
-    // Smooth overlapping circular spherulites & sweeping broad twin-fan sheaves (NOT starfish!)
-    float angularEnv;
-    if (fanType > 0.56) {
-        // Broad twin opposing butterfly/bow-tie willemite crystal fans (circular-arc rims!)
-        float twin = abs(cos(aRel));
-        angularEnv = mix(0.32, 1.05, smoothstep(0.12, 0.72, twin));
-        // Subtle terraced crystal growth steps along sector edges
-        angularEnv *= 0.94 + 0.06 * cos(aRel * 4.0 + orient);
-    } else {
-        // True circular-arc spherulite rosette with subtle natural polycrystalline facets
-        float facetStep = floor((aRel + PI) / TAU * (10.0 + lobes)) * 1.37;
-        float facetVar = hash12(bestCell + vec2(facetStep, 5.1));
-        angularEnv = 0.90 + 0.10 * facetVar + 0.04 * cos(aRel * 3.0 + orient);
-    }
-
-    // Crisp radial acicular needle bundles & polycrystalline wedge sectors
-    float sectorId = floor((aRel + PI) / TAU * 32.0);
-    float sectorTilt = hash12(bestCell + vec2(sectorId * 1.7, 9.3));
-    float needleA = 0.5 + 0.5 * sin(aRel * 54.0 + 0.9 * sin(aRel * 11.0 + orient));
-    float needleB = 0.5 + 0.5 * sin(aRel * 124.0 + orient * 2.3);
-    float needleC = 0.5 + 0.5 * sin(aRel * 240.0 + r * 7.0);
-    float needles = 0.34 * sectorTilt + 0.30 * needleA + 0.22 * needleB + 0.14 * needleC;
-
-    float maxR = (0.50 + 0.13 * sat(uOpen)) * growthScale * bestWeight * angularEnv;
-    maxR += (needles - 0.5) * 0.020 * bestWeight;
-
-    // Sharp Voronoi impingement wall where neighboring growing crystal fans collide
-    float impingeGap = (d2 - d1) * bestWeight;
-    float impingeCut = smoothstep(0.006, 0.032, impingeGap);
-    float impingeEdge = smoothstep(0.048, 0.006, impingeGap);
-
-    float rn = r / max(maxR, 1e-4);
-    float outerMask = smoothstep(1.015, 0.955, rn);
-    float mask = outerMask * impingeCut;
-
-    // Sharp concentric thermal-hold growth rings + bright nucleation seed halo!
-    float seedCore = exp(-sq(rn / 0.095));
-    float ring1 = exp(-sq((rn - 0.30) / 0.048));
-    float ring2 = exp(-sq((rn - 0.63) / 0.056));
-    float rimRing = exp(-sq((rn - 0.91) / 0.040));
-    float holdRing = sat(0.40 * seedCore + 0.72 * ring1 + 0.98 * ring2 + 1.0 * rimRing);
-
-    cs.mask = mask;
-    cs.radialNorm = sat(rn);
-    cs.needles = needles;
-    cs.holdRing = holdRing;
-    cs.impingeEdge = impingeEdge * outerMask;
-    cs.seedTone = hash12(bestCell + vec2(43.2, 17.6));
-    cs.radDirUV = (r > 1e-5) ? (bestVec / r) : vec2(1.0, 0.0);
-    return cs;
+vec3 light(){
+ if(uLightMode==2)return normalize(vec3(1.,.28,.13));
+ if(uLightMode==3)return normalize(vec3(-.45,.76,-1.));
+ return normalize(vec3(-.83,.91,.72));
 }
-
-// ---------------------------------------------------------------------------
-// Lighting & Anisotropic GGX / Ward Crystal Reflection
-// ---------------------------------------------------------------------------
-vec3 getKeyDir(int lightMode, vec3 p) {
-    if (lightMode == 2) {
-        return safeNorm(vec3(3.6, 1.05, 0.35) - p * 0.12);
-    } else if (lightMode == 3) {
-        return safeNorm(vec3(-0.9, 1.9, -3.5) - p * 0.12);
-    } else if (lightMode == 1) {
-        return safeNorm(vec3(-2.0, 2.55, 2.3) - p * 0.12);
-    }
-    return safeNorm(vec3(-2.05, 2.45, 2.35) - p * 0.12);
+vec3 shadeBench(vec3 p,vec3 l,vec3 rd,int mode){
+ float r=length(p.xz);
+ float occlusion=.12+.88*smoothstep(.53,.89,r);
+ float cone=exp(-.28*sq(p.x+.89)-.19*sq(p.z+.17));
+ float grain=fbm2(p.xz*8.)+.45*vnoise2(p.xz*197.);
+ float vis=r>4.?1.:calcShadow(p,l);grain=mix(grain,.7,smoothstep(2.,5.,r));
+ return vec3(.076,.072,.066)*(.76+.34*grain)*(.23+cone*1.46)*occlusion*(.25+.75*vis)+vec3(.005,.006,.008);
 }
-
-vec3 studioEnv(vec3 rd, float rough, int lightMode) {
-    float h = sat(rd.y * 0.5 + 0.5);
-    vec3 base = (lightMode == 1)
-        ? mix(vec3(0.08), vec3(0.22), h)
-        : mix(vec3(0.055, 0.068, 0.085), vec3(0.18, 0.21, 0.25), h);
-
-    // Tall razor-crisp vertical studio softbox strips positioned to sweep vividly across BOTH Hero & Macro shoulders!
-    float stripL = smoothstep(0.89, 0.985, dot(normalize(vec3(rd.x, rd.y * 0.24, rd.z)), normalize(vec3(-0.42, 0.24, 0.87))))
-                 * smoothstep(-0.10, 0.18, rd.y) * smoothstep(0.94, 0.60, rd.y);
-    float stripR = smoothstep(0.91, 0.990, dot(normalize(vec3(rd.x, rd.y * 0.28, rd.z)), normalize(vec3(0.66, 0.18, 0.73))))
-                 * smoothstep(-0.10, 0.20, rd.y) * smoothstep(0.90, 0.56, rd.y);
-    vec3 l1 = normalize(vec3(-0.46, 0.44, 0.77));
-    float s1 = pow(max(dot(rd, l1), 0.0), mix(145.0, 6.0, rough));
-    vec3 l2 = normalize(vec3(0.66, 0.36, 0.66));
-    float s2 = pow(max(dot(rd, l2), 0.0), mix(92.0, 5.0, rough));
-    vec3 l3 = normalize(vec3(-0.10, 0.68, -0.72));
-    float s3 = pow(max(dot(rd, l3), 0.0), mix(42.0, 4.0, rough));
-
-    float sharpBoost = smoothstep(0.24, 0.03, rough);
-    if (lightMode == 1) {
-        base += vec3(1.45) * (s1 + stripL * 1.95 * sharpBoost) + vec3(0.75) * (s2 + stripR * 1.25 * sharpBoost) + vec3(0.35) * s3;
-    } else if (lightMode == 3) {
-        base += vec3(0.34, 0.40, 0.50) * (s1 + stripL * 0.75 * sharpBoost) + vec3(0.36, 0.44, 0.56) * (s2 + stripR * 0.65 * sharpBoost) + vec3(2.05, 1.80, 1.48) * s3;
-    } else {
-        base += vec3(1.58, 1.52, 1.44) * (s1 + stripL * 2.25 * sharpBoost) + vec3(0.72, 0.84, 1.02) * (s2 + stripR * 1.45 * sharpBoost) + vec3(0.44, 0.50, 0.60) * s3;
-    }
-    return base;
+// Random widths and reflectances within a hierarchy of radial sheaves.
+float melt(vec3 q){
+ float k=floor(q.y);
+ return mix(vnoise2(q.xz+17.*k),vnoise2(q.xz+17.*(k+1.)),smoothstep(0.,1.,fract(q.y)));
 }
-
-float ggxIso(vec3 N, vec3 V, vec3 L, float rough) {
-    vec3 H = safeNorm(V + L);
-    float NoH = max(dot(N, H), 0.0);
-    float NoV = max(dot(N, V), 1e-4);
-    float NoL = max(dot(N, L), 1e-4);
-    float a = max(rough * rough, 0.002);
-    float a2 = a * a;
-    float denom = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / max(PI * denom * denom, 1e-5);
-    float k = sq(rough + 1.0) * 0.125;
-    float Gv = NoV / (NoV * (1.0 - k) + k);
-    float Gl = NoL / (NoL * (1.0 - k) + k);
-    return (D * Gv * Gl) / max(4.0 * NoV * NoL, 1e-4);
+float stalk(vec2 d,float f,float seed){
+ return vnoise2(d*f+seed);
 }
-
-// Anisotropic GGX specular aligned to radial willemite needles (ax along needle, ay across needle)
-float ggxAniso(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, float ax, float ay) {
-    vec3 H = safeNorm(V + L);
-    float NoH = max(dot(N, H), 0.0);
-    float NoV = max(dot(N, V), 1e-4);
-    float NoL = max(dot(N, L), 1e-4);
-    float ToH = dot(T, H);
-    float BoH = dot(B, H);
-    float d = sq(ToH / ax) + sq(BoH / ay) + sq(NoH);
-    float D = 1.0 / max(PI * ax * ay * d * d, 1e-5);
-    float G = min(1.0, min(2.0 * NoH * NoV / max(dot(V, H), 1e-4), 2.0 * NoH * NoL / max(dot(V, H), 1e-4)));
-    return (D * G) / max(4.0 * NoV * NoL, 1e-4);
+struct Fan{float age;float nextAge;vec2 ray;float tone;float fiber;float fracture;};
+Fan growth(vec2 uv,float radius,float layer,float px){
+ Fan fan=Fan(3.,3.,vec2(.001),.5,.5,0.);
+ float count=layer<.5?10.:23.;
+ vec2 grid=vec2(count/TAU,count/3.17);
+ vec2 q=uv*grid;
+ for(int y=-1;y<=1;y++)for(int x=-2;x<=2;x++){
+    vec2 id=floor(q)+vec2(x,y);
+    vec2 key=vec2(mod(id.x,count),id.y)+vec2(14.2,3.1)+layer*27.;
+    vec2 site=(id+.08+.84*hash22(key))/grid;
+    float seed=hash12(key+47.);
+    if(seed<.22)continue;
+    vec2 v=uv-site;
+    v.x*=max(.29,radius);
+    float len=length(v);
+    float size=(.048+.179*hash12(key+31.))*(10./count);
+    if(len>size*1.38)continue;
+    vec2 d=v/max(len,.00001);
+    float opening=hash12(key+12.);
+    float twin=abs(dot(d,rot2(seed*TAU)[0]));
+    float env=mix(1.,.19+.81*smoothstep(.23,.64,twin),smoothstep(.37,.74,opening));
+    float branch=stalk(d,8.,seed*119.);
+    float tuft=stalk(d,29.,seed*34.);
+    float fiber=mix(stalk(d,93.,seed*61.),.5,smoothstep(.45,1.65,px*93./max(len,.001)));
+    float reach=(.86+.19*branch+.077*tuft+.038*fiber)*env;
+    float age=len/(size*reach);
+    if(age<fan.age){
+      fan.nextAge=fan.age;fan.age=age;fan.ray=d;fan.tone=seed;
+      fan.fiber=.35*branch+.35*tuft+.30*fiber;
+      fan.fracture=reach;
+    }else fan.nextAge=min(fan.nextAge,age);
+ }
+ return fan;
 }
-
-// Studio Bench
-vec3 shadeBench(vec3 p, vec3 keyDir, vec3 rd, int lightMode) {
-    float r = length(p.xz);
-    float tex = fbm2(p.xz * 2.5) * 0.06;
-    vec3 col = (lightMode == 1)
-        ? vec3(0.20 + tex * 0.4)
-        : vec3(0.145, 0.155, 0.175) + tex * vec3(0.06, 0.06, 0.07);
-
-    vec3 N = vec3(0.0, 1.0, 0.0);
-    float sh = calcShadow(p + N * 0.005, keyDir);
-    float ao = calcAO(p, N);
-    float ndl = max(dot(N, keyDir), 0.0);
-
-    vec3 keyCol = (lightMode == 1) ? vec3(1.05) :
-                  (lightMode == 2) ? vec3(1.55, 1.42, 1.24) :
-                  (lightMode == 3) ? vec3(1.45, 1.32, 1.15) :
-                                     vec3(1.16, 1.14, 1.10);
-    vec3 amb = (lightMode == 1) ? vec3(0.15) : vec3(0.11, 0.12, 0.14);
-
-    vec3 lit = col * (amb * ao + keyCol * ndl * mix(0.22, 1.0, sh));
-    float fres = 0.025 + 0.16 * pow(max(1.0 - max(dot(N, -rd), 0.0), 1e-5), 4.0);
-    lit += fres * studioEnv(reflect(rd, N), 0.52, lightMode) * (0.28 + 0.72 * sh) * ao;
-
-    float fog = smoothstep(2.4, 13.0, r);
-    vec3 bg = (lightMode == 1) ? vec3(0.16) : vec3(0.11, 0.125, 0.148);
-    vec3 outCol = mix(lit, bg, fog);
-    if (lightMode == 1) outCol = vec3(dot(outCol, vec3(0.299, 0.587, 0.114)));
-    return outCol;
+vec3 mineral(Fan f,vec3 base,vec2 h,float energy,float layer,float cloud){
+ float limit=1.+.21*sat(uOpen);
+ float a=f.age;
+ float coverage=1.-smoothstep(limit-.015,limit+.015,a);
+ float band=a*mix(1.,f.fracture,.58)+.035*(cloud-.5);
+ float edge=exp(-sq((a-limit+.047)/(.034+.017*sat(uOpen))));
+ float front=.43+.24*f.tone;
+ float variation=.55+.45*cos(31.*f.tone);
+ float terrace=exp(-sq((band-front-.099)/.012))+.72*exp(-sq((band-front+.081)/.016));
+ float zone=exp(-sq((band-front)/.08))+.52*exp(-sq((band-.27)/.038));
+ float seam=smoothstep(0.,.055,f.nextAge-a);
+ float silk=exp(-sq((dot(h,f.ray)+.14*(f.fiber-.5))/.084));
+ vec3 hue=mix(vec3(.008,.082,.144),vec3(.36,.53,.41),f.tone);
+ hue=mix(hue,vec3(.62,.402,.164),.73*zone*(.24+.76*variation));
+ vec3 coat=hue*(.26+1.14*f.fiber)*(.43+.67*cloud+.58*edge+.4*terrace*(1.-variation))*(.53+seam*.47);
+ coat*=.71+.42*smoothstep(.23,.5,band)+.22*smoothstep(.62,.73,band);
+ coat+=vec3(.43,.65,.66)*((.09+.35*variation)*exp(-sq((band-.065)/.026))+.11*terrace);
+ coat+=vec3(.88,.95,.81)*silk*energy*(.096+1.02*sq(f.fiber));
+ return mix(base,coat,coverage*(layer>.5?.37:.92));
 }
-
-// ---------------------------------------------------------------------------
-// Specimen Shading
-// ---------------------------------------------------------------------------
-vec3 shadeSpecimen(vec3 p, vec3 n, vec3 rd, float matId) {
-    vec3 keyDir = getKeyDir(uLightMode, p);
-    vec3 fillDir = safeNorm(vec3(2.5, 1.65, 1.2) - p * 0.12);
-    vec3 rimDir = safeNorm(vec3(-0.7, 1.8, -2.9) - p * 0.12);
-    vec3 V = -rd;
-
-    vec3 keyCol, fillCol, rimCol;
-    if (uLightMode == 1) {
-        keyCol = vec3(1.12);
-        fillCol = vec3(0.32);
-        rimCol = vec3(0.36);
-    } else if (uLightMode == 2) {
-        keyCol = vec3(2.05, 1.88, 1.62);
-        fillCol = vec3(0.24, 0.30, 0.42);
-        rimCol = vec3(0.42, 0.50, 0.65);
-    } else if (uLightMode == 3) {
-        fillDir = safeNorm(vec3(1.5, 1.4, 2.6) - p * 0.12);
-        keyCol = vec3(2.15, 1.95, 1.68);
-        fillCol = vec3(0.34, 0.40, 0.52);
-        rimCol = vec3(0.24, 0.30, 0.38);
-    } else {
-        keyCol = vec3(1.32, 1.28, 1.22);
-        fillCol = vec3(0.32, 0.38, 0.48);
-        rimCol = vec3(0.42, 0.48, 0.58);
-    }
-
-    float sh = calcShadow(p + n * 0.0045, keyDir);
-    float ao = calcAO(p, n);
-
-    // Material 2: Unglazed refractory kiln catch saucer (alumina-washed stoneware)
-    if (matId > 1.5 && matId < 2.5) {
-        float g1 = fbm2(p.xz * 18.0 + p.y * 9.0);
-        float g2 = vnoise2(p.xz * 65.0 + vec2(p.y * 32.0));
-        float speck = smoothstep(0.84, 0.96, vnoise2(p.xz * 42.0 + vec2(7.3)));
-        vec3 rawCol = mix(vec3(0.66, 0.61, 0.54), vec3(0.52, 0.45, 0.38), g1);
-        rawCol = mix(rawCol, vec3(0.25, 0.20, 0.16), speck * 0.65);
-        // Kiln-wash white alumina brush dusting along upper rim of catch saucer
-        float wash = smoothstep(0.08, 0.145, p.y) * smoothstep(0.35, 0.72, g1);
-        rawCol = mix(rawCol, vec3(0.78, 0.76, 0.72), wash * 0.45);
-        if (uLightMode == 1) rawCol = vec3(0.46 + 0.10 * g1 - 0.12 * speck);
-
-        vec3 nSauc = safeNorm(n + 0.05 * vec3(g2 - 0.5, 0.0, g1 - 0.5));
-        float NoL = max(dot(nSauc, keyDir), 0.0);
-        float NoF = max(dot(nSauc, fillDir), 0.0);
-        vec3 amb = (uLightMode == 1) ? vec3(0.14) : vec3(0.10, 0.11, 0.13);
-        vec3 col = ao * rawCol * (amb + keyCol * NoL * sh + fillCol * NoF * 0.52);
-        if (uLightMode == 1) col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-        return col;
-    }
-
-    // Transform into rotating vase space for seamless surface coordinates
-    vec3 pv = p;
-    pv.xz = rot2(vaseYaw()) * pv.xz;
-    float theta = atan(pv.z, pv.x);
-    float rCyl = length(pv.xz);
-
-    // Local tangent basis on the vase surface in world space
-    vec3 tThetaLocal = safeNorm(vec3(-sin(theta), 0.0, cos(theta)));
-    vec3 tTheta = tThetaLocal;
-    tTheta.xz = rot2(-vaseYaw()) * tTheta.xz;
-    vec3 tMerid = safeNorm(cross(n, tTheta));
-    tTheta = safeNorm(cross(tMerid, n));
-
-    // Periodic UV coordinates for crystal nucleation grid (cols = 6 around circumference)
-    const float COLS = 6.0;
-    vec2 surfUV = vec2((theta / TAU + 0.5) * COLS, pv.y * 3.05);
-
-    // Refracted parallax offset for deeper suspended willemite crystal layer
-    vec3 refrDir = refract(rd, n, 1.0 / 1.54);
-    vec2 parallaxShift = vec2(dot(refrDir, tTheta), dot(refrDir, tMerid)) * 0.14;
-
-    // Evaluate hero surface crystals + mid/deep suspended background crystals + tiny seed bursts
-    CrystalSample cTop  = evalWillemiteLayer(surfUV, COLS, 2.0, 1.12);
-    CrystalSample cDeep = evalWillemiteLayer(surfUV + parallaxShift + vec2(0.52, 0.41), COLS, 19.0, 0.96);
-    CrystalSample cTiny = evalWillemiteLayer(surfUV * 2.0 + vec2(0.27, 0.63), COLS * 2.0, 37.0, 0.72);
-
-    // Suppress crystals inside dark inner hollow lip
-    float insideLip = smoothstep(vaseOuterRadius(clamp(pv.y, 0.11, 1.43)) - 0.015,
-                                 vaseOuterRadius(clamp(pv.y, 0.11, 1.43)) - 0.042, rCyl) * smoothstep(1.30, 1.41, pv.y);
-    float poolArea = (matId > 2.5) ? 1.0 : 0.0;
-    float topMask  = cTop.mask * (1.0 - insideLip * 0.85) * mix(1.0, 0.55, poolArea);
-    float deepMask = cDeep.mask * (1.0 - topMask * 0.88) * (1.0 - insideLip);
-    float tinyMask = cTiny.mask * (1.0 - max(topMask, deepMask) * 0.90) * (1.0 - insideLip) * 0.75;
-
-    // -----------------------------------------------------------------------
-    // Deep Jewel-Like Cobalt-Sapphire & Bronze-Amber Amorphous Glaze Matrix
-    // -----------------------------------------------------------------------
-    float rimThin = smoothstep(1.18, 1.43, pv.y);
-    float flowStreak = fbm2(vec2(surfUV.x * 2.8, surfUV.y * 0.65));
-    float glazeDepth = mix(1.35, 0.24, rimThin) + 0.45 * flowStreak + 0.55 * poolArea;
-
-    // Warm ivory porcelain under deep cobalt-indigo-teal vitreous glass (Beer-Lambert!)
-    vec3 porcelainBase = vec3(0.84, 0.78, 0.66);
-    vec3 sigma = vec3(3.10, 1.48, 0.68); // deep jewel-like Prussian cobalt-teal glass
-    vec3 trans = exp(-sigma * glazeDepth * 1.45);
-    vec3 glassMatrix = porcelainBase * trans + vec3(0.012, 0.042, 0.105) * (1.0 - trans);
-    // Warm golden-amber iron/titanium glaze streaks & thin rim break (classic zinc-silicate firing!)
-    float amberVeil = smoothstep(0.32, 0.78, flowStreak) * (0.28 + 0.65 * rimThin);
-    glassMatrix = mix(glassMatrix, vec3(0.48, 0.30, 0.11), amberVeil * 0.75);
-
-    // -----------------------------------------------------------------------
-    // Radiating Willemite Crystal Coloration (Silver-Ice, Sapphire & Champagne Gold)
-    // -----------------------------------------------------------------------
-    vec3 coreIce   = vec3(0.92, 0.94, 0.96); // bright platinum-white nucleation seed
-    vec3 sapphBlade = mix(vec3(0.18, 0.46, 0.72), vec3(0.46, 0.70, 0.84), cTop.seedTone);
-    vec3 goldRing  = vec3(0.86, 0.68, 0.34); // crisp champagne-gold thermal-hold ring
-    vec3 rimFrost  = vec3(0.72, 0.86, 0.96); // frosty aquamarine-silver outer crystal rim
-
-    vec3 cTopCol = mix(coreIce, sapphBlade, smoothstep(0.06, 0.42, cTop.radialNorm));
-    // Strong alternating thermal-hold ring bands!
-    cTopCol = mix(cTopCol, goldRing, cTop.holdRing * (0.58 + 0.32 * cTop.seedTone));
-    cTopCol = mix(cTopCol, rimFrost, smoothstep(0.84, 0.98, cTop.radialNorm) * 0.72);
-    // Crisp high-contrast radial needle blades
-    cTopCol *= 0.62 + 0.72 * cTop.needles;
-    // Deep midnight-cobalt boundary trench where two fans impinge
-    cTopCol = mix(cTopCol, vec3(0.02, 0.06, 0.16), cTop.impingeEdge * 0.78);
-
-    // Deeper suspended fans tinted cool indigo-teal through overlying glass
-    vec3 cDeepCol = mix(vec3(0.10, 0.28, 0.48), vec3(0.42, 0.46, 0.32), cDeep.holdRing * 0.58);
-    cDeepCol *= 0.65 + 0.55 * cDeep.needles;
-
-    // Tiny bright silver-aqua baby crystal bursts suspended in matrix
-    vec3 cTinyCol = mix(vec3(0.62, 0.78, 0.88), vec3(0.84, 0.72, 0.46), cTiny.holdRing * 0.6) * (0.65 + 0.6 * cTiny.needles);
-
-    vec3 bodyCol = mix(glassMatrix, cDeepCol, deepMask * 0.68);
-    bodyCol = mix(bodyCol, cTinyCol, tinyMask * 0.72);
-    bodyCol = mix(bodyCol, cTopCol, topMask);
-    bodyCol *= mix(1.0, 0.28, insideLip);
-
-    // -----------------------------------------------------------------------
-    // Radial Crystal Needle Tangent Frame & Anisotropic Chatoyant Shimmer
-    // -----------------------------------------------------------------------
-    vec3 radT = safeNorm(cTop.radDirUV.x * tTheta + cTop.radDirUV.y * tMerid);
-    vec3 radB = safeNorm(cross(n, radT));
-
-    // Crisp micro-normal tilt along polycrystalline radial needle facets
-    float bladeRipple = (cTop.needles - 0.5) * 0.22 * topMask;
-    float ringSlope = (cTop.holdRing - 0.5) * 0.12 * topMask;
-    vec3 nMicro = safeNorm(n + radB * bladeRipple + radT * ringSlope);
-
-    if (uLightMode == 1) {
-        float grayBody = mix(0.16, 0.64, topMask) * (0.76 + 0.44 * cTop.needles * topMask)
-                       + 0.14 * deepMask + 0.10 * tinyMask;
-        grayBody = mix(grayBody, 0.44, rimThin * 0.5);
-        bodyCol = vec3(grayBody * mix(1.0, 0.28, insideLip));
-    }
-
-    float NoL = max(dot(nMicro, keyDir), 0.0);
-    float NoF = max(dot(nMicro, fillDir), 0.0);
-    float NoR = max(dot(nMicro, rimDir), 0.0);
-    float NoV = max(dot(nMicro, V), 0.0);
-
-    vec3 amb = (uLightMode == 1)
-        ? vec3(0.10 + 0.08 * max(nMicro.y, 0.0))
-        : mix(vec3(0.035, 0.052, 0.078), vec3(0.13, 0.15, 0.18), 0.5 + 0.5 * nMicro.y);
-
-    vec3 diffuse = bodyCol * (amb + keyCol * NoL * sh + fillCol * NoF * 0.52 + rimCol * NoR * 0.36);
-
-    // Vivid radial bow-tie chatoyancy inside willemite crystal fans!
-    float anisoKey  = ggxAniso(nMicro, radT, radB, V, keyDir,  0.075, 0.44) * sh;
-    float anisoFill = ggxAniso(nMicro, radT, radB, V, fillDir, 0.095, 0.46);
-    float anisoRim  = ggxAniso(nMicro, radT, radB, V, rimDir,  0.095, 0.46);
-
-    vec3 shimmerTint = (uLightMode == 1)
-        ? vec3(0.90)
-        : mix(vec3(0.68, 0.88, 1.00), vec3(1.00, 0.86, 0.52), cTop.holdRing * 0.72 + cTop.seedTone * 0.22);
-
-    vec3 crystalSheen = topMask * shimmerTint * (0.38 + 0.62 * cTop.needles) *
-                        (keyCol * anisoKey * 0.88 + fillCol * anisoFill * 0.55 + rimCol * anisoRim * 0.45);
-
-    // Subtle translucent grazing rim glow through deep glassy glaze & amber porcelain lip
-    vec3 rimGlow = vec3(0.0);
-    if (uLightMode != 1) {
-        float rimF = pow(max(1.0 - NoV, 1e-5), 2.8);
-        vec3 glowCol = mix(vec3(0.14, 0.48, 0.78), vec3(0.92, 0.64, 0.28), rimThin);
-        float glowBoost = (uLightMode == 3) ? 0.62 : 0.18;
-        rimGlow = glowCol * rimF * glowBoost * keyCol * (0.35 + 0.65 * sat(dot(n, keyDir) + 0.45));
-    }
-
-    // Ultra-glossy wet vitreous glass clearcoat over the entire bottle & runoff pool!
-    // Higher dielectric Fresnel (IOR ~ 1.56 high-zinc glass) & mirror-crisp softbox reflections!
-    float coatRough = mix(0.022, 0.044, topMask * 0.38);
-    float coatFres = 0.068 + 0.932 * pow(max(1.0 - NoV, 1e-5), 4.6);
-    vec3 envCoat = studioEnv(reflect(rd, n), coatRough, uLightMode);
-    float spCoatKey = ggxIso(n, V, keyDir, coatRough) * sh;
-    float spCoatFill = ggxIso(n, V, fillDir, coatRough);
-    float spCoatRim = ggxIso(n, V, rimDir, coatRough);
-
-    vec3 coatSpec = coatFres * (envCoat * (0.55 + 0.45 * sh) * 1.32 +
-                                keyCol * spCoatKey * 1.45 +
-                                fillCol * spCoatFill * 0.68 +
-                                rimCol * spCoatRim * 0.50);
-
-    vec3 col = max(vec3(0.0), ao * (diffuse + rimGlow) + mix(ao, 1.0, 0.55) * (crystalSheen + coatSpec));
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    return col;
+vec3 shadeSpecimen(vec3 p,vec3 n,vec3 rd,float mat){
+ vec3 l=light(),v=-rd,h=normalize(l+v);
+ float r=length(p.xz);
+ vec3 radial=vec3(p.x,0.,p.z)/max(.0001,r);
+ vec3 t=vec3(radial.z,0.,-radial.x),b=cross(n,t);
+ float ang=atan(p.x,p.z+.000001)+yaw();
+ float sh=calcShadow(p+n*.003,l);
+ float ao=calcAO(p,n);
+ float key=sat(dot(n,l))*sh;
+ float fill=sat(dot(n,normalize(vec3(.83,.48,-.46))));
+ vec3 flux=vec3(.145,.171,.207)+1.14*key+vec3(.26,.31,.37)*fill;
+ if(mat==2.){
+   vec2 clay=rot2(-yaw())*radial.xz*(.25+.47*r+.73*p.y);
+   float grog=vnoise2(clay*211.);
+   float grit=fbm2(clay*29.);
+   float pit=smoothstep(.75,.95,grog);
+   vec3 body=mix(vec3(.32,.185,.104),vec3(.77,.636,.46),grit+.23*n.y);
+   return body*flux*ao*(.73+.46*grog-.64*pit)*(.67+.33*smoothstep(0.,.063,p.y));
+ }
+ vec2 uv=vec2(ang,meridian(p.y));
+ vec3 pos=vec3(rot2(-yaw())*p.xz,p.y).xzy;
+ float cloud=.54*melt(pos*11.)+.29*melt(pos*32.)+.17*melt(pos*97.);
+ float dust=melt(pos*229.);
+ float ripple=.55*melt(pos*vec3(34.,5.,34.))+.29*melt(pos*vec3(72.,16.,72.))+.16*melt(pos*157.);
+ vec3 glass=mix(vec3(.003,.013,.061),vec3(.009,.113,.133),smoothstep(.22,.75,.6*cloud+.4*ripple));
+ vec3 color=glass;
+ float px=(uCamMode==1?.76:1.82)/uResolution.y;
+ if(mat==1. && dot(radial,n)>0.){
+    vec2 hv=vec2(dot(h,t),dot(h,b));
+    vec2 offset=vec2(dot(rd,t),dot(rd,b))*vec2(1./max(.12,r),1.);
+    Fan deep=growth(uv+.008*offset,r,1.,px);
+    Fan top=growth(uv+.002*offset,r,0.,px);
+    color=mineral(deep,color,hv,key,1.,cloud);
+    color=mineral(top,color,hv,key,0.,cloud);
+    color=mix(glass,color,smoothstep(.18,.34,p.y)*(1.-smoothstep(1.17,1.34,p.y+.09*(ripple-.5))));
+ }else if(mat==3.) {
+    float pooling=smoothstep(.42,.54,r+.023*cloud);
+    color=mix(glass*.24,vec3(.083,.19,.134),pooling*cloud);
+    color*=.46+.54*smoothstep(.23,.47,r);
+ }
+ // Fine trapped gas inclusions under the clear coat.
+ vec3 cell=pos*62.;
+ vec3 index=floor(cell);
+ vec2 id=index.xz+index.y*17.;
+ vec3 local=fract(cell)-(.23+.54*vec3(hash22(id),hash12(id+9.)));
+ float size=.061+.127*hash12(id-4.);
+ float inclusion=(1.-smoothstep(.44*size,size+.026,length(local)))*smoothstep(.28,.64,cloud);
+ color+=vec3(.064,.098,.09)*inclusion;
+ float lip=smoothstep(1.451,1.493,p.y+.014*(cloud-.5));
+ color=mix(color,vec3(.69,.38,.147),lip);
+ float depth=mat==1.&&dot(radial,n)<0.?.08+.92*smoothstep(1.35,1.49,p.y):1.;
+ vec3 ns=normalize(n+t*(.034*(ripple-.5)+.013*(dust-.5))+b*(.035*(cloud-.5)+.012*(dust-.5)));
+ vec3 refl=reflect(rd,ns);
+ float F=.045+.83*pow(sat(1.-dot(ns,v)),5.);
+ float panel=exp(-sq((refl.x+.82)/.145)-sq((refl.y-.36)/.52))*smoothstep(.04,.41,refl.z);
+ float strip=exp(-sq((refl.x-.90)/.068)-sq((refl.y-.1)/.51))*smoothstep(-.33,.01,refl.z);
+ vec3 env=vec3(.074,.12,.16)*(.75+.67*refl.y)+vec3(1.1,1.,.9)*(1.6*panel+7.*exp(-sq(length(refl-l)/.2))*sh)+vec3(.57,.82,1.)*1.7*strip;
+ // Reflection of a high broad window with a narrow break at its edge.
+ vec3 w=normalize(vec3(-.86,.51,.41));
+ vec3 u=normalize(cross(w,vec3(0,1,0)));
+ vec2 window=vec2(dot(refl,u),dot(refl,cross(u,w)))/max(.01,dot(refl,w));
+ float box=(1.-smoothstep(.22,.29,abs(window.x)))*(1.-smoothstep(.51,.65,abs(window.y)));
+ box*=.32+.68*smoothstep(-.14,.25,window.y);
+ box*=.31+.69*smoothstep(.0,.047,abs(window.x-.155));
+ env+=vec3(4.5,4.8,5.1)*box;
+ env+=vec3(.93,1.29,1.65)*exp(-sq((refl.z+.48)/.125))*smoothstep(.32,.82,refl.x);
+ if(mat==3.){
+    float wall=smoothstep(.015,.25,r-.20);
+    env*=.2+.8*wall;
+    env+=vec3(.51,.64,.71)*(.23+.77*wall)*(.6+.4*refl.y);
+    // The concave meniscus reflects the widening foot, occluding the sky.
+    vec3 atFoot=p+refl*max(.0,.27-p.y)/max(.08,refl.y);
+    float blocked=1.-smoothstep(.19,.37,length(atFoot.xz));
+    env=mix(env,vec3(.025,.18,.25)*(.51+cloud),blocked);
+    env+=vec3(.6,.7,.75)*exp(-sq((refl.y-.65)/.09))*smoothstep(.41,.53,r);
+ }
+ if(mat==1.)color*=.36+.64*smoothstep(.114,.198,p.y);
+ return depth*ao*(color*flux*(1.-F)*(.9+.2*dust)+F*env);
 }
 
 // ACES Filmic Tone Mapping (Krzysztof Narkowicz)
@@ -684,15 +380,15 @@ vec3 renderSample(vec2 offset) {
     if (uCamMode == 1) {
         // ~2.5x Macro close-up directly onto impinging willemite crystal fans
         // on the curved porcelain bottle shoulder
-        eye = vec3(0.24, 0.92, 1.38);
+        eye = vec3(0., 1.04, 1.86);
         at  = vec3(0.02, 0.80, 0.42);
-        focal = 3.15;
+        focal = 4.26;
     } else {
         // Hero 3/4 ceramic gallery view showing full crystalline bottle silhouette,
         // overlapping willemite rosettes, and glassy runoff pool in kiln catch saucer
-        eye = vec3(0.35, 1.24, 2.78);
-        at  = vec3(0.0, 0.68, 0.0);
-        focal = 2.55;
+        eye = vec3(0., 2.04, 3.92);
+        at  = vec3(0.0, 0.679, 0.0);
+        focal = 4.29;
     }
 
     vec3 fwd = safeNorm(at - eye);
@@ -704,16 +400,9 @@ vec3 renderSample(vec2 offset) {
 
     float groundT = rd.y < -0.002 ? min(FAR, -eye.y / rd.y) : FAR;
     vec2 hit = traceScene(eye, rd, groundT);
-    vec3 keyDir = getKeyDir(uLightMode, vec3(0.0, 0.65, 0.0));
+    vec3 keyDir = light();
 
     if (hit.x < 0.0) {
-        if (groundT >= FAR) {
-            vec3 sky = studioEnv(rd, 0.60, uLightMode) * 0.34;
-            vec3 bg = (uLightMode == 1) ? vec3(0.16) : vec3(0.11, 0.125, 0.148);
-            vec3 outCol = mix(bg, sky, smoothstep(-0.02, 0.42, rd.y));
-            if (uLightMode == 1) outCol = vec3(dot(outCol, vec3(0.299, 0.587, 0.114)));
-            return outCol;
-        }
         return shadeBench(eye + rd * groundT, keyDir, rd, uLightMode);
     }
 

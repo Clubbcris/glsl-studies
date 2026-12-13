@@ -5,57 +5,11 @@
 // See THIRD_PARTY_NOTICES.md in the repository for source links and notices.
 precision highp float;
 
-// =============================================================================
-// 09 · hempRopeEnd — Frayed 3-strand hawser-laid hemp rope end
-// =============================================================================
-// Physical & literature grounding:
-//   - Hierarchical bast-fibre construction (3-level rope mechanics):
-//     * Level 1 (Rope -> Strands): 3 Z-laid primary strands helically wound
-//       around the rope axis (R_lay = 0.094, outer strand envelope 0.078;
-//       centre separation 0.1628 > 2 * 0.078 = 0.156, guaranteeing non-
-//       interpenetrating contact in the intact body).
-//     * Level 2 (Strand -> Yarns): 3 S-twisted yarns per strand (9 yarns total)
-//       counter-wound around each strand axis (R_yarn = 0.042, r_yarn = 0.035;
-//       centre separation 0.0727 > 2 * 0.035 = 0.070). Past the unravel zone,
-//       strands separate cleanly along 120-deg angular sectors and each yarn
-//       frays into an irregular tapering tail with staggered cut lengths.
-//     * Level 3 (Yarn -> Loose bast fibres): 48 explicit analytic curve
-//       whiskers rooted on the yarn surfaces and frayed tips, rendered with
-//       energy-preserving sub-pixel coverage so fine fuzz never shimmers.
-//   - Primary references:
-//     * Costello (1997), "Theory of Wire Rope" (Springer) — helical strand/yarn
-//       lay geometry and non-interpenetration packing conditions.
-//     * Hearle, Grosberg & Backer (1969), "Structural Mechanics of Fibers,
-//       Yarns, and Fabrics" — counter-twist (Z-lay / S-yarn) torque balance.
-//     * Marschner et al. (2003) & Sadeghi et al. (2013), "An Anisotropic
-//       Appearance Model for Woven Fabrics", ACM TOG — rough bast cellulose
-//       anisotropic tangent shading.
-//
-// Optical approximations (explicit):
-//   - Micro-fibril surface twist along each yarn is modeled with helical SDF
-//     relief and tangent perturbation rather than resolving hundreds of
-//     sub-millimetre bast cells per yarn.
-//   - Self-shadowing between strands and frayed yarns uses raymarched soft
-//     shadows against the exact 9-yarn SDF plus multi-tap crevice AO; loose
-//     whisker shadows reuse the yarn SDF shadow query.
-//   - Forward translucency on the thin frayed bast whiskers uses an analytic
-//     rough-cellulose TT lobe so backlighting illuminates the loose halo while
-//     keeping the dense core opaque.
-//
-// Documented entry points:
-//   vec3  yarnPos(int sIdx, int yIdx, float x, float seed, out vec3 tanDir, out float rad)
-//   float ropeSDF(vec3 p, out int matId, out vec3 fibreTan, out float alongYarn)
-//   vec3  ropeNormal(vec3 p)
-//   vec3  shadeBast(vec3 p, vec3 N, vec3 T, vec3 V, int matId, float alongU, LightRig rig, float ao)
-//   vec3  shadeWhisker(vec3 p, vec3 T, vec3 V, LightRig rig, float sh)
-//
-// Supported uniform controls:
-//   uResolution, uTime, uCamPos, uCamTarget, uCamFov,
-//   uLightPreset (0=Hero, 1=Front/Key, 2=Grazing, 3=Backlit, 4=Custom),
-//   uLightDir, uInternalLight (backlit rim boost), uExposure, uLightMask,
-//   uSeed, uDebugMode (0=Beauty, 1=Tangent/Normal, 2=Hierarchy ID, 3=AO/Depth)
-// =============================================================================
-
+precision highp int;
+// Three-strand hawser. Counter-twisted yarns, compressed whipping,
+// graded unlay and loose bast. References retained from the study:
+// Costello (1997), Hearle et al. (1969), Marschner et al. (2003).
+uniform int uLightMode,uCamMode;
 uniform vec2  uResolution;
 uniform float uTime;
 uniform float uWindStrength;
@@ -77,10 +31,6 @@ out vec4 fragColor;
 
 const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
-const float X_MIN = -1.18;
-const float X_UNRAVEL = -0.02;
-const int   NUM_WHISKERS = 48;
-
 float hash11(float p) {
     p = fract(p * 0.1031);
     p *= p + 33.33;
@@ -92,33 +42,22 @@ vec3 hash31(float p) {
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.xxy + p3.yzz) * p3.zyx);
 }
+float cell(float n){
+    uint x=uint(int(n))*747796405u+2891336453u;
+    x=(x^(x>>16u))*2246822519u;
+    return float((x^(x>>13u))>>8u)/16777216.;
+}
 float vnoise3(vec3 p) {
     vec3 i = floor(p), f = p - i;
     f = f * f * (3.0 - 2.0 * f);
     float n = i.x + i.y * 57.0 + i.z * 113.0;
     return mix(
-        mix(mix(hash11(n + 0.0),   hash11(n + 1.0),   f.x),
-            mix(hash11(n + 57.0),  hash11(n + 58.0),  f.x), f.y),
-        mix(mix(hash11(n + 113.0), hash11(n + 114.0), f.x),
-            mix(hash11(n + 170.0), hash11(n + 171.0), f.x), f.y), f.z);
+        mix(mix(cell(n + 0.0),   cell(n + 1.0),   f.x),
+            mix(cell(n + 57.0),  cell(n + 58.0),  f.x), f.y),
+        mix(mix(cell(n + 113.0), cell(n + 114.0), f.x),
+            mix(cell(n + 170.0), cell(n + 171.0), f.x), f.y), f.z);
 }
 
-// ------------------------------------------------------------------ 3-level rope geometry
-// Gentle global rope centreline curve (slight organic droop)
-vec2 ropeAxisYZ(float x) {
-    float u = clamp((x - X_MIN) / 2.2, 0.0, 1.0);
-    return vec2(-0.045 * u * u + 0.02 * sin(x * 1.4), 0.025 * sin(x * 1.2 + 0.4));
-}
-
-// Irregular cut length for each of the 9 yarns (sIdx in 0..2, yIdx in 0..2)
-float yarnEndX(int sIdx, int yIdx, float seed) {
-    float id = float(sIdx * 3 + yIdx);
-    float r = hash11(id * 5.37 + seed * 11.7 + 2.1);
-    return 0.62 + 0.34 * r;
-}
-
-// Integral of smoothstep(a, a + w, x) dx from a to x (closed form, C2 continuous).
-// Used so the helix twist RATE relaxes smoothly once strands/yarns are free.
 float unlayIntegral(float x, float a, float w) {
     float t = (x - a) / w;
     if (t <= 0.0) return 0.0;
@@ -182,232 +121,79 @@ vec3 windInstanceSample(float seconds, float period, float intensity,
     return response;
 }
 
-vec2 ropeBend = vec2(0.);
-vec2 looseBend = vec2(0.);
-void prepareRopeWind() {
-    if (uWindStrength<=0.) return;
-    vec3 flow=any(notEqual(uWindDirection,vec3(0.)))?normalize(uWindDirection):normalize(vec3(.1,.70,.54));
-    vec3 gust=windInstanceSample(uTime,5.,uWindStrength,uWindAnchorWorld,uWindWaveVector,uWindID);
-    ropeBend=flow.yz*.18*gust.x;
-    looseBend=flow.yz*(.13*gust.x+.055*gust.z);
+int preset,mask;
+float phase,roll,footprint;
+vec2 flow;
+vec2 circle(float a){return vec2(sin(a),cos(a));}
+vec2 axis(float x){
+    float b=max(x+.56,0.);
+    return vec2(.151*x-.023-.055*b*b,.04*sin(x*2.))+
+         flow*b*b*(.041*sin(phase-1.8*b)+.012*sin(2.*phase-3.*b));
 }
-
-vec2 yarnWindOffset(float x, float unravel, float compliance) {
-    return ropeBend*smoothstep(-.80,.94,x)+looseBend*unravel*(.65+.35*compliance);
+float yarnEndX(int s,int y,float seed){
+    return .41+.21*hash11(float(s*3+y)*5.37+seed*11.7+2.1);
 }
-
-// Position of yarn (sIdx, yIdx) at axial parameter x
-vec3 yarnCenterRaw(int sIdx, int yIdx, float x, float seed, out float rad) {
-    float id = float(sIdx * 3 + yIdx);
-    vec3 rndS = hash31(float(sIdx) * 3.71 + seed * 7.3 + 1.1);
-    vec3 rndY = hash31(id * 6.13 + seed * 13.1 + 4.7);
-
-    vec2 baseYZ = ropeAxisYZ(x);
-
-    // Unravel progression past X_UNRAVEL
-    float uFray = clamp((x - X_UNRAVEL) / 0.85, 0.0, 1.0);
-    float uStrand = uFray * uFray;
-    float uYarnStart = clamp((x - (X_UNRAVEL + 0.14 + 0.10 * rndY.x)) / 0.72, 0.0, 1.0);
-    float uYarn = uYarnStart * uYarnStart;
-
-    // Level 1: 3 Z-laid strands around rope axis
-    // Twist rate slows down as strands unravel
-    float layRate = 4.65;
-    // Twist relaxes (unlays) once the strand is free: rate = layRate * (1 - 0.85 * smoothstep),
-    // phase is its exact integral, so the helix stays C2 with no crease at the unravel point.
-    float xEffLay = x - 0.85 * unlayIntegral(x, X_UNRAVEL, 0.55);
-    float phiS = float(sIdx) * (TAU / 3.0) + xEffLay * layRate + 0.35;
-    // Strands keep strict 120-deg sector separation as they splay outward (no cross-over!)
-    float rLay = 0.094 + 0.24 * uStrand * (0.85 + 0.30 * rndS.x);
-    vec2 strandOff = vec2(cos(phiS), sin(phiS)) * rLay;
-    // Slight gravity droop on splayed strands
-    strandOff.y -= 0.075 * uStrand * (0.7 + 0.6 * rndS.y);
-
-    // Level 2: 3 S-twisted yarns counter-wound around each strand centreline
-    float yarnRate = -9.2;
-    float xEffYarn = x - 0.95 * unlayIntegral(x, X_UNRAVEL + 0.14, 0.45);
-    float phiY = float(yIdx) * (TAU / 3.0) + xEffYarn * yarnRate + float(sIdx) * 0.9;
-    float rYarnOrbit = 0.042 + 0.135 * uYarn * (0.78 + 0.44 * rndY.y);
-    vec2 yarnOff = vec2(cos(phiY), sin(phiY)) * rYarnOrbit;
-
-    // Subtle organic kinking in the loose yarn tail (preserves sector separation)
-    float kink = sin(x * 7.0 + id * 2.3) * 0.010 * uYarn;
-    yarnOff += vec2(-sin(phiY), cos(phiY)) * kink;
-    yarnOff.y -= 0.055 * uYarn * rndY.z;
-
-    // Yarn radius: intact 0.035, tapering cleanly toward the irregular cut/frayed end
-    float xEnd = yarnEndX(sIdx, yIdx, seed);
-    float tipFade = 1. - smoothstep(xEnd - .24, xEnd, x);
-    rad = 0.035 * mix(0.28, 1.0, tipFade) * (0.94 + 0.12 * rndY.x);
-
-    if (uWindStrength>0.) {
-        baseYZ += yarnWindOffset(x,uYarn,rndY.x);
-    }
-    return vec3(x, baseYZ.x + strandOff.y + yarnOff.y, baseYZ.y + strandOff.x + yarnOff.x);
+vec2 strand(int s,float x){
+    float t=max(x+.12,0.);
+    float a=float(s)*TAU/3.+6.15*(x-unlayIntegral(x,-.14,.42))+.75+roll;
+    return circle(a)*(.102+.29*t*t+.012*sin(12.*t+float(s)*4.)*t);
 }
-
-// Yarn position + analytic finite-difference tangent
-vec3 yarnPos(int sIdx, int yIdx, float x, float seed, out vec3 tanDir, out float rad) {
-    float r0, r1;
-    vec3 p0 = yarnCenterRaw(sIdx, yIdx, x, seed, r0);
-    vec3 p1 = yarnCenterRaw(sIdx, yIdx, x + 0.008, seed, r1);
-    tanDir = normalize(p1 - p0 + vec3(1e-6));
-    rad = r0;
-    return p0;
+float cinch(float x){return .78+.22*smoothstep(.092,.19,abs(x+.67));}
+vec3 yarnCenterRaw(int s,int y,float x,float seed,out float r){
+    float id=float(s*3+y);
+    vec3 h=hash31(id*6.13+seed*13.1+4.7);
+    float a=float(y)*TAU/3.-12.3*(x-unlayIntegral(x,.035,.41))+float(s)*.9+roll;
+    float b=max(x-.08-.10*h.x,0.);
+    vec2 off=circle(a)*(.042+b*b*(.24+.24*h.y))+
+        b*b*(.055*circle(16.*x+id*3.)+flow*.055*sin(2.*phase+id-6.*x)-vec2(.035,0));
+    float e=yarnEndX(s,y,seed);
+    r=cinch(x)*(.057-.012*smoothstep(-.13,.26,x))*(1.-smoothstep(e-.26,e,x))*
+      (1.+.044*sin(29.*x+id)+.026*sin(63.*x-id));
+    return vec3(x,axis(x)+cinch(x)*(strand(s,x)+off));
 }
-
-// ------------------------------------------------------------------ Rope SDF
-float ropeSDF(vec3 p, out int matId, out vec3 fibreTan, out float alongYarn) {
-    matId = 0;
-    fibreTan = vec3(1.0, 0.0, 0.0);
-    alongYarn = 0.0;
-
-    // Bounding cylinder/box check for fast exterior stepping
-    if (p.x < X_MIN - 0.12 || p.x > 1.15) {
-        vec3 q = max(abs(p - vec3(-0.02, -0.02, 0.0)) - vec3(1.18, vec2(.56)+abs(ropeBend)+abs(looseBend)), 0.0);
-        return length(q) + 0.05;
-    }
-
-    float dBest = 1e5;
-    float xClamped = clamp(p.x, X_MIN, 1.02);
-
-    // Evaluate all 9 yarns (3 strands x 3 yarns)
-    for (int s = 0; s < 3; s++) {
-        for (int y = 0; y < 3; y++) {
-            float xEnd = yarnEndX(s, y, uSeed);
-            float xQ = clamp(p.x, X_MIN, xEnd);
-            vec3 tanD;
-            float rY;
-            vec3 c = yarnPos(s, y, xQ, uSeed, tanD, rY);
-            // One closest-point refinement along the curve: steep frayed tails are
-            // no longer sliced at constant x (which flattened them into kinked ribbons).
-            float axial0 = dot(p - c, tanD);
-            float xR = clamp(xQ + axial0 * tanD.x, X_MIN, xEnd);
-            c = yarnPos(s, y, xR, uSeed, tanD, rY);
-            xQ = xR;
-
-            vec3 dp = p - c;
-            vec3 perp = dp - tanD * dot(dp, tanD);
-            // Tube distance with rounded (tapered) cut end; flat cap only at the left bound
-            float dTube = length(dp) - rY;
-            float dY = max(dTube, X_MIN - p.x);
-
-            // Micro-fibril twisted bast ridge relief on each yarn (Lipschitz-safe)
-            if (dY < 0.028) {
-                vec3 uB = normalize(abs(tanD.y) < 0.9 ? cross(tanD, vec3(0.0, 1.0, 0.0)) : cross(tanD, vec3(0.0, 0.0, 1.0)));
-                vec3 vB = cross(tanD, uB);
-                float ang = atan(dot(perp, vB), dot(perp, uB));
-                float microTwist = ang * 7.0 + xQ * 38.0 + float(s * 3 + y) * 1.7;
-                float fibril = sin(microTwist) * 0.0024 + sin(microTwist * 2.0 + 1.1) * 0.0009;
-                // Slightly rougher near the frayed zone
-                float frayBoost = mix(1.0, 1.35, smoothstep(X_UNRAVEL, 0.65, xQ));
-                dY += fibril * frayBoost;
-            }
-
-            if (dY < dBest) {
-                dBest = dY;
-                matId = 1 + s * 3 + y;
-                fibreTan = tanD;
-                alongYarn = clamp((xQ - X_MIN) / max(xEnd - X_MIN, 0.1), 0.0, 1.0);
-            }
+vec3 yarnPos(int s,int y,float x,float seed,out vec3 t,out float r){
+    float z;
+    vec3 p=yarnCenterRaw(s,y,x,seed,r);
+    t=normalize(yarnCenterRaw(s,y,x+.002,seed,z)-p);
+    return p;
+}
+float field(vec3 p,out int id){
+    float x=p.x,d=2.;
+    id=0;
+    vec2 q=p.yz-axis(x);
+    float bound=length(q)-.216-.95*max(x+.14,0.)*max(x+.14,0.);
+    if(bound>.22)return bound;
+    for(int s=0;s<3;s++){
+        for(int y=0;y<3;y++){
+            float e=yarnEndX(s,y,uSeed),r;
+            vec3 c=yarnCenterRaw(s,y,min(x,e),uSeed,r);
+            float h=length(p-c)-r;
+            if(h<d){d=h;id=1+s*3+y;}
         }
     }
-
-    // Small dark twine whipping collar near the left bound end (x in [-0.94, -0.82])
-    // Gives a clear visual anchor showing where the intact Z-lay begins
-    float xWrap = p.x + 0.88;
-    if (abs(xWrap) < 0.12) {
-        vec2 cYZ = ropeAxisYZ(-0.88);
-        float rCyl = length(p.yz - cYZ);
-        float turnRib = sin(xWrap * 220.0) * 0.0022;
-        float dWrap = max(abs(xWrap) - 0.055, rCyl - (0.178 + turnRib));
-        if (dWrap < dBest) {
-            dBest = dWrap;
-            matId = 10; // whipping twine
-            vec2 radial = normalize(p.yz - cYZ + vec2(1e-5));
-            fibreTan = normalize(vec3(0.08, -radial.y, radial.x));
-            alongYarn = 0.0;
-        }
-    }
-
-    return dBest;
+    // A compacted underlayer fills the valleys beneath the whipping.
+    float wrap=x+.67-.003*(atan(q.y,q.x+1e-7)+roll);
+    float bed=max(length(q)-.163,abs(x+.67)-.076);
+    if(bed<d){d=bed;id=10;}
+    float w=clamp(floor(wrap/.01884956+.5),-4.,4.);
+    float ring=length(vec2(wrap-.01884956*w,length(q)-.171))-.010;
+    if(ring<d){d=ring;id=10;}
+    return d;
 }
-
-float ropeSDFOnly(vec3 p) {
-    int mid; vec3 t; float u;
-    return ropeSDF(p, mid, t, u);
+float ropeSDFOnly(vec3 p){int i;return field(p,i);}
+float ropeSDF(vec3 p,out int id,out vec3 t,out float u){
+    float d=field(p,id),r;
+    t=vec3(1,0,0);u=p.x;
+    if(id>0 && id<10)yarnPos((id-1)/3,(id-1)%3,p.x,uSeed,t,r);
+    if(id==10){vec2 q=p.yz-axis(p.x);t=normalize(vec3(.003,-q.y,q.x));}
+    return d;
 }
-
-vec3 ropeNormal(vec3 p) {
-    vec2 e = vec2(0.0014, -0.0014);
-    return normalize(
-        e.xyy * ropeSDFOnly(p + e.xyy) +
-        e.yyx * ropeSDFOnly(p + e.yyx) +
-        e.yxy * ropeSDFOnly(p + e.yxy) +
-        e.xxx * ropeSDFOnly(p + e.xxx)
-    );
+vec3 ropeNormal(vec3 p){
+    const vec2 k=vec2(1,-1);
+    float e=.00055;
+    return normalize(k.xyy*ropeSDFOnly(p+k.xyy*e)+k.yyx*ropeSDFOnly(p+k.yyx*e)+
+       k.yxy*ropeSDFOnly(p+k.yxy*e)+k.xxx*ropeSDFOnly(p+k.xxx*e)+1.e-9);
 }
-
-// ------------------------------------------------------------------ Level 3: loose bast whiskers
-// Analytic quadratic Bezier whiskers rooted on the 9 yarn surfaces & frayed tips
-void evalWhisker(int id, float seed, out vec3 p0, out vec3 p1, out vec3 p2, out float rRoot) {
-    float fid = float(id);
-    vec3 rA = hash31(fid * 2.17 + seed * 17.3 + 0.9);
-    vec3 rB = hash31(fid * 4.91 + seed * 9.1 + 5.3);
-
-    int sIdx = id % 3;
-    int yIdx = (id / 3) % 3;
-    float xEnd = yarnEndX(sIdx, yIdx, seed);
-
-    // 70% of whiskers erupt from the frayed tips/unravel zone, 30% are short stray fuzz along the rope
-    bool isFrayTip = (id < 34);
-    float xRoot = isFrayTip
-        ? mix(X_UNRAVEL + 0.16, xEnd - 0.03, pow(rA.x, 0.72))
-        : mix(-0.76, X_UNRAVEL + 0.14, rA.x);
-
-    vec3 yTan; float yRad;
-    vec3 yCen = yarnPos(sIdx, yIdx, xRoot, seed, yTan, yRad);
-
-    // Place root directly on the yarn perimeter (no floating whiskers!)
-    vec3 uB = normalize(abs(yTan.y) < 0.9 ? cross(yTan, vec3(0.0, 1.0, 0.0)) : cross(yTan, vec3(0.0, 0.0, 1.0)));
-    vec3 vB = cross(yTan, uB);
-    float theta = rA.y * TAU;
-    vec3 outDir = normalize(cos(theta) * uB + sin(theta) * vB);
-
-    p0 = yCen + outDir * (yRad * 0.88);
-    float len = isFrayTip ? mix(0.14, 0.34, rA.z) : mix(0.045, 0.11, rA.z);
-    vec3 launch = normalize(yTan * (isFrayTip ? 0.82 : 0.45) + outDir * (isFrayTip ? 0.58 : 0.90));
-
-    p1 = p0 + launch * (len * 0.52) + vec3(0.0, (rB.x - 0.5) * 0.05, (rB.y - 0.5) * 0.05);
-    p2 = p0 + launch * len + vec3(0.02, -0.05 * len + (rB.z - 0.5) * 0.09, (rB.x - 0.5) * 0.10);
-    p1.yz += looseBend*len*.22;
-    p2.yz += looseBend*len*(1.+rB.x);
-    rRoot = isFrayTip ? mix(0.0022, 0.0042, rB.y) : mix(0.0014, 0.0024, rB.y);
-}
-
-vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
-    vec3 ab = b - a;
-    vec3 ao = ro - a;
-    float ab2 = dot(ab, ab);
-    float rdab = dot(rd, ab);
-    float rdao = dot(rd, ao);
-    float abao = dot(ab, ao);
-    float denom = max(ab2 - rdab * rdab, 1e-8);
-    float u = clamp((abao - rdab * rdao) / denom, 0.0, 1.0);
-    float t = max(u * rdab - rdao, 0.0);
-    u = clamp((abao + t * rdab) / max(ab2, 1e-8), 0.0, 1.0);
-    vec3 diff = (ro + rd * t) - (a + ab * u);
-    return vec3(length(diff), t, u);
-}
-
-float fibreCoverage(float dist, float rad, float pxWorld) {
-    float halfW = max(rad, 0.55 * pxWorld);
-    float edge = (1. - smoothstep(halfW - .65*pxWorld, halfW + .65*pxWorld, dist));
-    float thin = clamp((2.0 * rad) / max(pxWorld, 1e-5), 0.0, 1.0);
-    return edge * pow(thin, 0.78);
-}
-
-// ------------------------------------------------------------------ lighting & shading
 struct LightRig {
     vec3 keyDir;  vec3 keyCol;
     vec3 fillDir; vec3 fillCol;
@@ -416,12 +202,12 @@ struct LightRig {
 
 LightRig getLightRig() {
     LightRig rig;
-    float mKey  = ((uLightMask & 1) != 0) ? 1.0 : 0.0;
-    float mFill = ((uLightMask & 2) != 0) ? 1.0 : 0.0;
-    float mRim  = ((uLightMask & 4) != 0) ? 1.0 : 0.0;
+    float mKey  = ((mask & 1) != 0) ? 1.0 : 0.0;
+    float mFill = ((mask & 2) != 0) ? 1.0 : 0.0;
+    float mRim  = ((mask & 4) != 0) ? 1.0 : 0.0;
     float rimBoost = clamp(uInternalLight, 0.0, 2.0);
 
-    if (uLightPreset == 1) {
+    if (preset == 1) {
         // Front / Key
         rig.keyDir  = normalize(vec3(0.38, 0.58, 0.72));
         rig.keyCol  = vec3(1.00, 0.96, 0.90) * 3.1 * mKey;
@@ -429,7 +215,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.50, 0.62, 0.80) * 0.50 * mFill;
         rig.rimDir  = normalize(vec3(0.0, 0.2, -1.0));
         rig.rimCol  = vec3(0.0);
-    } else if (uLightPreset == 2) {
+    } else if (preset == 2) {
         // Grazing / Raking (carves deep helical twist valleys & shadows)
         rig.keyDir  = normalize(vec3(0.92, 0.26, 0.28));
         rig.keyCol  = vec3(1.00, 0.90, 0.76) * 3.6 * mKey;
@@ -437,7 +223,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.40, 0.52, 0.74) * 0.28 * mFill;
         rig.rimDir  = normalize(vec3(-0.88, 0.22, -0.40));
         rig.rimCol  = vec3(0.85, 0.90, 1.00) * 0.35 * mRim;
-    } else if (uLightPreset == 3) {
+    } else if (preset == 3) {
         // Backlit (dense rope core goes dark silhouette; frayed whiskers ignite golden)
         rig.keyDir  = normalize(vec3(0.15, 0.32, -0.93));
         rig.keyCol  = vec3(1.00, 0.92, 0.78) * (3.4 + 1.5 * rimBoost) * mKey;
@@ -445,7 +231,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.45, 0.56, 0.76) * 0.24 * mFill;
         rig.rimDir  = normalize(vec3(-0.45, 0.28, -0.85));
         rig.rimCol  = vec3(0.98, 0.92, 0.82) * (1.4 + 0.8 * rimBoost) * mRim;
-    } else if (uLightPreset == 4) {
+    } else if (preset == 4) {
         vec3 ld = length(uLightDir) > 0.01 ? normalize(uLightDir) : normalize(vec3(0.4, 0.55, 0.7));
         rig.keyDir  = ld;
         rig.keyCol  = vec3(1.00, 0.95, 0.88) * 3.2 * mKey;
@@ -470,12 +256,12 @@ float ropeShadow(vec3 p, vec3 L) {
     float res = 1.0;
     for (int i = 0; i < 20; i++) {
         float d = ropeSDFOnly(p + L * t);
-        if (d < 0.0008) return 0.04;
-        res = min(res, 10.0 * d / t);
-        t += clamp(d, 0.010, 0.12);
+        if(d<.0001)return .06;
+        res = min(res, 5.0 * d / t);
+        t += clamp(d, 0.004, 0.12);
         if (t > 1.0) break;
     }
-    return clamp(res, 0.04, 1.0);
+    return clamp(res, 0.06, 1.0);
 }
 
 float ropeAO(vec3 p, vec3 N) {
@@ -490,225 +276,139 @@ float ropeAO(vec3 p, vec3 N) {
     return clamp(1.0 - 2.6 * occ, 0.08, 1.0);
 }
 
-float gaussLobe(float x, float b) {
-    return exp(-0.5 * x * x / (b * b)) / (b * 2.5066283);
-}
-
-vec3 shadeBast(vec3 p, vec3 N, vec3 T, vec3 V, int matId, float alongU, LightRig rig, float ao) {
-    vec3 materialPoint=p;
-    if(uWindStrength>0. && matId>=1 && matId<=9) {
-        int yarn=matId-1;
-        float x=mix(X_MIN,yarnEndX(yarn/3,yarn%3,uSeed),alongU);
-        vec3 rnd=hash31(float(yarn)*6.13+uSeed*13.1+4.7);
-        float unfold=clamp((x-(X_UNRAVEL+.14+.10*rnd.x))/.72,0.,1.);
-        materialPoint.yz-=yarnWindOffset(x,unfold*unfold,rnd.x);
-    }
-    float nFine = vnoise3(materialPoint*38.+vec3(materialPoint.x*16.,0.,0.));
-    float yVar = hash11(float(matId) * 3.17 + 0.5);
-
-    // Raw natural hemp bast cellulose albedo (pure diffuse colour, no baked specular)
-    vec3 hempA = vec3(0.36, 0.27, 0.16);
-    vec3 hempB = vec3(0.49, 0.39, 0.24);
-    vec3 albedo = mix(hempA, hempB, clamp(0.45 * yVar + 0.55 * nFine, 0.0, 1.0));
-    // Slightly bleached/lighter dry tips at the frayed broom end
-    albedo = mix(albedo, vec3(0.55, 0.45, 0.29), smoothstep(0.65, 1.0, alongU) * 0.35);
-
-    if (matId == 10) {
-        // Dark tarred whipping twine collar
-        albedo = mix(vec3(0.065, 0.052, 0.042), vec3(0.11, 0.085, 0.065), nFine);
-    }
-
-    vec3 col = vec3(0.0);
-    for (int i = 0; i < 3; i++) {
-        vec3 L = (i == 0) ? rig.keyDir : (i == 1 ? rig.fillDir : rig.rimDir);
-        vec3 lc = (i == 0) ? rig.keyCol : (i == 1 ? rig.fillCol : rig.rimCol);
-        if (dot(lc, lc) < 1e-6) continue;
-
-        float sh = (i == 1) ? (0.45 + 0.55 * ao) : ropeShadow(p + N * 0.004, L);
-        float nl = max(dot(N, L), 0.0);
-        // Wrapped diffuse models rough fibrous micro-scatter across bast bundles
-        float wrap = clamp((dot(N, L) + 0.22) / 1.22, 0.0, 1.0);
-
-        // Anisotropic rough-fibre Kajiya-Kay / Marschner-style tangent sheen
-        vec3 H = normalize(L + V);
-        float th = dot(T, H);
-        float sinTH = sqrt(max(1.0 - th * th, 0.0));
-        float roughSpec = pow(sinTH, matId == 10 ? 22.0 : 12.0) * 0.14 * nl;
-
-        // Grazing fuzzy rim sheen on frayed bast surface
-        float nv = max(dot(N, V), 0.0);
-        float fuzzRim = pow(1.0 - nv, 3.2) * (0.22 + 0.45 * smoothstep(0.55, 1.0, alongU)) * max(dot(N, L) + 0.35, 0.0);
-
-        // Thin-tip backlit warmth
-        float tipTrans = smoothstep(0.62, 1.0, alongU) * pow(max(dot(-V, L), 0.0), 3.0) * 0.45 * (matId == 10 ? 0.0 : 1.0);
-
-        col += (albedo * (mix(nl, wrap, 0.35) / PI) * mix(0.25, 1.0, ao)
-             + vec3(roughSpec) * vec3(1.0, 0.93, 0.82)
-             + albedo * (fuzzRim * 0.55 + tipTrans)) * lc * sh;
-    }
-    return col;
-}
-
-vec3 shadeWhiskerLight(vec3 T, vec3 V, vec3 L, vec3 lCol, float sh) {
-    if (dot(lCol, lCol) < 1e-6) return vec3(0.0);
-    float sI = clamp(dot(L, T), -1.0, 1.0);
-    float sR = clamp(dot(V, T), -1.0, 1.0);
-    float th = 0.5 * (asin(sI) + asin(sR));
-    float td = 0.5 * (asin(sI) - asin(sR));
-    vec3 Lp = L - T * sI;
-    vec3 Vp = V - T * sR;
-    float cphi = clamp(dot(Lp, Vp) * inversesqrt(max(dot(Lp, Lp) * dot(Vp, Vp), 1e-8)), -1.0, 1.0);
-    float chalf = sqrt(0.5 + 0.5 * cphi);
-    float shalf = sqrt(0.5 - 0.5 * cphi);
-    float cd = max(cos(td), 0.28);
-    float cI = sqrt(max(1.0 - sI * sI, 0.0));
-    float norm = cI / (cd * cd);
-
-    float F = 0.042 + 0.958 * pow(1.0 - cd * chalf, 5.0);
-    float beta = 0.24; // rough bast cellulose
-    vec3 tint = vec3(0.74, 0.58, 0.36);
-
-    vec3 R  = vec3(F * 0.24 * chalf * gaussLobe(th, beta)) * norm;
-    vec3 TT = (1.0 - F) * (1.0 - F) * tint * 0.72 * (exp(-4.5 * chalf * chalf) * 0.55 + pow(shalf, 8.0) * 1.3) * gaussLobe(th, 0.85 * beta) * norm;
-    vec3 diff = tint * 0.26 * cI;
-    return ((R + diff) * sh + TT * mix(0.28, 1.0, sh)) * lCol;
-}
-
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-void main() {
-    prepareRopeWind();
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / max(uResolution.y, 1.0);
-    vec3 ro = uCamPos;
-    vec3 fw = normalize(uCamTarget - ro);
-    vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(rt, fw);
-    float fovRad = radians(uCamFov > 1.0 ? uCamFov : 35.0);
-    float fLen = 0.5 / tan(0.5 * fovRad);
-    vec3 rd = normalize(fw * fLen + rt * uv.x + up * uv.y);
-    float pxScale = (2.0 * tan(0.5 * fovRad)) / max(uResolution.y, 1.0);
-
-    LightRig rig = getLightRig();
-
-    // Neutral dark warm-charcoal studio backdrop
-    vec3 bg = mix(vec3(0.018, 0.018, 0.021), vec3(0.036, 0.037, 0.043), clamp(uv.y + 0.5, 0.0, 1.0));
-    bg *= clamp(1.0 - 0.22 * dot(uv, uv), 0.6, 1.0);
-
-    // 1. Raymarch 9-yarn hierarchical rope SDF
-    float tHit = 1e5;
-    int matId = 0;
-    vec3 hitTan = vec3(1.0, 0.0, 0.0);
-    float alongU = 0.0;
-    bool hit = false;
-
-    // Bounding sphere around rope
-    vec3 oc = ro - vec3(0.0, -0.02, 0.0);
-    float b = dot(oc, rd);
-    float c = dot(oc, oc) - pow(1.48+length(ropeBend)+1.7*length(looseBend),2.);
-    if (b * b - c > 0.0) {
-        float t = max(0.01, -b - sqrt(b * b - c));
-        float tMax = -b + sqrt(b * b - c);
-        for (int i = 0; i < 96; i++) {
-            vec3 p = ro + rd * t;
-            int mid; vec3 ft; float au;
-            float d = ropeSDF(p, mid, ft, au);
-            if (d < 0.0007) {
-                tHit = t;
-                matId = mid;
-                hitTan = ft;
-                alongU = au;
-                hit = true;
-                break;
-            }
-            t += d * 0.78;
-            if (t > tMax) break;
+float sq(float x){return x*x;}
+vec3 shadeBast(vec3 p,vec3 N,vec3 T,vec3 V,int id,float x,LightRig rig,float ao){
+    float r=.045;vec3 t;
+    vec2 q=p.yz-axis(x);
+    if(id!=10)q=p.yz-yarnPos((id-1)/3,(id-1)%3,x,uSeed,t,r).yz;
+    float a=atan(q.x,q.y+1.e-8)-roll;
+    float u=a-6.*x+.06*sin(26.*x+float(id)+2.*a)+.024*sin(63.*x+a);
+    if(id==10)u=x*21.+.036*sin(a*19.+150.*x);
+    vec3 coord=vec3(circle(u),x);
+    float coarse=vnoise3(coord*vec3(12,12,8));
+    float mid=vnoise3(coord*vec3(43,43,19)+.92*coarse);
+    float fine=vnoise3(coord*vec3(99,99,89)+1.4*mid);
+    float micro=vnoise3(coord*vec3(134,134,165)+2.*fine);
+    // Filter the finest bundles where a pixel spans much of the yarn arc.
+    float arc=footprint/(max(id==10?.045:r,.005)*max(.16,abs(dot(N,V))));
+    float grain=.57*(coarse-.5)+.86*(mid-.5)*(1.-.8*smoothstep(.04,.18,arc))
+                +.91*(fine-.5)*(1.-smoothstep(.025,.11,arc))
+                +.68*(micro-.5)*(1.-smoothstep(.014,.07,arc));
+    grain*=mix(.36,1.,smoothstep(.02,.42,abs(dot(N,V))));
+    vec3 dye=mix(vec3(.16,.076,.029),vec3(.51,.342,.175),.7*coarse+.3*hash11(float(id)+.2));
+    if(id==10)dye=vec3(.057,.032,.018);
+    dye*=exp(1.52*grain);
+    vec3 n=normalize(N+cross(T,N)*grain*.94);
+    vec3 col=dye*vec3(.16,.17,.21)*ao*ao;
+    for(int i=0;i<3;i++){
+        vec3 L=i==0?rig.keyDir:i==1?rig.fillDir:rig.rimDir;
+        vec3 lc=i==0?rig.keyCol:i==1?rig.fillCol:rig.rimCol;
+        float sh=i==1?ao:ropeShadow(p+.004*N,L);
+        float light=max(0.,dot(n,L)*.84+.16);
+        float sheen=exp(-14.*sq(dot(T,normalize(L+V+1.e-6))));
+        float fuzz=sq(1.-abs(dot(N,V)));
+        col+=lc*sh*ao*(light*(dye*.31+.015*sheen)+dye*.14*fuzz*max(dot(n,L)+.4,0.));
+    }
+    return col;
+}
+vec3 shadeWhisker(vec3 p,vec3 T,vec3 V,LightRig rig,float sh){
+    return vec3(.49,.318,.148)*(.073+rig.fillCol*.11+sh*(rig.keyCol*.21+rig.rimCol*.195)*
+      (1.-.65*sq(dot(T,rig.keyDir))));
+}
+void main(){
+    phase=TAU*fract(uTime/3.);
+    roll=.23*sin(phase+.45);
+    flow=length(uWindDirection)>.001?normalize(uWindDirection).yz:vec2(.94,.32);
+    vec3 gust=windInstanceSample(uTime,1.,uWindStrength,uWindAnchorWorld,uWindWaveVector,uWindID);
+    flow*=1.+1.6*gust.x;
+    preset=uLightMode>=2?uLightMode:uLightPreset;
+    mask=uLightMask==0 && length(uCamPos)==0.?7:uLightMask;
+    LightRig rig=getLightRig();
+    vec3 ro=length(uCamPos)<.001?vec3(.22,.28,2.4):uCamPos;
+    vec3 target=length(uCamPos)<.001?vec3(.05,0,0):uCamTarget;
+    if(uCamMode==1)target+=vec3(.21,-.03,.04);
+    vec3 fw=normalize(target-ro),rt=normalize(cross(fw,vec3(0,1,.00001))),up=cross(rt,fw);
+    float px=2.*tan(radians(uCamFov>1.?uCamFov:35.)*.5)/uResolution.y*(uCamMode==1?.445:1.);
+    vec2 uv=gl_FragCoord.xy-.5*uResolution;
+    vec3 rd=normalize(fw+px*(uv.x*rt+uv.y*up));
+    vec3 col=vec3(.006,.011,.015)+vec3(.017,.028,.034)*exp(-3.*dot(uv/uResolution.y-vec2(.25,.2),uv/uResolution.y-vec2(.25,.2)));
+    float depth=100.,ao=1.,dist=max(.001,length(ro)-1.65);
+    int id=0;vec3 N=vec3(0);
+    for(int j=0;j<132;j++){
+        vec3 p=ro+rd*dist;
+        float h=ropeSDFOnly(p);
+        if(h<.00032){
+            vec3 T;float u;
+            ropeSDF(p,id,T,u);N=ropeNormal(p);depth=dist;
+            ao=ropeAO(p,N);
+            footprint=dist*px;
+            col=shadeBast(p,N,T,-rd,id,u,rig,ao);
+            break;
         }
+        dist+=.49*h;
+        if(dist>length(ro)+1.65)break;
     }
-
-    vec3 baseCol = bg;
-    vec3 bestNorm = vec3(0.0);
-    float bestAO = 1.0;
-    float bestId = 0.0;
-    if (hit) {
-        vec3 pHit = ro + rd * tHit;
-        bestNorm = ropeNormal(pHit);
-        bestAO = ropeAO(pHit, bestNorm);
-        baseCol = shadeBast(pHit, bestNorm, hitTan, -rd, matId, alongU, rig, bestAO);
-        bestId = float(matId) / 11.0;
-    }
-
-    // 2. Analytic Level-3 loose bast-cellulose whiskers (with energy-preserving coverage)
-    vec3 accumW = vec3(0.0);
-    float alphaW = 0.0;
-    float bestTW = tHit;
-    if (b * b - c > 0.0) {
-        vec3 V = -rd;
-        for (int i = 0; i < NUM_WHISKERS; i++) {
-            vec3 p0, p1, p2;
-            float rRoot;
-            evalWhisker(i, uSeed, p0, p1, p2, rRoot);
-
-            // Evaluate 3 segments along the quadratic Bezier whisker
-            float bestD = 1e5, bestTS = 1e5, bestS = 0.0;
-            vec3 bestTDir = vec3(1.0, 0.0, 0.0);
-            vec3 qPrev = p0;
-            for (int seg = 1; seg <= 3; seg++) {
-                float s1 = float(seg) / 3.0;
-                float om = 1.0 - s1;
-                vec3 qCur = om * om * p0 + 2.0 * om * s1 * p1 + s1 * s1 * p2;
-                vec3 res = raySegClosest(ro, rd, qPrev, qCur);
-                if (res.x < bestD) {
-                    bestD = res.x;
-                    bestTS = res.y;
-                    bestS = mix(float(seg - 1) / 3.0, s1, res.z);
-                    bestTDir = normalize(qCur - qPrev + vec3(1e-6));
-                }
-                qPrev = qCur;
-            }
-
-            if (bestTS < tHit) {
-                float rad = rRoot * mix(1.0, 0.20, bestS);
-                float cov = fibreCoverage(bestD, rad, bestTS * pxScale);
-                if (cov > 0.005) {
-                    vec3 pW = ro + rd * bestTS;
-                    float shK = ropeShadow(pW, rig.keyDir);
-                    float shR = ropeShadow(pW, rig.rimDir);
-                    vec3 wCol = shadeWhiskerLight(bestTDir, V, rig.keyDir,  rig.keyCol,  shK)
-                              + shadeWhiskerLight(bestTDir, V, rig.fillDir, rig.fillCol, 0.85)
-                              + shadeWhiskerLight(bestTDir, V, rig.rimDir,  rig.rimCol,  shR);
-                    float w = cov * (1.0 - alphaW * 0.72);
-                    accumW += wCol * w;
-                    alphaW = clamp(alphaW + cov * (1.0 - alphaW), 0.0, 1.0);
-                    if (bestTS < bestTW && cov > 0.25) {
-                        bestTW = bestTS;
-                        bestNorm = bestTDir;
-                        bestId = 0.92;
-                    }
-                }
-            }
+    // Broken bundles and shorter flyaways. Integrate coverage once per curve.
+    float alpha=0.;vec3 fibre=vec3(0);
+    for(int j=0;j<840;j++){
+        int s=j%3,y=(j/3)%3;
+        float k=float(j)+uSeed*21.;
+        vec3 h=hash31(k*2.17+.9),b=hash31(k*4.91+5.3);
+        bool end=j<345;
+        bool lint=j>=540;
+        float x=end?yarnEndX(s,y,uSeed)-.18*h.x-.045:mix(-1.,.36,h.x);
+        float r;vec3 T;
+        vec3 root=yarnPos(s,y,x,uSeed,T,r);
+        vec2 radial=circle(h.y*TAU+roll);
+        if(!end){
+            if(abs(x+.67)<.093)continue;
+            vec2 outwards=root.yz-axis(x)-cinch(x)*strand(s,x);
+            radial=normalize(outwards+.035*radial);
         }
+        root.yz+=radial*r*.93;
+        if(lint && h.z<.43)T=-T;
+        float len=end?.105+.182*b.x:.046+.137*b.x;
+        if(lint)len=.025+.073*b.x;
+        if(length(cross(root-ro,rd))>len*1.95+.01)continue;
+        vec3 prev=root,dir=vec3(1,0,0);
+        float best=10.,z=0.,u=0.;
+        for(int i=1;i<=18;i++){
+            float f=float(i)/18.;
+            vec3 q=root+T*f*len;
+            float curl=roll+b.z*TAU;
+            q.yz+=len*(.021+.043*h.z)*(circle(curl+f*(6.+6.*b.y))-circle(curl));
+            if(lint)q.yz+=len*radial*.41*sin(f*2.65);
+            q.yz+=len*f*(radial*(.18+.46*b.y)+f*(circle(roll+h.z*TAU)*.37+flow*.14*sin(2.*phase-5.*x+b.z)-vec2(.105,0.))
+                    +.046*(circle(f*5.+b.z*TAU+roll)-circle(b.z*TAU+roll)));
+            vec3 v=q-prev,w=prev-ro;
+            vec3 dv=v-rd*dot(rd,v);
+            float t=clamp(-dot(w,dv)/max(dot(dv,dv),1.e-10),0.,1.);
+            vec3 dp=w+t*v;
+            float d=length(cross(rd,dp));
+            if(d<best){best=d;z=dot(rd,dp);u=f+(t-1.)/18.;dir=v;}
+            prev=q;
+        }
+        if(z>=depth || z<=0.)continue;
+        float width=(end?.00031+.00127*b.z:(lint?.00048:.00070))*(1.-.91*u*u);
+        float pix=px*z;
+        float cov=smoothstep(.0,.085,u)*(1.-smoothstep(max(0.,width-.63*pix),width+.72*pix,best))*min(1.,2.*width/pix);
+        if(cov<.001)continue;
+        vec3 p=ro+rd*z;
+        float sh=ropeShadow(p,rig.keyDir);
+        vec3 c=shadeWhisker(p,normalize(dir),-rd,rig,sh)*(.27+1.15*h.y)*(.87+.13*sin(31.*u+53.*b.x));
+        fibre+=c*cov*(1.-alpha);
+        alpha+=cov*(1.-alpha);
     }
-
-    vec3 col = baseCol * (1.0 - alphaW) + accumW;
-
-    if (uDebugMode == 1) {
-        vec3 nVis = (hit || alphaW > 0.1) ? bestNorm * 0.5 + 0.5 : vec3(0.05);
-        fragColor = vec4(nVis, 1.0);
-        return;
-    } else if (uDebugMode == 2) {
-        vec3 idCol = bestId > 0.0 ? 0.5 + 0.45 * cos(TAU * (bestId + vec3(0.0, 0.33, 0.67))) : vec3(0.04);
-        fragColor = vec4(idCol, 1.0);
-        return;
-    } else if (uDebugMode == 3) {
-        fragColor = vec4(vec3(hit ? bestAO : 0.04, alphaW, hit ? alongU : 0.0), 1.0);
-        return;
-    }
-
-    float expScale = uExposure > 0.05 ? uExposure : 1.0;
-    col = acesToneMap(max(col * expScale, 0.0));
-    col = pow(col, vec3(1.0 / 2.2));
-    fragColor = vec4(col, 1.0);
+    col=col*(1.-alpha)+fibre;
+    col=pow(acesToneMap(col*(uExposure>.05?uExposure:1.)),vec3(1./2.2));
+    if(uDebugMode==1)col=.5+.5*N;
+    if(uDebugMode==2)col=.5+.45*cos(float(id)*2.3+vec3(0,2,4));
+    if(uDebugMode==3)col=vec3(ao,alpha,min(depth/4.,1.));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1.);
 }

@@ -30,107 +30,167 @@ float fbm(vec2 p) {
     return .53*noise(p)+.265*noise(a)+.135*noise(b)+.07*noise(m*b);
 }
 
-float inside(float d) {
-    float w=max(fwidth(d)*.65,.00001);
-    return 1.-smoothstep(-w,w,d);
+// Filmic fit by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+uniform float uTime;
+uniform int uCamMode, uLightMode;
+uniform float uOpen;
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+float edge(vec2 d,float b){
+    d+=b;
+    return min(max(d.x,d.y),0.)+length(max(d,0.))-b;
 }
-
-float sq(float x) { return x*x; }
-
-float gauss(float x) { return exp(-sq(x)); }
-
-vec3 studio(vec3 n,float rough) {
-    vec3 r=reflect(vec3(0.,0.,-1.),n);
-    float strip=gauss((r.x+.48*r.y+.32)/(.08+.42*rough));
-    float window=smoothstep(-.18-rough,.05+rough,r.y+.43*r.x);
-    float warm=gauss((r.y+.2*r.x+.40)/(.12+.26*rough));
-    return vec3(.14,.17,.21)+window*vec3(.52,.58,.64)+strip*vec3(.85,.91,.97)+warm*vec3(.57,.37,.19);
+float relief(vec2 p){
+    return edge(abs(p)-vec2(1.145,.218),.178);
 }
-
-float pull(vec3 p) {
-    // A bent bar: the two returns dive into the escutcheon and the middle clears it.
+float bead(float x){
+    return clamp(round((x-.406)/.058),0.,2.)*.058+.406;
+}
+// Distance from a straight grip, quarter-circle centreline and vertical return.
+float bow(vec3 p){
+    vec2 d=vec2(abs(p.x)-.54,p.z-.30);
+    float lateral=d.x<0.?d.y-.19:(d.y<0.?d.x-.19:length(d)-.19);
+    return length(vec2(lateral,p.y));
+}
+vec2 hardware(vec3 p){
+    float x=abs(p.x), z=p.z;
+    float r=length(vec2(x-.73,p.y));
+    float s=relief(p.xy);
+    float plate=edge(vec2(s,abs(z-.026)-.026),.012);
+    plate=min(plate,length(vec2(s+.029,z-.051))-.009);
+    float a=max(bow(p)-(.081+.031*bell(x/.333)),.087-z);
+    float h=length(p.yz-vec2(0,.49));
+    float b=bead(x);
+    float beadD=length(vec2(x-b,h-.081))-(.025+.003*step(.5,b));
+    a=min(a,beadD);
+    float foot=edge(vec2(r-.146,abs(z-.072)-.020),.009);
+    foot=min(foot,edge(vec2(r-.117,abs(z-.105)-.017),.010));
+    foot=min(foot,length(vec2(r-.083,z-.135))-.018);
+    vec2 q=rotate(p.x<0.?-.51:.33)*vec2(x-.995,p.y);
+    float screw=edge(vec2(length(q)-.058,abs(z-.056)-.023),.011);
+    screw=max(screw,z-.08+2.6*dot(q,q));
+    screw=max(screw,min(z-.061,.008-abs(q.y)));
+    vec2 best=vec2(plate,1.);
+    if(a<best.x)best=vec2(a,2.);
+    if(foot<best.x)best=vec2(foot,3.);
+    if(screw<best.x)best=vec2(screw,4.);
+    return best;
+}
+vec3 normalAt(vec3 p){
+    const vec2 k=vec2(1,-1);
+    const float e=.00032;
+    return normalize(k.xyy*hardware(p+k.xyy*e).x+k.yyx*hardware(p+k.yyx*e).x+
+                     k.yxy*hardware(p+k.yxy*e).x+k.xxx*hardware(p+k.xxx*e).x);
+}
+vec3 light;
+float shadow(vec3 p){
+    float v=1., t=.005;
+    for(int i=0;i<38;i++){
+        float d=hardware(p+light*t).x;
+        v=min(v,6.*d/t);
+        t+=max(.003,d);
+        if(v<.002||p.z+light.z*t>.61||t>2.) break;
+    }
+    return clamp(v,0.,1.);
+}
+vec3 oak(vec2 p,float vis){
+    float drift=fbm(p*vec2(1.7,4.));
+    float y=p.y+.061*drift+.005*noise(p*vec2(3,17));
+    float band=y*12.+1.35*noise(vec2(p.x*.56,y*3.1))+.6*sq(p.x-.2);
+    float ring=.5+.5*cos(6.283185*band);
+    float fibre=noise(vec2(p.x*7.,y*320.));
+    float pore=noise(vec2(p.x*56.,y*360.));
+    float dark=smoothstep(.58,.87,pore)*(.18+.82*ring);
+    float cut=fbm(vec2(3.*p.x,84.*y));
+    float value=.4*drift+.34*cut+.22*fibre-.16*ring-.21*dark;
+    vec3 base=mix(vec3(.043,.012,.006),vec3(.164,.066,.029),max(.02,value));
+    float ao=smoothstep(-.02,.115,relief(p));
+    float lamp=bell(length(p-light.xy*.81)*.94);
+    return (base+vec3(.007,.008,.009))*(.18+.82*ao)*(.17+vis*(.16+.95*lamp));
+}
+vec3 room(vec3 p,vec3 r,float rough,float vis){
+    vec3 h=normalize(r+.38*p);
+    float w=.031+.43*rough;
+    float strip=bell((h.y+.23*h.x+.42+.48*light.y)/w)*bell((h.x-.58*light.x)/.69);
+    float sky=smoothstep(.24-w,.24+w,h.y-.21*h.x);
+    float key=exp(-sq(dot(r-light,normalize(vec3(0,light.z,-light.y)))/(.073+.52*rough))
+                  -sq(length(r-light)/(.45+rough)));
+    vec3 col=vec3(.041,.035,.031)+vec3(.19,.24,.30)*sky;
+    col+=vec3(1.15,.95,.73)*strip+vec3(3.9,3.6,3.2)*key*vis/(1.+5.*rough);
+    col+=vec3(.46,.58,.75)*bell((h.x-.72)/(.085+w));
+    return mix(vec3(.094,.043,.021),col,smoothstep(-.28,.12,r.z));
+}
+vec3 render(vec2 uv){
+    vec3 view=normalize(vec3(.29,-1.04,1.));
+    vec3 right=normalize(cross(vec3(0,1,0),view)),up=cross(view,right);
+    vec3 target=uCamMode==1?vec3(.413,0,.45):vec3(0,0,.175);
+    vec3 p=target+(right*uv.x+up*uv.y)*(uCamMode==1?.32:1.);
+    p+=view*((.61-p.z)/view.z);
+    vec2 hit=vec2(1);
+    for(int i=0;i<105;i++){
+        hit=hardware(p);
+        if(hit.x<.00015||p.z<0.)break;
+        p-=view*hit.x*.92;
+    }
+    bool metal=hit.x<.00015&&p.z>0.;
+    if(!metal)p-=view*(p.z/view.z);
+    vec3 n=metal?normalAt(p):vec3(0,0,1);
+    float vis=shadow(p+.002*n);
+    if(!metal)return oak(p.xy,vis);
+    float ao=1.;
+    for(int j=1;j<=4;j++){
+        float t=.012*float(j*j);
+        ao-=.28*max(0.,1.-min(hardware(p+n*t).x,p.z+n.z*t)/t);
+    }
+    ao=clamp(ao,.17,1.);
     float x=abs(p.x);
-    float t=smoothstep(.49,.84,x);
-    vec2 crossSection=vec2(p.y,p.z-(.37-.32*t));
-    float rib=.010*cos(72.*p.x)*smoothstep(.32,.50,x)*(1.-smoothstep(.69,.79,x));
-    float radius=.108+.031*gauss(p.x/.42)+rib;
-    float dx=max(x-.82,0.);
-    return length(vec3(dx,crossSection))-radius;
-}
-float plate(vec3 p) {
-    vec2 q=abs(p.xy)-vec2(.78,.125);
-    float body=length(max(q,0.))+min(max(q.x,q.y),0.)-.112;
-    return max(body,abs(p.z-.018)-.032);
-}
-float scene(vec3 p) { return min(p.z+.033,min(pull(p),plate(p))); }
-vec3 normalAt(vec3 p) {
-    float e=.001;
-    return normalize(vec3(scene(p+vec3(e,0,0))-scene(p-vec3(e,0,0)),
-                          scene(p+vec3(0,e,0))-scene(p-vec3(0,e,0)),
-                          scene(p+vec3(0,0,e))-scene(p-vec3(0,0,e))));
-}
-vec3 study(vec2 p) {
-    vec2 uv=rotate(.31)*(p-vec2(.015,.015));
-    vec3 view=normalize(vec3(.12,-.69,1.));
-    vec3 right=normalize(cross(vec3(0,1,0),view)), up=cross(view,right);
-    vec3 ro=view*2.7+right*uv.x*.94+up*uv.y*.94;
-    float travel=0.;
-    for(int i=0;i<78;i++) {
-        float d=scene(ro-travel*view);
-        if(d<.00055) break;
-        travel+=max(.0004,d*.66);
+    vec2 uvw=p.xy+vec2(.36,.83)*p.z;
+    if(hit.y==2.){
+        // Unwrap by arc length down both bends and along the posts.
+        vec2 d=vec2(x-.54,p.z-.30);
+        float arc=d.x<0.?d.x:(d.y<0.?.2984513-d.y:.19*atan(d.x,d.y));
+        float outside=d.x<0.?d.y-.19:(d.y<0.?d.x-.19:length(d)-.19);
+        uvw=vec2(sign(p.x)*(.54+arc),.106*atan(p.y,outside));
     }
-    vec3 hit=ro-view*travel,n=normalAt(hit);
-    vec3 light=normalize(vec3(-.65,.72,1.));
-    float shadow=1., walk=.009;
-    for(int i=0;i<28;i++) {
-        float d=scene(hit+n*.003+light*walk);
-        shadow=min(shadow,8.*d/walk);
-        walk+=clamp(d,.006,.16);
-        if(walk>1.05 || d<.0004) break;
-    }
-    shadow=.39+.61*clamp(shadow,0.,1.);
-    vec2 xy=hit.xy;
-    if(hit.z<-.024){
-        float streak=fbm(vec2(xy.x*2.,xy.y*17.));
-        float annual=sin(57.*xy.y+15.*streak+2.*sin(2.*xy.x));
-        vec3 wood=mix(vec3(.13,.064,.039),vec3(.35,.175,.089),streak+.12*annual);
-        float rays=noise(vec2(xy.x*33.+3.*streak,xy.y*185.));
-        wood+=vec3(.075,.035,.010)*smoothstep(.64,.83,rays);
-        return wood*shadow*(.88+.19*noise(xy*vec2(9.,240.)));
-    }
-    float isPull=step(pull(hit),plate(hit));
-    float angle=atan(hit.y,hit.z-.37+.00001);
-    vec2 metalUV=xy+vec2(.0,.26*angle)*isPull;
-    float ox=fbm(metalUV*23.);
-    float shoulders=smoothstep(.42,.61,abs(hit.x))*(1.-smoothstep(.68,.80,abs(hit.x)));
-    float crest=.5+.5*cos(72.*hit.x);
-    float handling=(1.-smoothstep(.39,.84,abs(hit.x)))*(.58+.42*n.z)+shoulders*crest*.74;
-    float polish=smoothstep(.37,.91,handling+.53*(ox-.48))*isPull;
-    float rub=noise(vec2(7.*metalUV.x,245.*metalUV.y));
-    polish*=.90+.10*rub;
-    float edgeBand=gauss((abs(hit.y)-.218)/.009);
-    float patina=fbm(metalUV*8.);
-    vec3 aged=mix(vec3(.16,.094,.045),vec3(.25,.28,.18),smoothstep(.43,.67,patina));
-    vec3 brass=mix(aged,vec3(.89,.62,.31),polish);
-    vec3 reflected=reflect(-view,n);
-    vec3 clockNormal=normalize(vec3(reflected.xy,1.+reflected.z+.001));
-    vec3 col=brass*(.32+.72*studio(clockNormal,mix(.56,.085,polish)));
-    col+=vec3(.14,.10,.056)*polish*gauss((reflected.x-.21)/.48);
-    col*=.92+.14*ox+.046*(rub-.5);
-    col+=vec3(.19,.14,.072)*edgeBand*(1.-isPull);
-    float pore=noise(metalUV*300.);
-    col*=.94+.1*pore*(1.-polish);
-    // Two slotted fixings are visible at the ends of the back plate.
-    float sr=length(vec2(abs(hit.x)-.814,hit.y-.156));
-    if(isPull<.5){
-        col=mix(col,vec3(.44,.32,.16)*(.7+.3*ox),inside(sr-.037));
-        col*=1.-.79*inside(sr-.029)*inside(abs(hit.y-.156+.4*(abs(hit.x)-.814))-.005);
-    }
-    return col*shadow;
+    vec2 mapUV=uvw+.011*vec2(noise(uvw*77.),noise(uvw*85.+9.));
+    float blot=fbm(mapUV*11.);
+    float crust=fbm(mapUV*54.);
+    float fleck=noise(uvw*339.);
+    float ox=.55*blot+.36*crust+.09*fleck;
+    float pressure=0.;
+    if(hit.y==2.){
+        float thumb=bell((p.x+.028)/.363)*(.72+.6*max(0.,n.z));
+        float ribs=smoothstep(.089,.107,length(p.yz-vec2(0,.49)))*smoothstep(.371,.39,x)*(1.-smoothstep(.54,.565,x));
+        pressure=max(thumb,ribs*.78)+.28*bell((p.z-.49)/.135)*abs(n.y);
+    }else if(hit.y==1.)pressure=.59*smoothstep(.052,.059,p.z)+.42*smoothstep(.82,1.,length(n.xy));
+    else pressure=.3+.29*length(n.xy);
+    float rubbed=smoothstep(.32,.74,pressure+1.45*(ox-.5));
+    float green=smoothstep(.523,.71,1.-ox+.12*(1.-ao));
+    float line=noise(uvw*vec2(24,558.));
+    float scratch=smoothstep(.73,.93,noise((rotate(.22)*uvw)*vec2(21,418.)));
+    float rough=mix(.45,.085,rubbed)+.08*(line-.5)+.11*scratch;
+    vec3 slope=vec3(fleck-.5,line-.5,crust-.5)*mix(.22,.045,rubbed);
+    vec3 ns=normalize(n+slope);
+    vec3 r=reflect(-view,ns);
+    vec3 patina=mix(vec3(.115,.062,.032),vec3(.039,.107,.089),green);
+    vec3 brass=vec3(.86,.535,.227);
+    vec3 spec=mix(patina*.92,brass,rubbed);
+    spec=mix(spec,vec3(.94),pow(1.-clamp(dot(ns,view),0.,1.),5.)*.54);
+    vec3 diffuse=mix(patina,brass*.041,rubbed)*(.21+.37*max(dot(ns,light),0.)*vis);
+    vec3 c=diffuse+spec*room(p,r,rough,vis)*(.34+.66*vis);
+    return c*ao*ao*(.65+.67*ox+.14*(line-.5)-.26*scratch);
 }
-
-void main() {
-    vec2 position=(2.0*gl_FragCoord.xy-uResolution)/max(1.0,min(uResolution.x,uResolution.y));
-    fragColor=vec4(clamp(study(position),0.0,1.0),1.0);
+void main(){
+    float a=6.2831853*fract(uTime/3.);
+    light=normalize(vec3(.99*sin(a),.54+.49*cos(a),1.));
+    if(uLightMode==2)light=normalize(vec3(-1.,.31+.38*sin(a),.24+.07*cos(a)));
+    if(uLightMode==3)light=normalize(vec3(.21+.28*sin(a),1.,.32+.08*cos(a)));
+    vec2 res=max(vec2(1),uResolution);
+    vec2 uv=rotate(.46)*(2.*gl_FragCoord.xy-res)/min(res.y,res.x*.75);
+    vec2 delta=rotate(.46)*vec2(.48,-.37)/min(res.y,res.x*.75);
+    vec3 c=.5*(render(uv+delta)+render(uv-delta));
+    c=max(c,vec3(.004));
+    c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.45455));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

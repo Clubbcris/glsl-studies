@@ -1,4 +1,7 @@
 #version 300 es
+// Hash: David Hoskins. Quadratic blend and tetrahedral normal: Inigo Quilez.
+// Filmic curve: Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-ceramics-lib-03-kintsugi-gold-lacquer-seam
 // Kintsugi dark glazed stoneware dish fractured into 4 interlocking shards
 // rejoined by proud urushi lacquer seams dusted with anisotropic metallic gold
 // powder and subtle red-lacquer (bengara urushi) undercoat peeks.
@@ -78,21 +81,17 @@ float fbm2(vec2 p) {
 // Seed centers in dish XZ rest space, positioned so a dramatic asymmetric
 // Y-and-branching kintsugi river runs across the center and rim of the dish.
 vec2 shardSeed(int i) {
-    if (i == 0) return vec2(-0.42,  0.34);
-    if (i == 1) return vec2( 0.45,  0.25);
-    if (i == 2) return vec2(-0.34, -0.42);
-    return vec2( 0.37, -0.34);
+    if (i == 0) return vec2(-0.12,  0.24);
+    if (i == 1) return vec2( 0.56,  0.04);
+    if (i == 2) return vec2(-0.54, -0.16);
+    return vec2( 0.03, -0.62);
 }
 
 // Horizontal separation displacement along the studio bench controlled by uOpen
 vec3 shardShift(int i) {
     float op = smoothstep(0.0, 1.0, sat(uOpen));
     if (op <= 0.0001) return vec3(0.0);
-    vec2 dir;
-    if (i == 0)      dir = vec2(-0.115,  0.088);
-    else if (i == 1) dir = vec2( 0.125,  0.068);
-    else if (i == 2) dir = vec2(-0.088, -0.108);
-    else             dir = vec2( 0.105, -0.092);
+    vec2 dir=(shardSeed(i)+vec2(.0,.13))*.27;
     return vec3(dir.x, 0.0, dir.y) * op;
 }
 
@@ -115,13 +114,13 @@ vec2 warpFractureXZ(vec3 q) {
         vnoise2(p * 17.5 + vec2(q.y * 5.5, 4.2)) - 0.5,
         vnoise2(p * 17.5 + vec2(9.6, q.y * 5.5)) - 0.5
     ) * 0.014;
-    return p + w1 + w2 + w3;
+    vec2 chips=vec2(vnoise2(p*43.0),vnoise2(p*39.0+8.0))-.5;
+    return p + w1 + w2*1.28 + w3*1.45 + chips*.008;
 }
 
 // Signed distance to Voronoi cell i (negative inside shard i, positive outside).
 // Exact bisector max over the other 3 shards ensures watertight fit at uOpen = 0.
-float shardCellSDF(vec3 q, int idx) {
-    vec2 w = warpFractureXZ(q);
+float cell(vec2 w,int idx) {
     vec2 si = shardSeed(idx);
     float d = -1e5;
     for (int j = 0; j < 4; j++) {
@@ -136,6 +135,7 @@ float shardCellSDF(vec3 q, int idx) {
     return d;
 }
 
+float shardCellSDF(vec3 q,int i){return cell(warpFractureXZ(q),i);}
 // ---------- Curved Dark Glazed Stoneware Dish SDF (Rest Space) ----------
 // Spherical-section shallow Japanese stoneware dish + unglazed foot ring (kodai)
 float dishBodySDF(vec3 q) {
@@ -154,19 +154,17 @@ float dishBodySDF(vec3 q) {
                 + 0.0045 * smoothstep(0.84, 1.0, rimT);
 
     // Subtle concentric potter's wheel throwing rings on dish surface
-    float throwRibs = 0.0014 * sin(r * 54.0 + 0.4 * sin(ang * 2.0)) * smoothstep(0.14, 0.35, r);
-    float dShell = abs(dSph) - halfT - throwRibs;
-
-    // Hand-thrown slightly organic rim height
-    float yRim = 0.355 + 0.011 * sin(3.0 * ang + 0.55) + 0.005 * cos(5.0 * ang - 0.35);
-    float dTop = q.y - yRim;
-    float dDish = smax(dShell, dTop, 0.019);
+    float ribs = .00038*sin(43.*r+1.9*sin(9.*r)+.5*sin(ang*3.))*smoothstep(.1,.45,r);
+    // End the circular section on its normal, rounding the full clay thickness.
+    float a=.676+.008*sin(3.*ang+.55)+.004*cos(5.*ang-.35);
+    float axial=r*cos(a)+(q.y-1.46)*sin(a);
+    float dDish=(axial>0.?length(vec2(r,1.46-q.y)-1.4*vec2(sin(a),cos(a))):abs(dSph))-halfT-ribs;
 
     // Grounded stoneware foot ring (kodai) resting cleanly on y = 0.0
     float footMidR = 0.375;
     float footHalfW = 0.036;
     float dFootRad = abs(r - footMidR) - footHalfW;
-    float dFootY = max(-q.y, q.y - 0.088);
+    float dFootY = max(-q.y, q.y - 0.105);
     float dFoot = max(dFootRad, dFootY);
     // Gentle chamfer at bottom of foot ring
     dFoot = smax(dFoot, (abs(r - footMidR) - footHalfW + 0.008) - q.y * 1.15, 0.005);
@@ -176,60 +174,33 @@ float dishBodySDF(vec3 q) {
 
 // Local width of proud kintsugi lacquer bead (slightly wider at triple junctions & organic)
 float seamHalfWidth(vec3 q) {
-    float n = vnoise2(q.xz * 12.0 + vec2(4.7, -3.1));
-    return 0.0155 + 0.0055 * n;
+    float w=.006+.009*vnoise2(q.xz*9.+2.)+.004*vnoise2(q.xz*55.);
+    return w+.010*smoothstep(.75,.96,vnoise2(q.xz*16.));
 }
-
-// Distance to shard i and its attached proud kintsugi urushi lacquer bead
-vec2 shardAndBeadDist(vec3 p, int idx) {
-    vec3 q = p - shardShift(idx);
-    float dDish = dishBodySDF(q);
-    float dCell = shardCellSDF(q, idx);
-
-    // Subtle 3D chipped roughness on the ceramic fracture bevel face
-    float chip = (vnoise2(vec2(q.x + q.z, q.y) * 48.0) - 0.5) * 0.0018;
-    // Slight recess inside the ceramic joint where urushi lacquer sits
-    float crackGap = 0.0042 + chip;
-    // Beveled shard edge (smooth max gives realistic micro-bevel along fracture edge)
-    float dShard = smax(dDish, dCell + crackGap, 0.0052);
-
-    // Proud kintsugi urushi lacquer seam crowning the fracture line on the dish surface
-    // Adheres to each shard's beveled joint edge so uOpen reveals its sculpted cross-section.
-    float wSeam = seamHalfWidth(q);
-    // Distance along the seam wall: centered right on the fracture seam (-0.001..wSeam)
-    float dAcross = max(dCell + 0.0005, -(dCell + wSeam));
-    // Keep bead hugging the surface of the dish (both interior and exterior faces)
-    float dBeadSurf = abs(dDish) - 0.0068;
-    // Rounded proud profile along the crack edge
-    float edgeT = sat((-dCell) / max(wSeam, 0.004));
-    float archLift = 0.0066 * sin(edgeT * PI * 0.88) * smoothstep(0.004, 0.025, q.y);
-    float dBead = max(dDish - archLift, dAcross);
-    // Also fill the thin urushi bonding bridge inside the bevel groove near the surface
-    dBead = min(dBead, max(dDish - 0.0015, max(dCell + 0.0005, -(dCell + 0.0075))));
-    // Keep bead cleanly bounded near the dish surface (don't float away from rim)
-    dBead = smax(dBead, dDish - 0.0085, 0.003);
-    dBead = smax(dBead, dBeadSurf - 0.0035, 0.004);
-    // Suppress tiny stray bead below bench y = 0
-    dBead = max(dBead, -q.y + 0.001);
-
-    return vec2(dShard, dBead);
+// A continuous lenticular crown across both halves, split exactly on the
+// fracture plane for the exploded view. The meniscus tapers to the glaze.
+float crown(vec3 q,float edge){
+    float x=sat(edge/seamHalfWidth(q));
+    return .0042*sq(1.-x*x)*smoothstep(.015,.05,q.y);
 }
-
-// ---------- Distance-Only Scene SDF (Conservative Lipschitz) ----------
-float mapDist(vec3 p) {
-    // Cheap bounding box early-out
-    vec3 bp = abs(p - vec3(0.0, 0.22, 0.0)) - vec3(1.18, 0.30, 1.18);
-    float boxLB = length(max(bp, 0.0)) + min(max(bp.x, max(bp.y, bp.z)), 0.0);
-    if (boxLB > 0.22) return boxLB;
-
-    float dMin = 1e5;
-    for (int i = 0; i < 4; i++) {
-        vec2 sb = shardAndBeadDist(p, i);
-        // Smoothly fillet the proud lacquer bead into its shard
-        float dCombined = smin(sb.x, sb.y, 0.0022);
-        dMin = min(dMin, dCombined);
+float piece(vec3 q,float body,float c){
+    return smax(body-crown(q,-c),c,.0012);
+}
+float mapDist(vec3 p){
+    if(uOpen<=0.){
+        float d=dishBodySDF(p);
+        if(d>.012)return d-.0043;
+        vec2 w=warpFractureXZ(p);
+        float c=min(min(cell(w,0),cell(w,1)),min(cell(w,2),cell(w,3)));
+        return d-crown(p,-c);
     }
-    return dMin * 0.76;
+    float best=10.;
+    for(int i=0;i<4;i++){
+        vec3 q=p-shardShift(i);
+        float d=dishBodySDF(q);
+        if(d-.0043<best)best=min(best,piece(q,d,shardCellSDF(q,i)));
+    }
+    return best*.65;
 }
 
 // ---------- Shading Hit Classification (Called Once Per Pixel) ----------
@@ -251,36 +222,24 @@ HitInfo classifyHit(vec3 p) {
     info.dDish = 0.0;
     info.wSeam = 0.016;
 
-    float bestD = 1e5;
-    float bestShardD = 1e5;
-    float bestBeadD = 1e5;
-
-    for (int i = 0; i < 4; i++) {
-        vec2 sb = shardAndBeadDist(p, i);
-        float dComb = smin(sb.x, sb.y, 0.0022);
-        if (dComb < bestD) {
-            bestD = dComb;
-            bestShardD = sb.x;
-            bestBeadD = sb.y;
-            info.shardIdx = i;
-        }
+    float best=10.;
+    for(int i=0;i<4;i++){
+        vec3 local=p-shardShift(i);
+        float c=shardCellSDF(local,i);
+        float dist=uOpen<=0.?c:piece(local,dishBodySDF(local),c);
+        if(dist<best){best=dist;info.shardIdx=i;}
     }
-
-    vec3 q = p - shardShift(info.shardIdx);
-    info.q = q;
-    info.dDish = dishBodySDF(q);
-    info.dCell = shardCellSDF(q, info.shardIdx);
-    info.wSeam = seamHalfWidth(q);
-
-    // Is hit on the proud gold-dusted urushi lacquer bead?
-    if (bestBeadD < bestShardD + 0.0014) {
-        info.matId = MAT_GOLD;
+    vec3 q=p-shardShift(info.shardIdx);
+    info.q=q;
+    info.dCell=shardCellSDF(q,info.shardIdx);
+    info.dDish=dishBodySDF(q);
+    info.wSeam=seamHalfWidth(q);
+    if(uOpen>0. && info.dDish<-.0006){
+        info.matId=MAT_FRACTURE;
         return info;
     }
-
-    // Is hit on the exposed ceramic fracture bevel face?
-    if (info.dCell + 0.0068 > info.dDish) {
-        info.matId = MAT_FRACTURE;
+    if(-info.dCell<info.wSeam && q.y>.02){
+        info.matId=MAT_GOLD;
         return info;
     }
 
@@ -297,7 +256,7 @@ HitInfo classifyHit(vec3 p) {
 
 // ---------- Raymarch, Normal, Soft Shadow, AO ----------
 vec3 calcNormal(vec3 p) {
-    const float e = 0.0011;
+    const float e = 0.00072;
     vec2 k = vec2(1.0, -1.0);
     return safeNorm(
         k.xyy * mapDist(p + k.xyy * e) +
@@ -308,11 +267,20 @@ vec3 calcNormal(vec3 p) {
 }
 
 float traceScene(vec3 ro, vec3 rd, float tMax) {
-    float t = 0.004;
+    float t = max(0.,(ro.y-.41)/max(.001,-rd.y));
+    float prev=t;
     for (int i = 0; i < 180; i++) {
         float d = mapDist(ro + rd * t);
-        if (d < 0.00045) return t;
-        t += max(0.00042, d * 0.86);
+        if(d<0.){
+            for(int j=0;j<5;j++){
+                float mid=.5*(prev+t);
+                if(mapDist(ro+rd*mid)<0.)t=mid;else prev=mid;
+            }
+            return t;
+        }
+        if (d < 0.00012) return t;
+        prev=t;
+        t += d * .68;
         if (t > tMax) break;
     }
     return -1.0;
@@ -345,61 +313,32 @@ float calcAO(vec3 p, vec3 n) {
 
 // Grounded contact shadow on studio bench y = 0
 float benchContactShadow(vec3 p, vec3 lDir) {
-    // Analytic ambient occlusion under the curved dish overhang + raytraced soft shadow
-    float dNear = mapDist(p + vec3(0.0, 0.012, 0.0));
-    float dMid  = mapDist(p + vec3(0.0, 0.075, 0.0));
-    float contactAO = smoothstep(0.002, 0.11, dNear) * (0.45 + 0.55 * smoothstep(0.02, 0.24, dMid));
-    float raySh = calcSoftShadow(p + vec3(0.0, 0.008, 0.0), lDir, 3.0);
-    return mix(0.14, 1.0, (0.35 + 0.65 * contactAO) * (0.24 + 0.76 * raySh));
+    float r=length(p.xz);
+    float sh=calcSoftShadow(p+vec3(0,.004,0),lDir,3.);
+    return (.08+.92*smoothstep(.33,1.14,r))*(.21+.79*sh);
 }
-
+float phase(){return 2.*PI*fract(uTime/3.);}
+vec3 windowDir(){
+    float a=phase();
+    vec3 d=vec3(-1.05+.81*sin(a),1.25+.34*cos(a),-.06);
+    if(uLightMode==2)d=vec3(-1.6,.38+.15*cos(a),.6*sin(a));
+    if(uLightMode==3)d=vec3(.7*sin(a),.63+.25*cos(a),-1.5);
+    return normalize(d);
+}
 // ---------- Studio Environment (Softboxes + Negative-Fill Flags) ----------
 vec3 studioEnv(vec3 d, vec3 p, float rough) {
-    vec3 bg = mix(vec3(0.030, 0.034, 0.040), vec3(0.18, 0.20, 0.23), smoothstep(-0.20, 0.80, d.y));
-    vec3 a = safeNorm(d + vec3(0.06 * p.x, 0.03 * p.y, 0.06 * p.z));
-    vec2 uv = a.xz / max(0.14, a.y);
-    float blur = 0.055 + rough * 0.85;
-
-    // Warm overhead-left gallery softbox
-    float keyBox = 1.0 - smoothstep(-blur, blur, max(abs(uv.x + 0.54) - 0.58, abs(uv.y + 0.20) - 0.76));
-    // Cool right rim strip softbox
-    float rimStrip = 1.0 - smoothstep(-blur, blur, max(abs(uv.x - 1.24) - 0.18, abs(uv.y - 0.16) - 1.48));
-    // Negative-fill black flag carving dramatic dark contrast into glossy glaze & gold
-    float negFlag = 1.0 - smoothstep(-blur, blur, max(abs(uv.y - 1.32) - 0.34, abs(uv.x - 0.10) - 1.65));
-    float above = smoothstep(0.04, 0.22, a.y);
-
-    float az = atan(a.z, a.x + 1e-7);
-    float leftStrip = exp(-sq((az + 1.12) / (0.12 + rough * 0.48)))
-                    * smoothstep(-0.30, 0.05, a.y) * (1.0 - smoothstep(0.48, 0.84, a.y));
-    float rightStrip = exp(-sq((az - 0.62) / (0.15 + rough * 0.52)))
-                     * smoothstep(-0.25, 0.08, a.y) * (1.0 - smoothstep(0.50, 0.85, a.y));
-    float backPanel = exp(-sq((az - 2.60) / (0.28 + rough * 0.56)))
-                    * smoothstep(-0.15, 0.12, a.y) * (1.0 - smoothstep(0.56, 0.86, a.y));
-
-    if (uLightMode == 1) {
-        vec3 col = bg * (1.0 - 0.82 * negFlag * above);
-        col += above * (vec3(1.25) * keyBox + vec3(0.90) * rimStrip);
-        col += vec3(0.88) * leftStrip + vec3(0.60) * rightStrip;
-        return vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    if (uLightMode == 2) {
-        vec3 col = bg * 0.50 * (1.0 - 0.86 * negFlag * above);
-        col += vec3(2.85, 2.48, 2.05) * leftStrip + vec3(0.68, 0.80, 0.96) * rightStrip;
-        col += above * vec3(0.38, 0.42, 0.48) * keyBox;
-        return col;
-    }
-    if (uLightMode == 3) {
-        vec3 col = bg * 0.40 * (1.0 - 0.78 * negFlag * above);
-        col += vec3(3.15, 2.68, 2.15) * backPanel + vec3(0.76, 0.88, 1.08) * rightStrip;
-        col += above * (vec3(0.32, 0.36, 0.44) * keyBox + vec3(1.95, 1.74, 1.48) * rimStrip);
-        return col;
-    }
-
-    vec3 col = bg * (1.0 - 0.88 * negFlag * above);
-    col += above * (vec3(1.62, 1.54, 1.42) * keyBox + vec3(1.02, 1.18, 1.44) * rimStrip);
-    col += vec3(1.22, 1.16, 1.08) * leftStrip + vec3(0.78, 0.86, 0.98) * rightStrip;
-    col += vec3(0.86, 0.76, 0.64) * backPanel;
-    return col;
+    vec3 l=windowDir();
+    vec3 x=normalize(cross(l,vec3(0,1,0))), y=cross(x,l);
+    vec3 ray=normalize(d+.2*p);
+    vec2 uv=vec2(dot(ray,x),dot(ray,y));
+    float blur=.03+.44*rough;
+    float box=max(abs(uv.x)-.32,abs(uv.y)-.105);
+    float panel=(1.-smoothstep(-blur,blur,box))*smoothstep(.55,.85,dot(ray,l));
+    float strip=exp(-sq((ray.x-.84)/(.055+.28*rough)))*smoothstep(.02,.35,ray.y);
+    float horizon=exp(-sq((ray.y-.14)/.21));
+    return vec3(.035,.042,.056)+vec3(.16,.185,.21)*sat(d.y)
+          +vec3(2.7,2.65,2.5)*panel*(.8-.65*uv.x)
+          +vec3(1.2,1.45,1.7)*strip+vec3(.31,.26,.21)*horizon;
 }
 
 // Isotropic GGX specular
@@ -469,14 +408,14 @@ void getLights(vec3 p, out vec3 lKey, out vec3 keyCol, out vec3 lFill, out vec3 
 float glazeMicroHeight(vec3 q, float fw) {
     float r = length(q.xz);
     float f1 = 1.0 - smoothstep(0.15, 0.85, fw * 110.0);
-    float wheel = sin(r * 135.0 + 1.8 * vnoise2(q.xz * 12.0)) * 0.42 * f1;
+    float wheel = sin(r * 135.0 + 1.8 * vnoise2(q.xz * 12.0)) * 0.10 * f1*smoothstep(.1,.55,r);
     float f2 = 1.0 - smoothstep(0.12, 0.72, fw * 210.0);
-    float ripple = (vnoise2(q.xz * 48.0 + vec2(q.y * 22.0, -3.4)) - 0.5) * 0.55 * f2;
+    float ripple = (vnoise2(q.xz * 48.0 + vec2(q.y * 22.0, -3.4)) - 0.5) * 1.2 * f2;
     return wheel + ripple;
 }
 
 vec3 perturbGlazeNormal(vec3 q, vec3 n, float rayT, float focal) {
-    float fwRaw = min(length(fwidth(q.xz)), 0.06);
+    float fwRaw = rayT*2./(focal*uResolution.y);
     float fw = max(fwRaw, rayT / max(focal * min(uResolution.x, uResolution.y), 1.0));
     float eps = max(0.0014, fw * 0.65);
 
@@ -511,11 +450,12 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
     vec3 lKey, keyCol, lFill, fillCol, lRim, rimCol;
     getLights(p, lKey, keyCol, lFill, fillCol, lRim, rimCol);
 
-    float shKey = calcSoftShadow(p + n * 0.004, lKey, 2.8);
+    lKey=windowDir();
+    float shKey = calcSoftShadow(p + n * 0.003, lKey, 2.8);
     float ao = calcAO(p, n);
 
     vec3 q = hit.q;
-    float fwRaw = min(length(fwidth(q.xz)), 0.06);
+    float fwRaw = rayT*2./(focal*uResolution.y);
     float fw = max(fwRaw, rayT / max(focal * min(uResolution.x, uResolution.y), 1.0));
 
     vec3 albedo = vec3(0.04);
@@ -537,26 +477,38 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
         float r = length(q.xz);
         // Tenmoku / Kuro-Raku dark iron-glazed stoneware:
         // Deep charcoal-obsidian body breaking to warm iron-rust brown near rim & ridges
-        float rimBreak = smoothstep(0.68, 0.90, r) * smoothstep(0.24, 0.36, q.y);
-        float glazeVar = fbm2(q.xz * 7.5 + vec2(2.1, -4.3));
-        float oilSpots = smoothstep(0.70, 0.88, vnoise2(q.xz * 34.0 + vec2(q.y * 12.0, 5.1)));
-        float oilFilt = 1.0 - smoothstep(0.18, 0.90, fw * 140.0);
-
-        vec3 darkGlaze = mix(vec3(0.022, 0.021, 0.023), vec3(0.048, 0.036, 0.028), glazeVar);
-        vec3 rustBreak = vec3(0.145, 0.068, 0.032);
-        vec3 oilSpotCol = vec3(0.11, 0.085, 0.065);
-
-        albedo = mix(darkGlaze, rustBreak, 0.65 * rimBreak * (0.55 + 0.45 * glazeVar));
-        albedo = mix(albedo, oilSpotCol, 0.35 * oilSpots * oilFilt);
-
-        // Subtle warm charcoal soot-stain right beside the kintsugi seam
-        float nearSeam = exp(-sq(max(-hit.dCell - hit.wSeam, 0.0) / 0.025));
-        albedo *= mix(1.0, 0.82, nearSeam * 0.5);
-
-        roughBase = mix(0.20, 0.28, rimBreak);
-        roughCoat = 0.058;
+        vec2 st=q.xz*(1.+.52*q.y);
+        float cloud=fbm2(st*6.);
+        float gran=fbm2(st*66.);
+        float rimBreak=smoothstep(.335,.385,q.y+.037*(cloud-.5)+.012*(gran-.5));
+        float flow=fbm2(st*vec2(28.,33.)+cloud*3.);
+        float amber=smoothstep(.42,.83,.385*flow+.30*cloud+.207*gran+.28*rimBreak);
+        vec3 glass=mix(vec3(.009,.015,.023),vec3(.045,.067,.071),cloud*cloud);
+        albedo=mix(glass,vec3(.162,.059,.021),amber);
+        // Iron specks coalesce in pools of dark glaze. Cell inset exceeds
+        // maximum radius plus the filtered perimeter.
+        float iron=0.;
+        for(int k=0;k<3;k++){
+            vec2 g=st*(k==0?48.:k==1?108.:198.)+vec2(17.,3.)*float(k)+cloud*1.3;
+            vec2 id=floor(g);
+            float h=hash21(id+38.);
+            vec2 center=.5+.48*(vec2(hash21(id),hash21(id-13.))-.5);
+            float rad=.052+.143*h*h;
+            float dist=length(fract(g)-center);
+            float blur=min(.063,.4*fw*(k==0?48.:k==1?108.:198.));
+            float fleck=1.-smoothstep(rad-blur,rad+blur,dist);
+            float edge=smoothstep(.25*rad,rad,dist);
+            iron+=fleck*(.42+.58*edge)*smoothstep(.82,1.06,h+.32*(flow-.4))*(1.-.19*float(k));
+        }
+        albedo+=vec3(.19,.112,.05)*iron*(.32+cloud);
+        albedo*=.54+.88*gran;
+        float halo=exp(-max(0.,-hit.dCell-hit.wSeam)*235.);
+        albedo*=1.-.55*halo;
+        Ns=safeNorm(Ns+.026*vec3(vnoise2(st*133.)-.5,0.,vnoise2(st*119.)-.5));
+        roughBase=.33+.16*gran;
+        roughCoat = 0.13;
         coatWeight = 0.88;
-        f0 = 0.048; // silicate ceramic glaze IOR ~ 1.56
+        f0 = 0.042; // silicate ceramic glaze IOR ~ 1.56
     } else if (hit.matId == MAT_FOOT) {
         // Unglazed iron-rich raw stoneware clay foot ring (kodai)
         float grain = fbm2(q.xz * 32.0 + vec2(q.y * 40.0, 1.3));
@@ -577,11 +529,11 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
 
         // Thin dark vitrified glaze crust along outer & inner edges of the fracture wall
         float edgeDist = abs(hit.dDish);
-        float glazeCrust = smoothstep(0.007, 0.001, edgeDist);
+        float glazeCrust = (1.-smoothstep(.001,.007,edgeDist));
         albedo = mix(clayCore, vec3(0.045, 0.035, 0.030), 0.75 * glazeCrust);
 
         // Traces of deep vermilion-red urushi lacquer bonding primer near the bevel shoulder
-        float primer = smoothstep(0.011, 0.002, edgeDist) * smoothstep(0.38, 0.72, fbm2(q.xz * 26.0 + q.y * 18.0));
+        float primer = (1.-smoothstep(.002,.011,edgeDist)) * smoothstep(0.38, 0.72, fbm2(q.xz * 26.0 + q.y * 18.0));
         albedo = mix(albedo, vec3(0.42, 0.055, 0.030), 0.55 * primer);
 
         // Micro-rough normal perturbation for fractured stoneware grit
@@ -603,35 +555,17 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
 
         // Coordinate along seam & across seam
         float edgeFrac = sat((-hit.dCell) / max(hit.wSeam, 0.004));
-        float brushNoise = fbm2(vec2(dot(q, tSeam) * 24.0, dot(q, bSeam) * 65.0));
-        float streak = vnoise2(vec2(dot(q, tSeam) * 14.0, dot(q, bSeam) * 110.0));
-
-        // Tiny red-lacquer (bengara urushi) undercoat peeks right along the bead shoulder
-        // and occasional hand-dusted micro-thinnings
-        float shoulder = smoothstep(0.68, 0.96, edgeFrac) + smoothstep(0.14, 0.0, edgeFrac) * 0.55;
-        float redPeek = smoothstep(0.46, 0.76, shoulder * (0.65 + 0.55 * brushNoise));
-        // Also reveal red urushi undercoat slightly on the recessed underside of the joint when uOpen > 0
-        float jointCut = smoothstep(-0.002, -0.010, hit.dDish) * sat(uOpen * 1.4);
-        redPeek = sat(max(redPeek * 0.85, jointCut * 0.75));
-
-        // fwidth-filtered gold powder micro-glints (crystalline makie gold grains)
-        float glintFilt = 1.0 - smoothstep(0.10, 0.70, fw * 190.0);
-        vec2 gCell = floor(vec2(dot(q, tSeam), dot(q, bSeam)) * 220.0);
-        float gHash1 = hash21(gCell);
-        float gHash2 = hash21(gCell + vec2(17.3, 41.9));
-        float sparkle = smoothstep(0.78, 0.98, gHash1) * glintFilt;
-
-        // Subtle brush-stroke + gold-powder micro-normal perturbation
-        vec3 brushPerturb = bSeam * ((streak - 0.5) * 0.09 + (gHash2 - 0.5) * 0.14 * glintFilt)
-                          + tSeam * ((gHash1 - 0.5) * 0.08 * glintFilt);
-        Ns = safeNorm(n + brushPerturb * (1.0 - 0.7 * redPeek));
-
+        vec2 grainUV=q.xz+q.y*vec2(.32,-.26);
+        float brushNoise=fbm2(grainUV*96.);
+        float redPeek=smoothstep(.81,.99,edgeFrac+.24*(brushNoise-.5));
+        float sparkle=hash21(floor(grainUV*398.));
+        Ns=safeNorm(n+bSeam*(brushNoise-.5)*.22+tSeam*(sparkle-.5)*.075);
         // Rich 24k burnished gold powder color vs deep vermilion-crimson urushi lacquer
-        vec3 goldCol = mix(vec3(0.88, 0.67, 0.22), vec3(0.99, 0.83, 0.36), 0.45 + 0.35 * brushNoise + 0.20 * sparkle);
+        vec3 goldCol=vec3(1.,.485,.075)*(.64+.42*brushNoise+.32*sparkle);
         vec3 redUrushi = vec3(0.46, 0.052, 0.026);
 
         albedo = mix(goldCol, redUrushi, redPeek);
-        metal = mix(0.95, 0.0, redPeek);
+        metal = mix(0.99, 0.0, redPeek);
         roughBase = mix(0.22, 0.14, redPeek);
         roughT = mix(0.13, 0.14, redPeek); // smooth along brush stroke
         roughB = mix(0.34, 0.16, redPeek); // broader specular spread across brush stroke
@@ -658,7 +592,7 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
     float ndlFill = max(dot(Ns, lFill), 0.0);
     float ndlRim  = max(dot(Ns, lRim), 0.0);
 
-    vec3 diff = albedo * (1.0 - 0.88 * metal) * (
+    vec3 diff = albedo * (1.0 - 0.95 * metal) * (
         keyCol * (ndlKey * shKey) +
         fillCol * (0.42 + 0.58 * ndlFill) +
         rimCol * (0.45 * ndlRim) +
@@ -688,7 +622,9 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
             float s = 0.06 * float(j * j);
             selfOcc *= mix(0.68, 1.0, smoothstep(0.002, 0.38, mapDist(p + Ns * 0.006 + refl * s) / s));
         }
-        envBase *= selfOcc;
+        float flag=smoothstep(-.65,.25,envReflDir.x);
+        envBase *= selfOcc*(.47+flag*1.42);
+        envBase += vec3(.9,.81,.69)*exp(-sq((envReflDir.z+.72)*7.))*sat(Ns.y);
     }
 
     float specKey, specFill, specRim;
@@ -706,7 +642,7 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
     float specCoatRim = ggxSpec(Ns, v, lRim, roughCoat);
 
     vec3 specDirect = F * (keyCol * specKey * shKey + fillCol * specFill * 0.55 + rimCol * specRim * 0.70)
-                    + coatWeight * (0.28 + 0.72 * Fcoat) * (keyCol * specCoatKey * shKey + rimCol * specCoatRim * 0.80);
+                    + coatWeight * (0.018 + 0.72 * Fcoat) * (keyCol * specCoatKey * shKey + rimCol * specCoatRim * 0.80);
     vec3 specEnv = (F * envBase * (0.65 + 0.35 * metal) + coatWeight * Fcoat * envCoat * 0.88) * (0.55 + 0.45 * shKey);
 
     vec3 col = ao * diff + specDirect + specEnv * ao;
@@ -714,6 +650,7 @@ vec3 shadeObject(vec3 p, vec3 n, vec3 rd, HitInfo hit, float rayT, float focal) 
     if (uLightMode == 1) {
         col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
     }
+    col+=metal*albedo*.092;
     return max(col, vec3(0.0));
 }
 
@@ -722,45 +659,28 @@ vec3 shadeBench(vec3 p, vec3 rd) {
     vec3 lKey, keyCol, lFill, fillCol, lRim, rimCol;
     getLights(p, lKey, keyCol, lFill, fillCol, lRim, rimCol);
 
-    float grain = hash31(p * 230.0) - 0.5;
-    float slateVar = fbm2(p.xz * 2.2) - 0.5;
-    vec3 base = (uLightMode == 1) ? vec3(0.23) : vec3(0.18, 0.185, 0.195);
-    base *= (1.0 + 0.025 * grain + 0.045 * slateVar);
-
-    float sh = benchContactShadow(p, lKey);
-    float pool = 0.38 + 0.70 * exp(-0.15 * dot(p.xz - vec2(-0.15, 0.12), p.xz - vec2(-0.15, 0.12)));
-    float ndl = max(lKey.y, 0.08);
-    vec3 diff = base * (keyCol * ndl * (0.24 + 0.76 * sh) + fillCol * 0.32 + vec3(0.10)) * pool;
-
-    vec3 refl = reflect(rd, vec3(0.0, 1.0, 0.0));
-    float F = 0.024 + 0.976 * safePow(1.0 - sat(-rd.y), 5.0);
-    vec3 env = studioEnv(refl, p, 0.62) * F * 0.36 * sh;
-
-    vec3 col = diff + env;
-    float fog = smoothstep(3.4, 11.5, length(p.xz));
-    vec3 bg = (uLightMode == 1) ? vec3(0.10) : vec3(0.065, 0.072, 0.084);
-    col = mix(col, bg, fog);
-
-    if (uLightMode == 1) {
-        col = vec3(dot(col, vec3(0.299, 0.587, 0.114)));
-    }
-    return max(col, vec3(0.0));
+    lKey=windowDir();
+    float tooth=fbm2(p.xz*80.);
+    float wash=fbm2(p.xz*3.);
+    vec3 slate=vec3(.082,.078,.076)*(.36+.79*wash+.47*tooth);
+    float pool=.4+.67*exp(-.86*dot(p.xz+.34,p.xz+.34));
+    return slate*pool*(.025+benchContactShadow(p,lKey)*(.3+keyCol*lKey.y));
 }
 
 // ---------- Camera & Render ----------
 void getCamera(out vec3 eye, out vec3 target, out float focal) {
-    float drift = (uTime > 0.0) ? (0.045 * sin(uTime * 0.42)) : 0.0;
+
     if (uCamMode == 1) {
         // ~2.5x macro close-up on central kintsugi triple-junction, gold-powder luster,
         // red-lacquer peeks, and beveled fracture wall
-        eye    = vec3(0.32 + drift * 0.4, 0.88, 0.76);
+        eye    = vec3(0.32, 0.88, 0.76);
         target = vec3(-0.02, 0.10, -0.02);
-        focal  = 4.10;
+        focal  = 3.25;
     } else {
         // Hero 3/4 elevated studio view showing full fractured dish & gold seam network
-        eye    = vec3(0.88 + drift, 1.66, 1.98);
-        target = vec3(0.0, 0.13, -0.02);
-        focal  = 2.68;
+        eye    = vec3(1.53, 2.04, 1.29);
+        target = vec3(0.0, 0.19, -0.02);
+        focal  = 3.13-.34*uOpen;
     }
 }
 
@@ -822,6 +742,7 @@ void main() {
     vec2 q = gl_FragCoord.xy / max(uResolution, vec2(1.0)) - 0.5;
     lin *= (1.0 - 0.16 * dot(q, q));
 
+    if(uLightMode==1)lin=vec3(dot(lin,vec3(.299,.587,.114)));
     vec3 mapped = acesToneMap(lin * 0.90);
     vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
     fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);

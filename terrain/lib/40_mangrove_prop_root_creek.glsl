@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-40-mangrove-prop-root-creek
 // Credits:
 // Hash functions adapted from David Hoskins, Hash without Sine (MIT):
 //   https://www.shadertoy.com/view/4djSRW
@@ -38,7 +39,7 @@ const float TAU = 6.28318530718;
 
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
-float band(float a, float b, float x) { return smoothstep(a, b, x); }
+float band(float a, float b, float x) { return a<b?smoothstep(a,b,x):1.-smoothstep(b,a,x); }
 
 // David Hoskins, Hash without Sine (MIT)
 float hash12(vec2 p) {
@@ -78,21 +79,21 @@ float fbm3(vec2 p) {
 // Scene scale & elevation constants (metres, +Y up, low-tide water level = 0.00 m)
 const float UNIT = 4.5;
 const float FAR = 760.0;
-const float SLOPE = 2.4;
-const float HAZE = 480.0;
+const float SLOPE = 1.24;
+const float HAZE = 124.0;
 const float WATER_Y = 0.0;
 const float HIGH_TIDE_Y = 0.44;
 const float WDEPTH = 0.46;
 const float TREE_CELL = 4.6;
 
 // Camera presets: world Y added on top of max(height, WATER_Y) when uEye == uTarget
-const vec3 EYE_HERO = vec3(-1.4, 2.05, -20.5);
-const vec3 LOOK_HERO = vec3(2.4, 1.65, 22.0);
-const vec3 EYE_CLOSE = vec3(1.8, 1.35, -7.8);
-const vec3 LOOK_CLOSE = vec3(7.6, 1.25, 2.8);
-const vec3 EYE_REV = vec3(4.5, 2.65, 44.0);
+const vec3 EYE_HERO = vec3(-3.21, .88, -19.1);
+const vec3 LOOK_HERO = vec3(1.72, 1.32, -7.0);
+const vec3 EYE_CLOSE = vec3(-2.95, .78, -17.4);
+const vec3 LOOK_CLOSE = vec3(1.22, 1.00, -14.09);
+const vec3 EYE_REV = vec3(4.5, 1.51, 44.0);
 const vec3 LOOK_REV = vec3(-1.5, 1.25, -14.0);
-const vec3 SUN_HERO = vec3(-0.74, 0.26, 0.62);
+const vec3 SUN_HERO = vec3(.021, .315, .93);
 
 // Sinuous tidal mangrove creek channel with a broad exposed low-tide mud pointbar & side rills
 float creekDistance(vec2 p, out float sideRill, out float bankSide) {
@@ -107,7 +108,7 @@ float creekDistance(vec2 p, out float sideRill, out float bankSide) {
 
   // Shallow intertidal side tributary creek branching right behind the foreground mudbank
   float branchAxis = wp.y - (26.0 + 0.36 * wp.x + 3.2 * sin(wp.x * 0.11));
-  float branch = abs(branchAxis) / (2.4 + 0.06 * max(0.0, wp.x)) + band(3.0, -4.0, dx) * 1.4;
+  float branch = abs(branchAxis) / (2.4 + 0.06 * max(0.0, wp.x)) + (1.-band(-4.,3.,dx)) * 1.4;
   // Secondary drainage rills incised across exposed intertidal mudbars
   float rillPhase = wp.y * 0.42 + 2.2 * sin(wp.x * 0.24);
   sideRill = abs(fract(rillPhase * 0.16) - 0.5) * 2.0;
@@ -145,14 +146,15 @@ float height(vec2 p) {
                    0.10 * (fbm3(p * 0.22 + vec2(6.1, 2.8)) - 0.5) * band(0.42, 1.55, cd);
   float mudRill = (1.0 - band(0.05, 0.30, rill)) * 0.09 * band(0.62, 1.65, cd) * (1.0 - band(1.85, 2.75, cd));
   float ripples = mudRippleField(p) * band(0.35, 0.85, cd) * (1.0 - band(1.65, 2.45, cd));
-  float microMud = 0.065 * fbm3(p * 0.42) + ripples - mudRill;
+  float microMud = (.033*(fbm3(p*3.2)-.5)+.14*(fbm3(p*1.3+38.)-.51))*band(.7,1.3,cd) + 0.065 * fbm3(p * 0.42) + ripples - mudRill;
 
   // Gentle inland supratidal rise away from creek + distant hazy coastal headland hills (+Z & -Z)
   float inlandBerm = 1.45 * band(2.2, 5.2, cd) * (0.65 + 0.55 * fbm3(p * 0.028));
   float estuaryOpen = band(125.0, 265.0, p.y) * (1.0 - band(28.0, 115.0, abs(p.x - 10.0)));
+  if(abs(p.y)<129.)return channelProfile+barNoise+microMud+inlandBerm-.85*estuaryOpen;
   float farHills = band(235.0, 560.0, p.y) * (36.0 * sq(fbm3(p * 0.0055 + 2.1)) + 16.0 * fbm3(p * 0.012));
   farHills *= 0.45 + 0.55 * band(35.0, 150.0, abs(p.x - 18.0));
-  float southHills = band(-130.0, -440.0, p.y) * (30.0 * sq(fbm3(p * 0.0062 + 7.4)) + 12.0 * fbm3(p * 0.014));
+  float southHills = band(130.,440.,-p.y) * (30.0 * sq(fbm3(p * 0.0062 + 7.4)) + 12.0 * fbm3(p * 0.014));
 
   float h = channelProfile + barNoise + microMud + inlandBerm - 0.85 * estuaryOpen + farHills + southHills;
   return h;
@@ -196,22 +198,26 @@ MangroveInst getMangrove(vec2 id) {
   MangroveInst mg;
   mg.valid = false;
   vec3 rnd = hash32(id + vec2(43.7, 19.3));
-  vec2 root = (id + 0.15 + 0.70 * rnd.xy) * TREE_CELL;
+  vec2 root = (id + 0.09 + 0.82 * rnd.xy) * TREE_CELL;
+  // Irregular cohorts occupy levees left by previous tidal channels.
+  float exposure=vnoise(root*.087+33.);
+  root += .62*(vec2(exposure,vnoise(root*.11))-.5);
 
   // Keep camera boat-channel sightlines clear around hero, close, and reverse eyes
   float camClear = band(5.5, 10.5, length(root - EYE_HERO.xz)) *
                    band(3.2, 6.2, length(root - EYE_CLOSE.xz)) *
                    band(5.0, 9.5, length(root - EYE_REV.xz));
-  if (camClear <= 0.02) return mg;
+  camClear=max(camClear,0.55);
 
+  bool elder=all(equal(id,vec2(0,-4))); if(elder) root=vec2(1.35,-14.8);
   float base = height(root);
   float suit = recruitmentSuitability(base);
-  if (suit <= 0.04) return mg;
+  if (!elder && suit <= 0.04) return mg;
 
   // Slight organic clumpiness along mudbars & creek bends
-  float patchD = 0.56 + 0.44 * fbm3(root * 0.045 + 3.2);
+  float patchD = 0.55 + .84 * exposure;
   float prob = sat(suit * patchD * camClear * 0.94);
-  if (rnd.z >= prob) return mg;
+  if (!elder && rnd.z >= prob) return mg;
 
   mg.valid = true;
   mg.cellId = id;
@@ -223,11 +229,18 @@ MangroveInst getMangrove(vec2 id) {
   // Creekside fringe (-0.12..0.48 m) -> tall, wide-striding prop-root arch cathedrals wading into creek;
   // Upper saline terrace (0.50..1.35 m) -> taller canopy, tighter shorter stilts.
   mg.zoneFrac = sat((base + 0.12) / 1.15);
-  float age = 0.38 + 0.62 * mg.seed;
+  float grove=fbm3(root*.102+3.);
+  float age = sat(.03+.48*mg.seed+.79*(grove-.21)+.45*exposure);
+  float opening=1.-band(.26,.62,exposure);
+  float damage=opening*band(.38,.82,rnd.y);
   mg.stiltH = mix(1.78, 0.78, mg.zoneFrac) * (0.80 + 0.40 * age);
   mg.stiltSpread = mix(2.78, 1.35, mg.zoneFrac) * (0.78 + 0.40 * age);
-  mg.totalH = mix(4.9, 9.0, mg.zoneFrac * 0.65 + 0.35 * age) * (0.82 + 0.34 * hash12(id + 201.0));
-  mg.crownR = (1.95 + 1.55 * age) * (0.84 + 0.30 * hash12(id + 257.0));
+  mg.totalH = mix(4.9, 9.0, mg.zoneFrac * 0.65 + 0.35 * age) * (0.56 + 0.40 * hash12(id + 201.0)+.45*grove);
+  mg.crownR = (1.62 + 1.92 * age) * (0.84 + 0.30 * hash12(id + 257.0));
+  mg.totalH*=.67+.57*age-.41*damage;
+  mg.totalH=max(mg.stiltH+1.1,mg.totalH);
+  mg.crownR*=.76+.33*age-.29*damage;
+  if(elder){mg.seed=.94; mg.stiltH=2.25;mg.stiltSpread=3.1;mg.totalH=8.5;}
 
   // Glossy tropical emerald-olive red-mangrove foliage + rich reddish-mahogany upper bark vs dark wet intertidal stilts
   vec3 deepEmerald = vec3(0.026, 0.095, 0.032);
@@ -235,7 +248,7 @@ MangroveInst getMangrove(vec2 id) {
   vec3 warmJade = vec3(0.034, 0.115, 0.044);
   mg.leafCol = mix(mix(deepEmerald, warmJade, hash12(id + 307.0)), sunlitOlive, 0.45 * mg.zoneFrac + 0.30 * rnd.x);
   mg.barkDry = mix(vec3(0.21, 0.105, 0.062), vec3(0.29, 0.145, 0.082), rnd.y);
-  mg.barkWet = vec3(0.026, 0.030, 0.022); // deep wet olive-ebony tidal stain contrasting sharply against sunlit mud & mirror water
+  mg.barkWet = vec3(.041,.039,.027); // deep wet olive-ebony tidal stain contrasting sharply against sunlit mud & mirror water
   return mg;
 }
 
@@ -243,6 +256,11 @@ MangroveInst getMangrove(vec2 id) {
 // BRANCHING PROP-ROOT ARCH & UPPER LIMB INTERSECTION
 // ============================================================================
 // Intersects a tapered wood/root frustum with authentic tidal-zone wet staining below HIGH_TIDE_Y
+float tissue(vec3 p){
+  float z=floor(p.z), f=fract(p.z);
+  vec2 uv=p.xy+vec2(17.,47.)*z;
+  return mix(vnoise(uv),vnoise(uv+vec2(17.,47.)),f*f*(3.-2.*f));
+}
 void intersectRootSeg(vec3 o, vec3 v, vec3 aPt, vec3 bPt, float r0, float r1,
                       vec3 barkDry, vec3 barkWet, float seed, int partClass,
                       inout float t, inout vec3 norm, inout vec3 albedo, inout int matId,
@@ -260,31 +278,41 @@ void intersectRootSeg(vec3 o, vec3 v, vec3 aPt, vec3 bPt, float r0, float r1,
   float b = dot(ox, dx) - k * dy * r;
   float c = dot(ox, ox) - r * r;
   float disc = b * b - a * c;
-  if (disc <= 0.0 || abs(a) < 1e-6) return;
-  float at = (-b - sqrt(disc)) / a;
-  float y = oy + dy * at;
-  if (at <= 0.015 || at >= t || y < 0.0 || y > L) return;
-
-  vec3 az = normalize(ox + dx * at);
+  float at=t;
+  vec3 az=axis;
+  if(disc>0. && abs(a)>1e-6){
+    float d=(-b-sqrt(disc))/a;
+    float y=oy+dy*d;
+    if(d>.002 && d<t && y>=0. && y<=L){at=d;az=normalize(ox+dx*d);}
+  }
+  // Seal the proximal joint with a rounded cambium shoulder.
+  float h=dot(q,v);
+  vec3 miss=q-v*h;
+  float cap=r0*r0-dot(miss,miss);
+  if(cap>0.){
+    float d=-h-sqrt(cap);
+    if(d>.002 && d<at){at=d;az=normalize(q+d*v);}
+  }
+  if(at>=t)return;
   vec3 pos = o + v * at;
-  float angle = atan(az.z, az.x);
-  // Subtle lenticel bumps & vertical root striations
-  float grain = 0.58 * vnoise(vec2(angle * 10.0 + seed * 9.0, pos.y * 4.2)) +
-                0.42 * vnoise(vec2(angle * 22.0, pos.y * 9.5 + seed * 17.0));
-  vec3 tang = normalize(cross(axis, az));
-  norm = normalize(az - k * axis + tang * (grain - 0.5) * 1.45);
-
-  // Authentic high-tide wet stain line: dark wet mossy/oyster-encrusted roots below HIGH_TIDE_Y!
-  float tideJitter = 0.06 * (vnoise(pos.xz * 2.8 + seed * 11.0) - 0.5);
-  float tidalWet = 1.0 - band(HIGH_TIDE_Y - 0.10, HIGH_TIDE_Y + 0.08, pos.y + tideJitter);
-  vec3 barkCol = mix(barkDry * (0.72 + 0.45 * grain), barkWet * (0.68 + 0.55 * grain), tidalWet * 0.90);
-  // Subtle pale crust of tiny intertidal barnacles right near the high-tide transition band
-  float barnacle = band(0.74, 0.90, vnoise(vec2(angle * 18.0, pos.y * 16.0))) *
-                   (1.0 - band(0.02, 0.14, abs(pos.y - (HIGH_TIDE_Y - 0.14))));
-  barkCol = mix(barkCol, vec3(0.46, 0.44, 0.39), barnacle * 0.55);
-
-  albedo = barkCol;
-  occl = (0.50 + 0.50 * grain) * mix(0.72, 1.0, band(0.0, 1.2, pos.y - WATER_Y));
+  // Bark fissures follow the growth direction with patches of raised lenticels.
+  float blotch=tissue(pos*6.6);
+  float resolve=1.-band(.41,1.5,at*100./uResolution.y);
+  float flake=mix(.5,tissue(pos*97.),resolve);
+  vec3 fibres=pos*vec3(58.,7.,58.)+blotch*2.4;
+  float split=band(.6,.81,tissue(fibres))*band(.29,.64,blotch);
+  float grain=.66*tissue(pos*vec3(32.,11.,32.)+blotch*2.)+.34*tissue(pos*55.);
+  float tideJitter=.19*(blotch-.5)+.035*(flake-.5);
+  float tidalWet=1.-band(.31,.50,pos.y+tideJitter);
+  float crust=band(.52,.76,flake*.61+blotch*.39)*(1.-band(.06,.24,abs(pos.y-.29)));
+  float pore=band(.74,.86,flake)*band(.36,.69,grain);
+  float detail=1.-band(7.,25.,at);
+  norm=normalize(az-k*axis+detail*(cross(axis,az)*(grain-.5-.41*split)*1.35+
+                vec3(flake-.5,blotch-.5,grain-.5)*.54));
+  albedo=mix(barkDry*vec3(.77,.99,1.19),barkWet,tidalWet*.92);
+  albedo*=(1.-.56*resolve*split)*mix(.43,1.55,band(.19,.81,grain*.42+blotch*.58))*(1.+detail*(flake-.5)*.66);
+  albedo=mix(albedo,vec3(.39,.36,.26),detail*(crust*.46+pore*.25));
+  occl=(.70+.3*grain)*mix(.46,1.,band(.0,1.15,pos.y));
   wetMask = tidalWet;
   matId = 1; // mangrove bark / prop root
   hitPart = partClass; // 1 = trunk/limb, 2 = primary prop arch, 3 = secondary prop fork
@@ -316,23 +344,25 @@ void intersectMangroveFoliage(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leaf
   bool found = false;
   int steps = fastPass ? 6 : 11;
   float stride = max(0.025, (mid + halfSpan - nearT) / float(steps));
-  float flutter = 0.14 * sin(2.0 * tauP + seed * TAU + center.x * 0.35);
+  float flutter = 0.017 * sin(2.0 * tauP + seed * TAU + center.x * 0.35);
 
   for (int j = 0; j < 11; j++) {
     if (j >= steps || at >= farT) break;
     radial = b + at * a;
     pos = o + v * at;
-    vec2 field = pos.xz * 1.85 + pos.y * vec2(0.52, -0.70);
+    vec2 field = (pos.xz-center.xz) * 1.85 + pos.y * vec2(0.52, -0.70);
     float clump = 0.50 * vnoise(field * 2.1 + seed * 13.0) +
                   0.32 * vnoise((pos.xy + pos.z * 0.45) * 5.8 + seed * 7.0) +
                   0.18 * vnoise((pos.zy - pos.x * 0.38) * 12.2 + seed * 3.0);
-    float leafBlade = vnoise(pos.xz * 14.5 + pos.y * 12.0 + flutter);
-    float micro = (1.0 - band(24.0, 95.0, at)) * (leafBlade - 0.5);
+    vec3 local=pos-center;
+    float leafBlade = tissue(local*vec3(12.,29.,13.)+flutter);
+    float micro = (1.0 - band(12.0, 44.0, at)) * (leafBlade - 0.5);
     float r2 = dot(radial, radial);
     float ang = atan(radial.z, radial.x);
-    float lobe = 0.18 * cos(ang * 5.0 + seed * 11.0) + 0.10 * sin(ang * 7.0 - seed * 5.0);
-    float fill = 1.0 - r2 + lobe * length(radial);
-    if (fill > 0.34 + (clump - 0.45) * 1.56 + micro * 0.64) {
+    float lobe = 0.31 * cos(ang * 5.0 + seed * 11.0) + 0.22 * sin(ang * 7.0 - seed * 5.0);
+    float fill = .68+.19*band(14.,47.,at) - 1.22*r2 + .54*lobe * length(radial)
+                 + .95*(tissue(local*2.16+seed*20.)-.5);
+    if (fill > (fastPass?.39:.52) + (clump - 0.45) * 1.44 + micro * (fastPass?.76:1.46)) {
       found = true;
       leaves = clump + 0.45 * micro;
       break;
@@ -347,13 +377,13 @@ void intersectMangroveFoliage(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leaf
   vec3 leafN = vec3(vnoise(f * 13.5 + 8.0 + flutter) - 0.5,
                     vnoise(pos.xy * 14.0) - 0.44,
                     vnoise(f * 12.8 + 19.0 - flutter) - 0.5);
-  norm = normalize(gN + 2.25 * leafN);
+  norm = normalize(gN + 3.3 * leafN);
   float outer = sat(0.50 * length(radial) + 0.50 * (radial.y * 0.5 + 0.5));
-  float fineLeaf = vnoise(pos.xz * 16.0 + pos.y * 13.0);
+  float fineLeaf = tissue((pos-center)*vec3(13.,33.,13.));
   // Rich sunlit tropical green leaves with crisp olive-gold sunlit shoots
   vec3 shootCol = mix(leafBase * 0.62, leafBase * vec3(1.52, 1.46, 0.86), band(0.45, 0.92, outer) * 0.52);
-  albedo = shootCol * (0.46 + 0.84 * sat(leaves) + 0.24 * fineLeaf);
-  occl = sat(0.24 + 0.76 * outer) * (0.58 + 0.42 * crownU);
+  albedo = shootCol * (0.52 + 1.08 * sat(leaves) + 0.64 * fineLeaf);
+  occl = sat(0.42 + 0.58 * outer) * (0.58 + 0.42 * crownU);
   // Store crisp per-leaf waxy specular glint mask in wetMask for foliage (matId == 2)
   wetMask = band(0.58, 0.90, fineLeaf) * band(0.35, 0.85, outer);
   matId = 2; // waxy tropical mangrove foliage
@@ -365,6 +395,9 @@ void intersectMangroveFoliage(vec3 o, vec3 v, vec3 center, vec3 radii, vec3 leaf
 void visitMangroveCell(vec3 o, vec3 v, vec2 id, float maxRange, float tauP, bool fastPass, bool refDetail,
                        inout float t, inout vec3 norm, inout vec3 albedo, inout int matId,
                        inout float occl, inout float wetMask, inout vec3 diag1, inout vec3 diag2) {
+  vec2 cell=(id+.5)*TREE_CELL-o.xz;
+  vec2 nearest=cell-v.xz*clamp(dot(cell,v.xz)/max(dot(v.xz,v.xz),.00001),0.,min(t,maxRange));
+  if(dot(nearest,nearest)>72.)return;
   MangroveInst mg = getMangrove(id);
   if (!mg.valid) return;
 
@@ -372,7 +405,7 @@ void visitMangroveCell(vec3 o, vec3 v, vec2 id, float maxRange, float tauP, bool
   vec2 rel = mg.root - o.xz;
   float vv = dot(v.xz, v.xz);
   float proj = dot(rel, v.xz) / max(vv, 1e-6);
-  float boundR = max(mg.crownR * 1.28, mg.stiltSpread * 1.68) + 0.55;
+  float boundR = max(mg.crownR * 1.82, mg.stiltSpread * 1.76) + .89;
   vec2 perp = rel - proj * v.xz;
   float ds = boundR * boundR - dot(perp, perp);
   if (ds < 0.0) return;
@@ -383,131 +416,270 @@ void visitMangroveCell(vec3 o, vec3 v, vec2 id, float maxRange, float tauP, bool
 
   float y0 = o.y + v.y * startT;
   float y1 = o.y + v.y * endT;
-  if (min(y0, y1) > mg.base + mg.totalH * 1.15 || max(y0, y1) < mg.base - 0.9) return;
+  if (min(y0, y1) > mg.base + mg.totalH * 1.36 || max(y0, y1) < mg.base - 0.9) return;
 
   // Upper canopy gentle coastal breeze (prop roots remain rigidly anchored in mud!)
   float wPhase = tauP - dot(mg.root, vec2(0.05, 0.035)) + mg.seed * TAU;
   vec2 sway = vec2(sin(wPhase) + 0.25 * sin(2.0 * wPhase + 1.0),
-                   0.5 * cos(wPhase + 0.6)) * (0.015 * mg.totalH);
+                   0.5 * cos(wPhase + 0.6)) * (0.0015 * mg.totalH);
 
   vec3 origin = vec3(mg.root.x, mg.base, mg.root.y);
   vec3 collar = origin + vec3(0.0, mg.stiltH, 0.0);
-  vec3 trunkTop = origin + vec3(sway.x * 0.5, mg.totalH * 0.72, sway.y * 0.5);
+  vec2 lean=vec2(cos(mg.seed*9.),sin(mg.seed*9.))*(.25+1.53*mg.seed)*min(mg.totalH/6.,1.);
+  bool old=all(equal(id,vec2(0,-4)));
+  if(old)lean=vec2(-1.43,.61);
+  vec2 crook=old?vec2(0.):lean*.37;
+  collar.xz+=crook;
+  vec3 trunkTop=origin+vec3(lean.x+sway.x*.5,mg.totalH*.72,lean.y+sway.y*.5);
 
   float prevT = t;
   int hitPart = 0;
 
   // Central elevated stem (begins slightly below collar and rises into branching crown)
-  float rTrunk = 0.095 + 0.085 * mg.seed;
-  intersectRootSeg(o, v, origin + vec3(0.0, mg.stiltH * 0.35, 0.0), trunkTop,
-                   rTrunk, rTrunk * 0.36, mg.barkDry, mg.barkWet, mg.seed, 1,
-                   t, norm, albedo, matId, occl, wetMask, hitPart);
-
+  float rTrunk = 0.105 + 0.145 * mg.seed;
+  intersectRootSeg(o,v,origin+vec3(0,startT<(fastPass?52.:(refDetail?115.:62.))?.36*mg.stiltH:-.18,0),collar,rTrunk*.51,rTrunk*.86,mg.barkDry,mg.barkWet,mg.seed,1,
+                    t,norm,albedo,matId,occl,wetMask,hitPart);
+  intersectRootSeg(o,v,collar,trunkTop,rTrunk*.89,rTrunk*.35,mg.barkDry,mg.barkWet,mg.seed,1,
+                    t,norm,albedo,matId,occl,wetMask,hitPart);
+  // A fluted lower bole divides into uneven short braces above the sediment.
+  if(min(y0,y1)<collar.y && length(rel)<29.){
+    for(int j=0;j<5;j++){
+      float f=float(j);
+      vec3 h=hash32(id+f*13.7+66.);
+      float a=mg.seed*13.+f*2.4+h.y*.82;
+      vec2 d=vec2(cos(a),sin(a)), side=vec2(d.y,-d.x);
+      vec2 dest=mg.root+d*mg.stiltSpread*(.16+.38*h.y);
+      vec3 start=mix(origin+vec3(0,.36*mg.stiltH,0),collar,.06+h.x*.84);
+      vec3 last=start;
+      float R=rTrunk*(.27+.31*h.z);
+      float floorY=min(-.19,mg.base-.36);
+      for(int k=1;k<=6;k++){
+        float u=float(k)/6.;
+        vec2 x=mix(start.xz,dest,pow(u,.74)) + side*(.31*h.x*sin(5.*u)*sin(PI*u));
+        vec3 pt=vec3(x.x,mix(start.y,floorY,u)+.08*sin(8.*u+a),x.y);
+        intersectRootSeg(o,v,last,pt,R*(1.16-.66*u),R*(1.05-.66*u),mg.barkDry,mg.barkWet,mg.seed,2,
+                        t,norm,albedo,matId,occl,wetMask,hitPart);
+        last=pt;
+      }
+    }
+  }
   // Branching prop-root arch cathedral!
   float archDetailDist = refDetail ? 115.0 : 62.0;
   float forkDetailDist = refDetail ? 92.0 : 46.0;
-  if (startT < (fastPass ? 52.0 : archDetailDist)) {
-    int nArches = fastPass ? 6 : (startT < 38.0 ? 10 : 7);
-    bool doForks = !fastPass && startT < forkDetailDist;
+  if (min(y0,y1)<mg.base+mg.stiltH*1.45 && startT < (fastPass ? 52.0 : archDetailDist)) {
+    int nArches = 6+int(floor(5.*mg.seed));
+    bool doForks = length(rel)<(refDetail?forkDetailDist:23.);
     for (int a = 0; a < 10; a++) {
       if (a >= nArches) break;
       float fa = float(a);
-      float ang = fa * (TAU / float(nArches)) + mg.seed * TAU + 0.30 * sin(fa * 3.1 + mg.seed * 9.0);
+      float ang = fa * (TAU / float(nArches)) + mg.seed * TAU + 0.51 * sin(fa * 2.3 + mg.seed * 9.0);
+      if(!old)ang+=.58*sin(ang+1.2*mg.root.x)+.28*(hash12(id+fa)-.5);
+      if(old && a==6)ang=3.48;
+      if(old && a==7)ang=4.68;
       vec2 rDir = vec2(cos(ang), sin(ang));
       vec2 rPerp = vec2(-rDir.y, rDir.x);
 
       // Attachment point on lower trunk collar (tiered heights create authentic tangled arch cathedrals)
-      float attachH = mg.stiltH * (0.48 + 0.72 * hash12(id + vec2(fa * 7.1, 3.3)));
-      float reachR = mg.stiltSpread * (0.64 + 0.50 * hash12(id + vec2(fa * 11.7, 9.1)));
-      vec3 p0 = origin + vec3(rDir.x * rTrunk * 0.65, attachH, rDir.y * rTrunk * 0.65);
+      float attachH = mg.stiltH * (0.35 + 0.64 * hash12(id + vec2(fa * 7.1, 3.3)));
+      float reachR = mg.stiltSpread * (0.49 + 0.53 * hash12(id + vec2(fa * 11.7, 9.1)));
+      if(old && a==1)attachH=2.05;
+      if(old && a==6){attachH=1.90;reachR=2.69;}
+      if(old && a==7){attachH=1.11;reachR=1.87;}
+      if(!old)reachR*=.71+.41*band(.0,1.5,-sign(mg.root.x)*rDir.x+.6);
+      if(old && a==2)attachH=.81;
+      if(a==0 || a==3 || a==5){
+        attachH=mg.stiltH*(.35+.12*hash12(id+fa));
+        reachR*=.48;
+      }
+      if(old && a==4){attachH=1.25;reachR*=1.18;}
+      vec3 p0 = origin + vec3(rDir.x * rTrunk * 0.31, attachH, rDir.y * rTrunk * 0.31);
 
+      p0.xz+=crook*sat((attachH/mg.stiltH-.36)/.64);
       // Foot XZ lands on actual local mud terrain height (so arches step down sloping banks into water!)
       vec2 footXZ = mg.root + rDir * reachR;
-      float footY = height(footXZ);
+      float footY = length(rel)<14.?height(footXZ):min(-.18,mg.base-.4);
       vec3 p3 = vec3(footXZ.x, footY - 0.18, footXZ.y);
 
-      // Parabolic/catenary prop-root arch: sweeps outward horizontally first, then plunges steeply into mud/water
-      vec3 p1 = vec3(mg.root.x + rDir.x * reachR * 0.48,
-                     mix(p0.y, max(footY, WATER_Y), 0.10) + 0.18 * mg.stiltH,
-                     mg.root.y + rDir.y * reachR * 0.48);
-      vec3 p2 = vec3(mg.root.x + rDir.x * reachR * 0.86,
-                     mix(p0.y, max(footY, WATER_Y), 0.48) + 0.07 * mg.stiltH,
-                     mg.root.y + rDir.y * reachR * 0.86);
-
-      float rRoot = 0.052 + 0.028 * hash12(id + vec2(fa * 13.3, 5.1));
-      intersectRootSeg(o, v, p0, p1, rRoot * 1.18, rRoot * 0.94, mg.barkDry, mg.barkWet, mg.seed + fa * 0.2, 2,
-                       t, norm, albedo, matId, occl, wetMask, hitPart);
-      intersectRootSeg(o, v, p1, p2, rRoot * 0.96, rRoot * 0.80, mg.barkDry, mg.barkWet, mg.seed + fa * 0.2 + 0.3, 2,
-                       t, norm, albedo, matId, occl, wetMask, hitPart);
-      intersectRootSeg(o, v, p2, p3, rRoot * 0.82, rRoot * 0.62, mg.barkDry, mg.barkWet, mg.seed + fa * 0.2 + 0.6, 2,
-                       t, norm, albedo, matId, occl, wetMask, hitPart);
-
-      // Secondary branching prop-root fork stepping further outward/down-bank into exposed mud & creek water!
-      if (doForks) {
-        float forkSide = (mod(fa, 2.0) < 0.5 ? 1.0 : -1.0) * (0.26 + 0.24 * hash12(id + fa * 19.1));
-        vec2 fDir = normalize(rDir + rPerp * forkSide);
-        float slopeReach = footY < mg.base ? 1.48 : 1.32;
-        float fReach = reachR * (slopeReach + 0.28 * hash12(id + fa * 23.7));
-        vec2 foot2XZ = mg.root + fDir * fReach;
-        float foot2Y = height(foot2XZ);
-        vec3 fStart = mix(p1, p2, 0.38);
-        vec3 fMid = vec3(mix(fStart.x, foot2XZ.x, 0.62),
-                         mix(fStart.y, max(foot2Y, WATER_Y), 0.30) + 0.12,
-                         mix(fStart.z, foot2XZ.y, 0.62));
-        vec3 fEnd = vec3(foot2XZ.x, foot2Y - 0.18, foot2XZ.y);
-        intersectRootSeg(o, v, fStart, fMid, rRoot * 0.78, rRoot * 0.62, mg.barkDry, mg.barkWet, mg.seed + fa * 0.5, 3,
-                         t, norm, albedo, matId, occl, wetMask, hitPart);
-        intersectRootSeg(o, v, fMid, fEnd, rRoot * 0.64, rRoot * 0.48, mg.barkDry, mg.barkWet, mg.seed + fa * 0.5 + 0.4, 3,
-                         t, norm, albedo, matId, occl, wetMask, hitPart);
+      float vigor=hash12(id+vec2(fa*13.3,5.1)); if(old && a==6)vigor=.84;
+      float rRoot=(.028+.062*vigor)*(.71+.65*mg.seed)*(reachR<1.4?1.38:1.);
+      vec3 prev=p0, fork=p0;
+      float rad0=rRoot*1.42;
+      int count=length(rel)<15.?11:4;
+      for(int k=1;k<=11;k++){
+        if(k>count)break;
+        float u=float(k)/float(count);
+        vec2 x=mix(p0.xz,footXZ,sin(u*1.54))+
+           rPerp*sin(PI*u)*(.63*(vigor-.5)+.126*sin(7.*u+fa));
+        vec3 cur=vec3(x.x,mix(p0.y,p3.y,pow(u,1.24+vigor*1.55))+(.63*vigor-.46)*sin(PI*u),x.y);
+        float rad=rRoot*(1.4-.85*sqrt(u)+.068*sin(u*12.+fa));
+        intersectRootSeg(o,v,prev,cur,rad0,rad,mg.barkDry,mg.barkWet,mg.seed+fa,2,
+             t,norm,albedo,matId,occl,wetMask,hitPart);
+        if(k==int(float(count)*(.25+.47*hash12(id+fa*3.4))))fork=cur;
+        // Small shells accrete in packed colonies on repeatedly wetted wood.
+        if(old && cur.y<.46 && prev.y>.04 && length(cross(prev-o,v))<.73 && !fastPass){
+          vec3 axis=normalize(cur-prev);
+          vec3 U=normalize(cross(axis,vec3(1,0,0))), V=cross(axis,U);
+          for(int b=0;b<26;b++){
+            vec3 rand=hash32(vec2(float(b)+fa*23.,float(k)));
+            float phi=rand.y*TAU;
+            float R=.005+.012*rand.z;
+            vec3 dir=cos(phi)*U+sin(phi)*V;
+            vec3 pt=mix(prev,cur,rand.x)+dir*(mix(rad0,rad,rand.x)-R*.22);
+            if(abs(pt.y-.23)>.16 || tissue(pt*14.)<.41)continue;
+            float d=dot(pt-o,v);
+            vec3 h=o+d*v-pt;
+            float det=R*R-dot(h,h);
+            if(det>0. && d>.025 && d-sqrt(det)<t){
+              t=d-sqrt(det);norm=normalize(h-v*sqrt(det));
+              albedo=mix(vec3(.043,.045,.029),vec3(.39,.33,.22),rand.x);
+              albedo*=1.-.76*band(.78,.94,dot(norm,dir));
+              hitPart=2;matId=1;wetMask=.38;occl=.61;
+            }
+          }
+        }
+        prev=cur;rad0=rad;
+      }
+      if(doForks && (vigor>.17 || old)){
+        vec2 end=footXZ+rDir*(.08+1.18*vigor)+rPerp*(hash12(id+fa*19.1)-.5)*2.71;
+        if(old && a==6)end=footXZ+vec2(-.41,.91);
+        if(old && a==7)end=footXZ+vec2(.61,-1.15);
+        float bed=length(rel)<14.?height(end)-.17:-.35;
+        prev=fork;rad0=rRoot*.68;
+        for(int k=1;k<=8;k++){
+          float u=float(k)*.125;
+          vec2 x=mix(fork.xz,end,sin(u*1.5))+.063*rDir*sin(6.283*u);
+          vec3 cur=vec3(x.x,mix(fork.y,bed,u*u)-.15*sin(u*PI),x.y);
+          float rad=rRoot*(.62-.39*u);
+          if(k==5 && length(rel)<15. && vigor>.24 && cur.y>.16){
+            vec2 toe=cur.xz+rPerp*(.89-vigor*1.74)+rDir*.34;
+            vec3 last=cur;
+            for(int l=1;l<=5;l++){
+              float g=float(l)*.2;
+              vec2 coord=mix(cur.xz,toe,sin(g*1.57))+.057*sin(g*PI)*rDir;
+              vec3 pt=vec3(coord.x,mix(cur.y,min(bed,-.24),pow(g,1.47)),coord.y);
+              intersectRootSeg(o,v,last,pt,rad*(.78-.41*g),rad*(.70-.41*g),mg.barkDry,mg.barkWet,mg.seed,3,
+                t,norm,albedo,matId,occl,wetMask,hitPart);
+              last=pt;
+            }
+          }
+          intersectRootSeg(o,v,prev,cur,rad0,rad,mg.barkDry,mg.barkWet,mg.seed+fa,3,
+             t,norm,albedo,matId,occl,wetMask,hitPart);
+          prev=cur;rad0=rad;
+        }
       }
     }
-    // Exposed vertical mangrove pneumatophores (pencil breathing roots) & pioneer propagules on near mudbanks!
-    if (!fastPass && startT < (refDetail ? 42.0 : 26.0)) {
-      for (int pn = 0; pn < 6; pn++) {
+    // Young recruits in gaps on the upper intertidal shelf.
+    if (length(rel)<(refDetail?28.:17.)) {
+      for (int pn = 0; pn < 19; pn++) {
         float fp = float(pn);
         float pang = fp * 1.13 + mg.seed * 19.0;
         float prad = mg.stiltSpread * (0.72 + 0.68 * hash12(id + vec2(fp * 5.3, 41.0)));
         vec2 pXZ = mg.root + vec2(cos(pang), sin(pang)) * prad;
         float pY = height(pXZ);
-        if (pY > -0.02 && pY < 0.65) {
-          float pH = 0.22 + 0.26 * hash12(id + vec2(fp * 9.7, 17.0));
-          intersectRootSeg(o, v, vec3(pXZ.x, pY - 0.06, pXZ.y), vec3(pXZ.x + 0.02 * sin(pang), pY + pH, pXZ.y + 0.02 * cos(pang)),
-                           0.022, 0.009, mg.barkDry * 0.75, mg.barkWet, mg.seed + fp * 0.3, 3,
+        if (pY > .014 && pY < .61 && vnoise(pXZ*.82)>.39) {
+          float pH = 0.12 + 0.43 * hash12(id + vec2(fp * 9.7, 17.0));
+          intersectRootSeg(o, v, vec3(pXZ.x, pY - 0.06, pXZ.y), vec3(pXZ.x + 0.11 * sin(pang), pY + pH, pXZ.y + 0.02 * cos(pang)),
+                           0.014, 0.005, mg.barkDry * 0.75, mg.barkWet, mg.seed + fp * 0.3, 3,
                            t, norm, albedo, matId, occl, wetMask, hitPart);
+          vec3 shoot=vec3(pXZ.x+.11*sin(pang),pY+pH,pXZ.y+.02*cos(pang));
+          for(int li=0;li<5;li++){
+            float phi=pang+float(li)*2.43;
+            vec3 dir=normalize(vec3(cos(phi),.17+.45*sin(phi*4.)+.12*sin(tauP+pang),sin(phi)));
+            vec3 side=normalize(cross(dir,vec3(0,1,0)));
+            vec3 n=cross(side,dir);
+            vec3 base=mix(shoot,vec3(pXZ.x,pY-.06,pXZ.y),float(li)*.056);
+            float d=dot(base-o,n)/(dot(v,n)+.000001);
+            if(d>.001 && d<t){
+              vec3 diff=o+v*d-base;
+              vec2 st=vec2(dot(diff,dir)/.09-1.,dot(diff,side)/.038);
+              if(dot(st,st)+.26*abs(st.x*st.y)<1.){
+                t=d;norm=normalize(n+side*st.y*.46+dir*st.x*.19);
+                albedo=mix(vec3(.057,.155,.018),vec3(.34,.39,.046),.45+.35*cos(phi)+.17*exp(-abs(st.y)*22.));
+                occl=.8;wetMask=.36;matId=2;hitPart=4;
+              }
+            }
+          }
         }
       }
     }
   }
 
-  // Spreading upper limbs inside the mangrove crown
-  if (!fastPass && startT < (refDetail ? 75.0 : 42.0)) {
-    for (int l = 0; l < 3; l++) {
-      float fl = float(l);
-      float la = fl * 2.094 + mg.seed * TAU;
-      vec3 lStart = mix(collar, trunkTop, 0.45 + 0.18 * fl);
-      vec3 lEnd = lStart + vec3(cos(la) * mg.crownR * 0.62 + sway.x * 0.5,
-                                mg.totalH * 0.24,
-                                sin(la) * mg.crownR * 0.62 + sway.y * 0.5);
-      intersectRootSeg(o, v, lStart, lEnd, rTrunk * 0.52, rTrunk * 0.18, mg.barkDry, mg.barkWet, mg.seed + fl * 0.4, 1,
-                       t, norm, albedo, matId, occl, wetMask, hitPart);
+  // Low epicormic limb in the light gap. Opposite blades grow in pairs
+  // along each new shoot, with older foliage drooping at the base.
+  if(old && max(y0,y1)>origin.y+1.55 && min(y0,y1)<origin.y+3.45){
+    vec3 stem=mix(collar,trunkTop,.19);
+    vec3 elbow=stem+vec3(-.83,-.62,-.29);
+    vec3 tip=elbow+vec3(-1.03,.13,-.25);
+    intersectRootSeg(o,v,stem,elbow,.071,.036,mg.barkDry,mg.barkWet,mg.seed,1,
+                     t,norm,albedo,matId,occl,wetMask,hitPart);
+    intersectRootSeg(o,v,elbow,tip,.037,.012,mg.barkDry,mg.barkWet,mg.seed,1,
+                     t,norm,albedo,matId,occl,wetMask,hitPart);
+    for(int j=0;j<11;j++){
+      float f=float(j);
+      vec3 h=hash32(vec2(f+13.,92.));
+      vec3 base=mix(elbow,tip,f*.10);
+      vec3 top=base+vec3(-.24-h.x*.49,h.y*.85-.4,h.z-.5);
+      top.x+=.023*sin(tauP+h.y*3.);
+      intersectRootSeg(o,v,base,top,.014,.003,mg.barkDry,mg.barkWet,mg.seed,1,
+                         t,norm,albedo,matId,occl,wetMask,hitPart);
+      if(length(cross(top-o,v))>.71)continue;
+      for(int i=0;i<12;i++){
+        float u=float(i/2)*.2;
+        vec3 start=mix(base,top,.57+.43*u);
+        float a=h.z*TAU+float(i/2)*1.61+PI*float(i%2);
+        vec3 dir=normalize(vec3(cos(a)-.26,u*.89-.48+.34*sin(a*5.+f)+.105*sin(2.*tauP+f),sin(a)));
+        vec3 side=normalize(cross(dir,vec3(.2*h.x,1.,.27*h.y)));
+        vec3 n=cross(side,dir);
+        float d=dot(start-o,n)/(dot(v,n)+.000001);
+        if(d<.001 || d>t)continue;
+        vec3 dp=o+v*d-start;
+        vec2 st=vec2(dot(dp,dir)/(.055+.039*h.x)-1.,dot(dp,side)/(.021+.014*h.y));
+        if(dot(st,st)+.25*abs(st.x*st.y)>1.)continue;
+        t=d;norm=normalize(n+side*.42*st.y+dir*.44*st.x);
+        albedo=mix(vec3(.025,.12,.048),vec3(.139,.242,.049),u*u*(.42+.48*h.x))*(.79+.39*h.z+.29*exp(-abs(st.y)*13.));
+        occl=.77;wetMask=.69;matId=2;hitPart=4;
+      }
     }
   }
-
   // Lush evergreen mangrove canopy clusters
-  int nCanopy = fastPass ? 4 : (startT < 55.0 ? 8 : 5);
-  for (int c = 0; c < 8; c++) {
+  int nCanopy = length(rel)<55.?5+int(4.*mg.seed):5;
+  if(max(y0,y1)>mg.base+mg.stiltH) for (int c = 0; c < 8; c++) {
     if (c >= nCanopy) break;
     float fc = float(c);
     float u = (fc + 0.30) / float(nCanopy);
-    float ang = fc * 2.39996 + mg.seed * TAU;
-    float sp = mg.crownR * (0.25 + 0.72 * sin(sat(u * 0.85 + 0.15) * PI)) * (0.68 + 0.34 * hash12(id + fc * 7.7));
+    vec3 bud=hash32(id+vec2(fc*4.3,33.));
+    float ang = fc * 2.39996 + mg.seed * TAU + bud.y-.5;
+    float sp = (.65+.45*bud.y)*mg.crownR * (0.25 + 0.72 * sin(sat(u * 0.85 + 0.15) * PI)) * (0.68 + 0.34 * hash12(id + fc * 7.7));
     vec3 cPos = origin + vec3(cos(ang) * sp + sway.x * (0.5 + 0.5 * u),
-                              mg.stiltH + (mg.totalH - mg.stiltH) * (0.36 + 0.58 * u),
+                              mg.stiltH + (mg.totalH - mg.stiltH) * (0.078 + 0.71 * u+.21*bud.x),
                               sin(ang) * sp + sway.y * (0.5 + 0.5 * u));
-    float rSc = (0.56 + 0.38 * (1.0 - 0.35 * u)) * (0.82 + 0.28 * hash12(id + fc * 13.3));
-    vec3 rad = vec3(mg.crownR * 0.54, (mg.totalH - mg.stiltH) * 0.26, mg.crownR * 0.54) * rSc;
-    intersectMangroveFoliage(o, v, cPos, rad, mg.leafCol, mg.seed + fc * 0.29, u, tauP, fastPass,
+    cPos.xz+=lean*(.32+.53*u);
+    float rSc = (0.48 + 0.42 * (1.0 - 0.35 * u)) * (0.82 + 0.28 * hash12(id + fc * 13.3));
+    vec3 rad = vec3(mg.crownR * 0.61, (mg.totalH - mg.stiltH) * 0.21, mg.crownR * 0.61) * rSc;
+    rad*=vec3(.84+.5*bud.z,.66+.55*bud.y,.68+.58*bud.x);
+    if(length(rel)<85.){
+      vec3 base=mix(collar,trunkTop,.05+.79*u);
+      vec3 elbow=mix(base,cPos,.56)+vec3(.28*sin(ang),-.12-.31*bud.y,.33*cos(ang));
+      intersectRootSeg(o,v,base,elbow,rTrunk*.46,rTrunk*.25,mg.barkDry,mg.barkWet,mg.seed,1,
+                   t,norm,albedo,matId,occl,wetMask,hitPart);
+      intersectRootSeg(o,v,elbow,cPos,rTrunk*.26,rTrunk*.052,mg.barkDry,mg.barkWet,mg.seed,1,
+                   t,norm,albedo,matId,occl,wetMask,hitPart);
+    }
+    // Lateral sprays on a common fruiting branch, with holes on the exposed side.
+    int sprays=length(rel)<24.?3:1;
+    for(int b=0;b<3;b++){
+      if(b>=sprays)break;
+      float k=float(b);
+      vec3 off=k==0.?vec3(0.):vec3(cos(ang+2.2*k),.77*sin(ang+k*2.),sin(ang+2.2*k))*.68;
+      vec3 extent=rad*(sprays==1?1.31:b==0?.89:.45+.32*bud.z);
+      if(b>0){
+        vec3 join=cPos;
+        intersectRootSeg(o,v,join,cPos+off*rad,rTrunk*.12,.006,mg.barkDry,mg.barkWet,mg.seed,1,
+                   t,norm,albedo,matId,occl,wetMask,hitPart);
+      }
+      intersectMangroveFoliage(o,v,cPos+off*rad,extent,mg.leafCol*mix(vec3(.69,.87,.98),vec3(1.62,1.28,.76),bud.x),mg.seed+fc*.29+k,u,tauP,fastPass,
                              t, norm, albedo, matId, occl, wetMask, hitPart);
+    }
   }
 
   if (t < prevT) {
@@ -554,7 +726,7 @@ bool traceMangroves(vec3 o, vec3 v, float limit, float maxRange, float tauP, boo
 
   int maxCells = fastPass ? 20 : 54;
   for (int stepIdx = 0; stepIdx < 54; stepIdx++) {
-    if (stepIdx >= maxCells) break;
+    if (stepIdx >= maxCells || (fastPass && maxRange<=28. && t<limit)) break;
     float entry = min(next.x, next.y);
     if (entry >= min(t, maxRange)) break;
     if (next.x < next.y) {
@@ -596,14 +768,14 @@ void mangroveGroundFootprint(vec2 q, out float ao, out float anchorRing) {
 vec3 skyColor(vec3 v, vec3 sun, float tauP) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
-  vec3 zenith = vec3(0.085, 0.24, 0.48);
-  vec3 horizon = mix(vec3(0.72, 0.80, 0.82), vec3(1.06, 0.80, 0.50), pow(s, 2.2));
+  vec3 zenith = vec3(.05,.24,.46);
+  vec3 horizon = mix(vec3(0.72, 0.80, 0.82), vec3(1.48, 0.94, 0.51), pow(s, 2.2));
   vec3 c = mix(horizon, zenith, pow(sat(y), 0.44));
   c += vec3(0.65, 0.38, 0.14) * pow(s, 4.8) * (1.0 - 0.55 * sat(y));
 
   vec2 q = v.xz / (y + 0.065);
   q = ROT * q * vec2(0.68, 1.35) + vec2(19.0, 11.0);
-  vec2 drift = vec2(0.025 * sin(tauP), 0.016 * cos(tauP));
+  vec2 drift = vec2(0.009 * sin(tauP), 0.004 * cos(tauP));
   float cl = 0.60 * fbm4(q * 0.68 + drift) + 0.28 * fbm3(q * 2.3 + 4.1) + 0.12 * vnoise(q * 8.2);
   float clLit = 0.60 * fbm4((q + sun.xz * 0.11) * 0.68 + drift) + 0.28 * fbm3((q + sun.xz * 0.11) * 2.3 + 4.1);
   float vapor = band(0.46, 0.69, cl) * band(0.015, 0.18, y);
@@ -611,7 +783,7 @@ vec3 skyColor(vec3 v, vec3 sun, float tauP) {
   vec3 cShadow = mix(vec3(0.42, 0.48, 0.58), vec3(0.72, 0.62, 0.54), pow(s, 2.4));
   vec3 cLit = vec3(1.32, 1.10, 0.82);
   c = mix(c, mix(cShadow, cLit, lit), vapor * 0.86);
-  c += vec3(0.66, 0.42, 0.18) * pow(s, 24.0) + vec3(2.1, 1.65, 1.05) * band(0.9995, 0.99992, s);
+  c += vec3(0.66, 0.42, 0.18) * pow(s, 24.0) + vec3(2.1, 1.65, 1.05) * band(.99974, .99992, s);
   return c;
 }
 
@@ -703,13 +875,13 @@ void main() {
   eye.y = max(eye.y, max(height(eye.xz), WATER_Y) + 0.65);
 
   vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(uResolution.y, 1.0);
-  vec3 v = normalize(fwd + 0.52 * (uv.x * right + uv.y * up));
+  vec3 v = normalize(fwd + 0.545 * (uv.x * right + uv.y * up));
 
   // Lighting modes
   vec3 sunDir = SUN_HERO;
-  vec3 sunCol = vec3(2.30, 1.68, 1.04);
-  vec3 skyAmb = vec3(0.24, 0.36, 0.52);
-  vec3 bounceCol = vec3(0.14, 0.14, 0.10);
+  vec3 sunCol = vec3(4.15, 2.54, 1.16);
+  vec3 skyAmb = vec3(0.37, 0.49, 0.65);
+  vec3 bounceCol = vec3(0.25, 0.22, 0.16);
   if (uLight == 1) {
     sunDir = vec3(0.24, 0.92, 0.31);
     sunCol = vec3(1.80, 1.76, 1.66);
@@ -728,7 +900,7 @@ void main() {
   // Primary terrain + low-tide water surface raymarch
   float t = 0.0, lo = 0.0;
   bool hit = false;
-  float ceiling = 68.0;
+  float ceiling = (abs(eye.z)<80. && v.y>.33)?4.8:46.;
   if (eye.y > ceiling) {
     t = v.y < 0.0 ? (eye.y - ceiling) / -v.y : FAR + 1.0;
   }
@@ -754,7 +926,7 @@ void main() {
   }
 
   vec3 color = skyColor(v, sun, tauP);
-  float maxForestRange = uReference ? 185.0 : 148.0;
+  float maxForestRange = uReference ? 185.0 : 108.0;
 
   if (hit) {
     for (int i = 0; i < 6; i++) {
@@ -785,10 +957,10 @@ void main() {
     }
 
     // Wet mud micro-relief & drainage runnel sheen
-    float bumpScale = UNIT * 0.026;
+    float bumpScale = UNIT * .024;
     vec2 bq = q / bumpScale;
     float fade = 1.0 - band(0.10, 0.78, footprint / bumpScale);
-    normal = normalize(normal + fade * 0.22 * vec3(vnoise(bq + 0.12) - vnoise(bq - 0.12), 0.0,
+    normal = normalize(normal + fade * 0.29 * vec3(vnoise(bq + 0.12) - vnoise(bq - 0.12), 0.0,
                                                    vnoise(bq + vec2(0.12, -0.12)) - vnoise(bq - vec2(0.12, -0.12))));
 
     // Terrain self-shadow + mangrove canopy shadow
@@ -805,24 +977,24 @@ void main() {
       float st, socc, swet;
       vec3 sn, sa, sd1, sd2;
       int sm;
-      if (traceMangroves(p + normal * max(0.06, e * 0.7), sun, 28.0, 28.0, tauP, true, false,
+      if (traceMangroves(p + normal * max(0.011, e * 0.7), sun, 28.0, 28.0, tauP, true, false,
                          st, sn, sa, sm, socc, swet, sd1, sd2)) {
         float pen = band(1.5, 18.0, st);
-        vis *= sat(0.24 + 0.24 * pen + 0.16 * vnoise(q * 1.8));
+        vis *= sat(0.055 + 0.15 * pen + 0.09 * vnoise(q * 1.8));
       }
     }
 
     float nd = max(dot(normal, sun), 0.0);
-    vec3 illum = skyAmb * (0.48 + 0.52 * normal.y) * (1.0 - 0.55 * rootAO) +
+    vec3 illum = skyAmb * (0.48 + 0.52 * normal.y) * (1.0 - 0.84 * rootAO) +
                  bounceCol * (0.5 - 0.5 * normal.y) + sunCol * nd * vis * (1.0 - 0.30 * rootAO);
     color = albedo * illum;
 
     // Glistening exposed wet intertidal mudbank sheen (continuous thin-film edge reflection right into the waterline!)
     vec3 wetEnvEdge = skyColor(reflect(v, normal), sun, tauP);
-    float wetFresEdge = (0.035 + 0.42 * pow(1.0 - sat(dot(-v, normal)), 3.9)) * mudWetness;
+    float wetFresEdge = (0.035 + 0.36 * pow(1.0 - sat(dot(-v, normal)), 3.9)) * mudWetness;
     vec3 hvMud = normalize(sun - v);
     float wetSpecMud = pow(max(dot(normal, hvMud), 0.0), 38.0) * mudWetness * vis * 0.55;
-    vec3 exposedWetCol = mix(color, wetEnvEdge * (0.64 + 0.36 * vis), wetFresEdge * 0.62) + sunCol * wetSpecMud;
+    vec3 exposedWetCol = mix(color, wetEnvEdge * (0.24 + 0.66 * vis), wetFresEdge * 0.36) + sunCol * wetSpecMud;
     if (depth <= 0.0005) {
       color = exposedWetCol;
     }
@@ -830,22 +1002,30 @@ void main() {
     // Clear graded shallow mud-toe transitioning smoothly into mirror-calm brackish low-tide creek water!
     if (depth > 0.0005) {
       // Silky directional low-tide capillary swells (amplitude damps smoothly toward 0 at very shallow mud-toe!)
-      vec2 wq = q * vec2(0.85, 1.45);
-      float driftNoise = 0.35 * (vnoise(q * 0.22) - 0.5);
-      float r1 = sin(wq.y * 2.2 + wq.x * 0.55 + tauP + driftNoise);
-      float r2 = sin(wq.y * 4.3 - wq.x * 0.95 - 2.0 * tauP - driftNoise * 1.4) * 0.48;
-      float r3 = cos(wq.x * 1.9 + wq.y * 1.3 + tauP) * 0.32;
-      float shallowDamp = band(0.0, 0.16, depth);
-      float ripAmp = 0.0075 * shallowDamp * (1.0 - band(0.08, 0.65, footprint * 2.4));
-      vec3 wn = normalize(vec3((0.45 * r1 + r3) * ripAmp, 1.0, (r1 + r2) * ripAmp * 1.35));
+      // Crossed gravity wave trains with shorter, wind-driven capillary crests.
+      // Harmonics close on three seconds. Attenuate by projected pixel size.
+      float projected=footprint/max(.015,-v.y);
+      vec2 bend=vec2(fbm3(q*.53),fbm3(q*.92+4.))-.5;
+      vec2 wq=q+.32*bend;
+      float fetch=band(.003,.21,depth)*(.76+.88*bend.y);
+      vec2 slope=vec2(0.);
+      for(int wi=0;wi<9;wi++){
+        float f=float(wi);
+        vec2 h=hash22(vec2(f+73.,36.));
+        vec2 k=normalize(vec2(h.x*1.64-.76,wi==2?-.81:1.));
+        float freq=5.2*exp2(f*.49);
+        float phase=dot(k,wq)*freq-floor(sqrt(freq*9.81)*.477+.5)*tauP+h.y*TAU;
+        slope+=k*(sin(phase)+.16*sin(2.*phase))*(1.-band(.81,3.6,projected*freq))*(.0095-.00062*f);
+      }
+      vec3 wn=normalize(vec3(slope.x*fetch,1.,slope.y*fetch));
 
       vec3 refl = reflect(v, wn);
       vec3 reflCol = skyColor(refl, sun, tauP);
       float reflLimit = uReference ? 120.0 : 88.0;
 
       // Reflect opposite mudbanks / coastal hills via refined bounded raymarch
-      vec3 reflOrg = p + vec3(0.0, 0.025, 0.0);
-      float rtTerr = 0.16, rtLo = 0.0;
+      vec3 reflOrg = p + vec3(0.0, 0.004, 0.0);
+      float rtTerr = 0.042, rtLo = 0.0;
       bool rHitTerr = false;
       for (int i = 0; i < 42; i++) {
         if (rtTerr > reflLimit) break;
@@ -857,7 +1037,7 @@ void main() {
           break;
         }
         rtLo = rtTerr;
-        rtTerr += max(0.14, rg * 0.42);
+        rtTerr += max(.048, rg * 0.58);
       }
       if (rHitTerr) {
         for (int b = 0; b < 3; b++) {
@@ -878,10 +1058,10 @@ void main() {
       int rMat;
       float treeReflRange = min(rHitTerr ? rtTerr : reflLimit, uReference ? 115.0 : 84.0);
       if (t < 135.0 &&
-          traceMangroves(p + vec3(0.0, 0.03, 0.0), refl, treeReflRange, treeReflRange, tauP, !uReference, uReference,
+          traceMangroves(p + vec3(0.0, 0.002, 0.0), refl, treeReflRange, treeReflRange, tauP, !uReference, uReference,
                          rtTree, rNorm, rAlb, rMat, rOcc, rWet, rd1, rd2)) {
         float rDiff = sat((dot(rNorm, sun) + 0.30) / 1.30);
-        vec3 rTreeLit = rAlb * (skyAmb * (0.55 + 0.45 * rNorm.y) * rOcc + sunCol * (0.14 + 0.72 * rDiff) * rOcc);
+        vec3 rTreeLit = rAlb * (skyAmb * (0.55 + 0.45 * rNorm.y) * rOcc + sunCol * (0.046 + 0.42 * rDiff) * rOcc);
         reflCol = mix(rTreeLit, skyColor(vec3(refl.x, 0.04, refl.z), sun, tauP) * 0.88, 1.0 - exp(-rtTree / HAZE));
       }
 
@@ -895,7 +1075,7 @@ void main() {
       float bedHz = height(bedXZ + dx.yx) - height(bedXZ - dx.yx);
       vec3 bedN = normalize(vec3(-bedHx, 2.0 * e, -bedHz));
       vec2 bedBq = bedXZ / bumpScale;
-      bedN = normalize(bedN + fade * 0.22 * vec3(vnoise(bedBq + 0.12) - vnoise(bedBq - 0.12), 0.0,
+      bedN = normalize(bedN + fade * 0.29 * vec3(vnoise(bedBq + 0.12) - vnoise(bedBq - 0.12), 0.0,
                                                  vnoise(bedBq + vec2(0.12, -0.12)) - vnoise(bedBq - vec2(0.12, -0.12))));
       float bedWet;
       vec3 bedAlb = mudMaterial(vec3(bedXZ.x, bedY, bedXZ.y), bedN, footprint, bedWet);
@@ -906,23 +1086,24 @@ void main() {
       vec3 bedCol = bedAlb * bedIllum;
 
       // Graded RGB Beer-Lambert optical extinction through clear amber-olive shallows into deep tannin creek
-      vec3 tanninWater = vec3(0.032, 0.056, 0.040) * (skyAmb + sunCol * 0.35 * vis);
-      vec3 transmittance = exp(-bedDepth * vec3(2.9, 2.2, 3.6));
+      vec3 tanninWater = vec3(.015,.075,.061) * (skyAmb + sunCol * .095 * (.38+.62*vis));
+      vec3 transmittance = exp(-bedDepth * vec3(5.9, 4.8, 6.3));
       vec3 refrCol = mix(tanninWater, bedCol, transmittance);
 
       // Smoothly grade from exposed wet-mud edge reflection into deep-creek mirror reflection (ZERO razor shoreline cut!)
-      float fresMirror = 0.035 + 0.88 * pow(1.0 - sat(dot(-v, wn)), 4.6);
-      float edgeCalm = band(0.0, 0.24, depth);
-      float effFres = mix(wetFresEdge * 0.62, fresMirror, edgeCalm);
-      vec3 effRefl = mix(wetEnvEdge * (0.64 + 0.36 * vis), reflCol, band(0.0, 0.14, depth));
+      float fresMirror = 0.085 + 0.85 * pow(1.0 - sat(dot(-v, wn)), 3.9);
+      float edgeCalm = band(0.0, 0.085, depth);
+      float effFres = mix(wetFresEdge * 0.36, fresMirror, edgeCalm);
+      vec3 effRefl = mix(wetEnvEdge * (0.24 + 0.66 * vis), reflCol, band(0.0, 0.065, depth));
+      effRefl=mix(effRefl,vec3(.31,.32,.265),.54*band(.042,.46,projected));
       vec3 waterCol = mix(refrCol, effRefl, effFres) +
-                      sunCol * mix(wetSpecMud, pow(max(dot(refl, sun), 0.0), 420.0) * vis * 1.1, edgeCalm);
+                      sunCol * mix(wetSpecMud, pow(max(dot(refl, sun), 0.0), 1850.0) * (.15+.85*vis) * .89, edgeCalm);
       // Ultra-smooth 0..3 cm meniscus feather matching exposedWetCol identically at depth = 0
       color = mix(exposedWetCol, waterCol, band(0.0, 0.035, depth));
     }
 
     float haze = 1.0 - exp(-t / HAZE);
-    vec3 fogCol = mix(vec3(0.54, 0.62, 0.68), skyColor(vec3(v.x, 0.04, v.z), sun, tauP) * 0.90, 0.64);
+    vec3 fogCol = mix(vec3(.175,.295,.365), skyColor(vec3(v.x, 0.04, v.z), sun, tauP) * 0.77, 0.51);
     color = mix(color, fogCol, haze);
 
     // Terrain diagnostic views
@@ -983,27 +1164,27 @@ void main() {
       int sm;
       if (traceMangroves(pos + mNorm * 0.07 + sun * 0.10, sun, 18.0, 18.0, tauP, true, false,
                          st, sn, sa, sm, socc, swet, sd1, sd2)) {
-        shadow *= 0.36;
+        shadow *= 0.19;
       }
     }
 
     // Warm upward reflection bounce from sunlit creek water onto the underside of overhanging prop-root vaults!
     float waterBounce = exp(-max(0.0, pos.y - WATER_Y) * 0.55) * sat(-mNorm.y * 0.5 + 0.5);
-    vec3 creekGlow = vec3(0.18, 0.22, 0.18) * waterBounce;
+    vec3 creekGlow = vec3(0.28, 0.24, 0.17) * waterBounce;
 
     vec3 amb = skyAmb * (0.52 + 0.48 * mNorm.y) * mOccl + bounceCol * (0.5 - 0.5 * mNorm.y) + creekGlow;
     float dTerm = mMat == 2 ? wrapDiff : diffuse;
     vec3 hv = normalize(sun - v);
     // Crisp per-leaf waxy tropical sparkle + wet intertidal prop-root specular!
     float spec = mMat == 2 ? pow(max(dot(mNorm, hv), 0.0), 48.0) * mWet * 0.22
-                           : pow(max(dot(mNorm, hv), 0.0), 38.0) * mWet * 0.52;
+                           : pow(max(dot(mNorm, hv), 0.0), 38.0) * mWet * 0.105;
 
-    vec3 treeCol = mAlb * (amb + shadow * sunCol * (0.14 + 0.86 * dTerm) * mOccl) +
-                   mAlb * sunCol * vec3(1.4, 1.5, 0.6) * backTrans * shadow * 0.68 +
+    vec3 treeCol = mAlb * (amb + shadow * sunCol * (0.046 + 0.954 * dTerm) * mOccl) +
+                   mAlb * sunCol * vec3(1.4, 1.5, 0.6) * backTrans * shadow * 0.39 +
                    sunCol * spec * shadow;
 
-    float haze = 1.0 - exp(-mT / HAZE);
-    vec3 fogCol = mix(vec3(0.54, 0.62, 0.68), skyColor(vec3(v.x, 0.04, v.z), sun, tauP) * 0.90, 0.64);
+    float haze = 1.0 - exp(-mT * band(2.,30.,mT) / HAZE);
+    vec3 fogCol = mix(vec3(.175,.295,.365), skyColor(vec3(v.x, 0.04, v.z), sun, tauP) * 0.77, 0.51);
     color = mix(treeCol, fogCol, haze);
 
     if (uDebug == 1) {
@@ -1018,7 +1199,7 @@ void main() {
   // Tone mapping & strict neutral grayscale contract
   if (uDebug == 0) {
     color = aces(color * 1.08);
-    color = mix(vec3(0.008), color, 0.992);
+    color = vec3(.0017,.0021,.0023)+color*.997;
   }
   vec3 srgb = pow(max(color, 0.0), vec3(1.0 / 2.2));
   if (uLightMode == 1 && uDebug == 0) {

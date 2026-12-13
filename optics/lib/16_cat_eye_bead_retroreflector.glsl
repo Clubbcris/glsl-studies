@@ -1,4 +1,6 @@
 #version 300 es
+// Hash adapted from David Hoskins. ACES fit by Krzysztof Narkowicz.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-optics-lib-16-cat-eye-bead-retroreflector
 // Cat eye bead retroreflector: hexagonal array of high-index (n ~ 1.93) glass
 // microspheres partially embedded in a silvered mirror-binder plaque on a
 // tilted optical goniometer, analytically double-refracted and back-reflected.
@@ -18,8 +20,7 @@ const float TAU = 6.28318530718;
 const float FAR = 18.0;
 
 // Tilted goniometer plaque geometry
-const float PLAQUE_TILT = 0.56;       // ~32 deg tilt back from vertical (steep oblique angle!)
-const vec3 PLAQUE_CENTER = vec3(0.0, 0.65, 0.0);
+const vec3 PLAQUE_CENTER = vec3(0.0, 0.815, 0.0);
 const vec2 SWATCH_HALF = vec2(0.88, 0.56);
 const float BEAD_PITCH = 0.094;       // Hex lattice pitch in local plaque units (~16 beads across)
 const float BEAD_R = 0.0445;          // Microsphere radius (~94% packing factor)
@@ -63,10 +64,6 @@ vec2 opU(vec2 a, vec2 b) { return (a.x < b.x) ? a : b; }
 //   local.x = horizontal across plaque
 //   local.y = outward normal from plaque face (0 = binder surface, + = proud glass domes)
 //   local.z = down-slope along plaque
-// Plaque normal in world space points upward and toward +Z camera:
-//   N_plaque = (0, sin(TILT), cos(TILT)) -> wait: if we rotate around X by (PI/2 - TILT):
-//   Let's make local +Y = (0, sin(0.62), cos(0.62)) = (0, 0.581, 0.814) (tilted 35.5 deg up from horizontal!)
-//   and local +Z = (0, -cos(0.62), sin(0.62)) (down along slope)
 const float PL_ANG = 0.72; // ~41 deg elevation of plaque normal -> angled cleanly toward camera!
 const float C_PL = 0.7518057; // cos(0.72)
 const float S_PL = 0.6593847; // sin(0.72)
@@ -88,10 +85,8 @@ vec3 dirPlaqueToWorld(vec3 d) {
 // Seamless 3.0s scanning coaxial probe spotlight center in local plaque (x, z)
 vec2 getBeamSpotLocal() {
     float phase = fract(uTime / 3.0);
-    // At t=1.2 (phase=0.4): sin(0.8*PI)=+0.588 -> x ~ +0.16 (straddles bare silver beads & amber stripe!)
-    // At t=2.2 (phase=0.733): sin(1.467*PI)=-0.994 -> x ~ -0.56 (right across plain dark mirror strip & left beads!)
-    float bx = -0.11 + 0.45 * sin(TAU * phase);
-    float bz = 0.05 * cos(TAU * phase);
+    float bx = -.045 + .685*sin(TAU*phase+.20);
+    float bz = .155*cos(TAU*phase+.20);
     return vec2(bx, bz);
 }
 
@@ -108,23 +103,22 @@ vec2 mapHero(vec3 p) {
     vec2 res = vec2(FAR, -1.0);
     vec3 lp = worldToPlaque(p);
 
-    // 1. Active optical swatch bounding slab (local y in [-0.01, BEAD_CENTER_H + BEAD_R + 0.008])
-    //    Rays hitting matId 1 enter exact analytical 3D hexagonal microsphere raytracing!
-    float slabTop = BEAD_CENTER_H + BEAD_R + 0.006;
-    float dSwatch = sdBox(lp - vec3(0.0, 0.5 * slabTop - 0.005, 0.0), vec3(SWATCH_HALF.x, 0.5 * slabTop + 0.005, SWATCH_HALF.y), 0.003);
-    res = opU(res, vec2(dSwatch, 1.0));
-
+    // Actual bed surface. Glass is intersected analytically before the hardware.
+    res=opU(res,vec2(sdBox(lp+vec3(0,.022,0),vec3(SWATCH_HALF.x,.022,SWATCH_HALF.y),.002),1.));
     // 2. Machined anodized aluminum test plaque frame holding the retroreflector swatch
     {
         float dFrame = sdBox(lp - vec3(0.0, -0.024, 0.0), vec3(SWATCH_HALF.x + 0.095, 0.056, SWATCH_HALF.y + 0.095), 0.014);
         // Cut clean recessed window for the active swatch
-        float dCut = sdBox(lp - vec3(0.0, 0.036, 0.0), vec3(SWATCH_HALF.x + 0.002, 0.045, SWATCH_HALF.y + 0.002), 0.004);
+        float dCut = sdBox(lp - vec3(0.0, 0.010, 0.0), vec3(SWATCH_HALF.x + 0.002, 0.054, SWATCH_HALF.y + 0.002), 0.004);
         dFrame = max(dFrame, -dCut);
         res = opU(res, vec2(dFrame, 2.0));
 
         // Four brushed brass corner clamping screws on plaque bezel
         vec3 fp = vec3(abs(lp.x) - (SWATCH_HALF.x + 0.050), lp.y - 0.034, abs(lp.z) - (SWATCH_HALF.y + 0.050));
-        float dFast = sdCylinderY(fp, 0.020, 0.007, 0.002);
+        float dFast = sdCylinderY(fp, 0.028, 0.010, 0.003);
+        vec2 hex=abs(fp.xz);
+        float socket=max(hex.x,dot(hex,vec2(.5,.8660254)))-.011;
+        dFast=max(dFast,-max(socket,.002-fp.y));
         res = opU(res, vec2(dFast, 3.0));
     }
 
@@ -140,23 +134,23 @@ vec2 mapHero(vec3 p) {
         dGradRing = max(dGradRing, -(length(p.xz - vec2(0.0, -0.10)) - 0.525));
         res = opU(res, vec2(dGradRing, 3.0));
 
-        // Twin rear anodized yoke cradles supporting the tilted plaque pivot axle
-        vec3 yp = vec3(abs(p.x) - 0.60, p.y - 0.37, p.z + 0.16);
-        float dYoke = sdBox(yp, vec3(0.068, 0.29, 0.105), 0.014);
-        // Horizontal base bridge connecting yoke arms
-        float dBridge = sdBox(p - vec3(0.0, 0.145, -0.16), vec3(0.66, 0.042, 0.12), 0.012);
-        res = opU(res, vec2(min(dYoke, dBridge), 2.0));
-
-        // Stainless steel goniometer tilt axle passing behind plaque & emerging cleanly on right side
-        float dAxle = sdCylinderX(p - vec3(0.12, 0.60, -0.10), 0.040, 0.90, 0.005);
-        res = opU(res, vec2(dAxle, 4.0));
-
-        // Knurled brass tilt-angle micrometer lock knob clearly visible on right side of goniometer
-        vec3 kp = p - vec3(1.06, 0.60, -0.10);
-        float kAng = atan(kp.z, kp.y);
-        float knurl = 0.0045 * sin(kAng * 32.0) * smoothstep(0.068, 0.050, abs(kp.x));
-        float dKnob = sdCylinderX(kp, 0.104 + knurl, 0.072, 0.009);
-        res = opU(res, vec2(dKnob, 3.0));
+        // Bearing centre is .160 behind the face, parallel to its horizontal axis.
+        vec3 a=p-(PLAQUE_CENTER-.160*vec3(0,S_PL,C_PL));
+        vec3 arm=vec3(abs(a.x)-.55,a.y,a.z);
+        float cradle=min(sdCylinderX(arm,.097,.061,.01),
+                         sdBox(arm+vec3(0,.277,0),vec3(.061,.277,.092),.012));
+        vec3 lug=vec3(abs(lp.x)-.414,lp.y+.134,lp.z);
+        float cheek=sdBox(lug,vec3(.066,.067,.078),.012);
+        float bridge=sdBox(p-vec3(0,.161,-.12),vec3(.638,.039,.115),.012);
+        float bore=length(a.yz)-.041;
+        res=opU(res,vec2(min(bridge,max(min(cradle,cheek),-bore)),2.));
+        res=opU(res,vec2(sdCylinderX(a-vec3(.165,0,0),.041,.819,.003),4.));
+        res=opU(res,vec2(sdCylinderX(a-vec3(.990,0,0),.072,.032,.005),4.));
+        vec3 kp=a-vec3(1.105,0,0);
+        float knob=sdCylinderX(kp,.119,.083,.010);
+        float endCap=sdCylinderX(kp-vec3(.084,0,0),.078,.008,.004);
+        res=opU(res,vec2(knob,3.));
+        res=opU(res,vec2(endCap,2.));
     }
 
     return res;
@@ -211,35 +205,20 @@ void getLighting(int mode, out vec3 keyDir, out vec3 keyCol, out vec3 rimDir, ou
 }
 
 vec3 studioEnv(vec3 d, float rough, int mode) {
-    // Moody optical-lab dark room with narrow crisp studio rim strips so the tilted plain mirror
-    // stays genuinely DARK (reflecting beam off-axis) while cat's-eye beads blaze!
-    vec3 base = mix(vec3(0.025, 0.032, 0.042), vec3(0.075, 0.092, 0.115), smoothstep(-0.15, 0.75, d.y));
-    float blur = 0.05 + rough * 0.55;
-    vec2 uv = d.xz / max(0.20, d.y);
-    float above = smoothstep(0.08, 0.30, d.y);
-
-    // Narrow overhead studio strip light (offset off-axis so it doesn't whitewash the tilted mirror!)
-    float strip1 = 1.0 - smoothstep(-blur, blur, max(abs(uv.x + 1.15) - 0.30, abs(uv.y + 0.65) - 0.85));
-    float strip2 = 1.0 - smoothstep(-blur, blur, max(abs(uv.x - 1.45) - 0.20, abs(uv.y - 0.35) - 1.10));
-
-    // At the environment pole the surface normal has no azimuth.
-    float az = dot(d.xz, d.xz) > 1e-12 ? atan(d.z, d.x) : 0.0;
-    float win1 = exp(-sq((az - 2.35) / (0.14 + rough * 0.42))) * smoothstep(-0.05, 0.18, d.y) * smoothstep(0.65, 0.25, d.y);
-    float win2 = exp(-sq((az + 0.75) / (0.16 + rough * 0.48))) * smoothstep(-0.05, 0.18, d.y) * smoothstep(0.62, 0.22, d.y);
-
-    vec3 env = base;
-    env += above * (vec3(1.15, 1.12, 1.08) * strip1 + vec3(0.85, 1.05, 1.32) * strip2);
-    env += vec3(1.10, 1.08, 1.04) * win1 + vec3(0.75, 0.92, 1.15) * win2;
-
-    if (mode == 2) {
-        env *= 0.65;
-        env += vec3(1.75, 1.55, 1.32) * exp(-sq((az - 2.55) / (0.11 + rough * 0.32))) * smoothstep(-0.05, 0.22, d.y) * smoothstep(0.55, 0.18, d.y);
-    } else if (mode == 3) {
-        env += vec3(1.95, 1.90, 1.84) * exp(-sq((az + 1.55) / (0.26 + rough * 0.42))) * smoothstep(-0.05, 0.35, d.y);
-    } else if (mode == 1) {
-        env = vec3(dot(env, vec3(0.2126, 0.7152, 0.0722)));
-    }
-    return env;
+    float w=.035+rough*.55;
+    vec3 c=mix(vec3(.008,.014,.027),vec3(.105,.156,.215),smoothstep(-.2,.95,d.y));
+    c*=.36+.64*smoothstep(-.4,.55,d.z);
+    vec3 a=normalize(vec3(-.99,.64,.56));
+    if(mode==2)a=normalize(vec3(-.97,.25,.11));
+    if(mode==3)a=normalize(vec3(.16,.56,-.95));
+    vec3 b=normalize(vec3(.94,.36,-.3));
+    vec3 t=normalize(cross(a,vec3(0,1,0)));
+    vec2 k=abs(vec2(dot(d,t),dot(d,cross(a,t))));
+    c+=vec3(5.4,5.0,4.65)*smoothstep(.3,.6,dot(a,d))*(1.-smoothstep(-w,w,max(k.x-.42,k.y-.13)));
+    c+=vec3(2.4,3.5,5.2)*exp(-sq(dot(d,normalize(vec3(.3,0,.94)))/(.072+w)))*smoothstep(.68,.96,dot(d,b));
+    c+=vec3(.14,.24,.35)*exp(-sq((d.y-.04)/(.045+w)));
+    c+=vec3(1.5,1.2,.81)*exp(-sq((d.x+.78)/(.035+w)))*smoothstep(.2,.5,d.z);
+    return c;
 }
 
 // -----------------------------------------------------------------------------
@@ -258,7 +237,7 @@ vec4 traceSingleBeadChannel(vec3 pHit, vec3 nFront, vec3 dIn, vec3 c, float r, f
     vec3 nBackOut = normalize(pBack - c);
 
     // Vapor-deposited aluminum mirror socket coats the embedded rear hemisphere (local y < 0.22*r)
-    float hitMirrorCap = smoothstep(0.28 * r, 0.06 * r, pBack.y - c.y);
+    float hitMirrorCap = 1.-smoothstep(-.001,.001,pBack.y);
 
     // Reflect off rear concave mirror surface (inward normal is -nBackOut)
     vec3 v2 = reflect(v1, -nBackOut);
@@ -268,6 +247,7 @@ vec4 traceSingleBeadChannel(vec3 pHit, vec3 nFront, vec3 dIn, vec3 c, float r, f
     vec3 nExitOut = normalize(pExit - c);
 
     // Refract back out into air
+    hitMirrorCap*=smoothstep(0.,.0015,pExit.y);
     vec3 vOut = refract(v2, -nExitOut, ior);
     if (dot(vOut, vOut) < 0.05) {
         // Total internal reflection on exit -> grazing rim trap
@@ -296,7 +276,7 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     float envGain;
     getLighting(mode, keyDir, keyCol, rimDir, rimCol, envGain);
 
-    vec3 roL = worldToPlaque(pWorld) - dirWorldToPlaque(rdWorld) * 0.02; // step slightly outside slab
+    vec3 roL = worldToPlaque(pWorld) - dirWorldToPlaque(rdWorld) * 0.16;
     vec3 rdL = normalize(dirWorldToPlaque(rdWorld));
 
     // Intersect binder plane y = 0 in plaque local space
@@ -307,26 +287,6 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     vec2 beamSpot = getBeamSpotLocal();
     vec3 coaxDirW = normalize(-rdWorld + vec3(0.015, 0.018, 0.0));
     vec3 coaxDirL = normalize(dirWorldToPlaque(coaxDirW));
-
-    // --- Region A: Plain Flat Specular Aluminum Control Mirror Strip (x < MIRROR_STRIP_X) ---
-    // Demonstrates that at 35 deg oblique tilt, a flat mirror reflects the coaxial beam AWAY into
-    // the dark ceiling (staying dark smoky metallic silver) while the adjacent beads blaze back!
-    if (pBinder.x < MIRROR_STRIP_X) {
-        vec3 nM = dirPlaqueToWorld(vec3(0.0, 1.0, 0.0));
-        vec3 R = reflect(rdWorld, nM);
-        vec3 envR = studioEnv(R, 0.08, mode) * envGain;
-        float brush = 0.98 + 0.02 * sin(pBinder.x * 160.0);
-        // Subtle grazing diagonal reflection band so it reads unmistakably as a polished flat mirror
-        float sheen = exp(-sq((pBinder.z - 0.35 * pBinder.x - 0.06) / 0.22)) * 0.16;
-        float divider = 1.0 - smoothstep(0.004, 0.011, abs(pBinder.x - MIRROR_STRIP_X));
-        // Very faint dust scatter when scanning probe beam passes over the flat mirror (proving beam is there!)
-        float spotMask = exp(-dot(pBinder.xz - beamSpot, pBinder.xz - beamSpot) / 0.075);
-        vec3 mirrorCol = (envR * 0.65 + vec3(0.08, 0.095, 0.11) * sheen) * brush;
-        mirrorCol += vec3(0.08, 0.085, 0.09) * spotMask * ((mode == 1) ? 0.25 : 0.65);
-        mirrorCol = mix(mirrorCol, vec3(0.015), divider);
-        if (mode == 1) mirrorCol = vec3(dot(mirrorCol, vec3(0.2126, 0.7152, 0.0722)));
-        return mirrorCol;
-    }
 
     // --- Region B: Exact 3x3 Hexagonal Neighborhood 3D Glass Microsphere Raytracing! ---
     const float SQRT3_2 = 0.8660254;
@@ -349,8 +309,8 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
             vec2 cXZ = vec2(ii * BEAD_PITCH + 0.5 * jj * BEAD_PITCH, jj * BEAD_PITCH * SQRT3_2);
 
             // Keep beads strictly inside the bead-bed aperture (right of mirror divider & inside bevel)
-            if (cXZ.x < MIRROR_STRIP_X + BEAD_R * 1.18 || cXZ.x > SWATCH_HALF.x - BEAD_R * 0.92) continue;
-            if (abs(cXZ.y) > SWATCH_HALF.y - BEAD_R * 0.92) continue;
+            if (cXZ.x < MIRROR_STRIP_X + BEAD_R * 1.18 || cXZ.x > SWATCH_HALF.x - BEAD_R * 1.07) continue;
+            if (abs(cXZ.y) > SWATCH_HALF.y - BEAD_R * 1.07) continue;
 
             minSocketDist = min(minSocketDist, length(pBinder.xz - cXZ));
 
@@ -378,13 +338,21 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     vec2 bandCoord = hitBead ? bestCenter.xz : pBinder.xz;
     float diag = bandCoord.x * 0.86 + bandCoord.y * 0.51;
     float amberBand = smoothstep(0.20, 0.24, diag) * smoothstep(0.76, 0.72, diag);
-    vec3 coatTint = (mode == 1) ? vec3(0.88) : mix(vec3(1.0), vec3(1.00, 0.58, 0.09), amberBand);
+    vec3 coatTint = (mode == 1) ? vec3(0.88) : mix(vec3(1.0), vec3(1.00,.325,.024), amberBand);
 
     // Clearcoat protective acrylic overlay slides away across the bead bed with uOpen!
     float filmEdge = mix(0.95, -0.58, clamp(uOpen, 0.0, 1.0));
-    float hasTopFilm = step(bandCoord.x, filmEdge) * amberBand;
+    float hasTopFilm = step(pBinder.x-.057*rdL.x/rdL.y, filmEdge) * amberBand;
 
     // --- Shade Bead vs Concave Silvered Mirror Binder Floor ---
+    if (!hitBead && pBinder.x<MIRROR_STRIP_X) {
+        vec3 ref=reflect(rdWorld,dirPlaqueToWorld(vec3(0,1,0)));
+        float brush=hash21(floor(pBinder.xz*vec2(690.,7.)));
+        vec3 mirror=studioEnv(normalize(ref+.27*pWorld),.075,mode)*.35;
+        mirror+=vec3(.12,.18,.27)*exp(-sq((ref.z+.24)/.095));
+        mirror+=.045*exp(-dot(pBinder.xz-beamSpot,pBinder.xz-beamSpot)/.07);
+        return mirror*(.94+.12*brush)*(.11+.89*smoothstep(.003,.008,abs(pBinder.x-MIRROR_STRIP_X)));
+    }
     if (!hitBead) {
         // Gleaming vapor-deposited metallic aluminum mirror binder with bright concave socket rims!
         float socketAO = smoothstep(BEAD_R * 0.85, BEAD_R * 1.45, minSocketDist);
@@ -397,7 +365,8 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
         float diff = max(dot(nB, keyDir), 0.0);
         vec3 silverBase = (mode == 1) ? vec3(0.18) : mix(vec3(0.16, 0.19, 0.23), vec3(0.26, 0.15, 0.04), amberBand * 0.75);
         vec3 rimMetal = (mode == 1) ? vec3(0.22) : mix(vec3(0.28, 0.32, 0.38), vec3(0.42, 0.26, 0.08), amberBand * 0.75);
-        vec3 col = (silverBase * (0.24 + 0.55 * diff) + envR * 0.36) * (0.20 + 0.80 * socketAO) + rimMetal * rimCatch * 0.42;
+        vec3 col = (silverBase * (0.24 + 0.55 * diff) + min(envR,vec3(.28)) * 0.22) * (0.035 + 0.28 * socketAO) + rimMetal * rimCatch * .24;
+        col *= .9+.2*hash21(floor(pBinder.xz*950.));
         col += silverBase * spotMask * ((mode == 1) ? 0.04 : 0.10);
         if (mode == 1) col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
         return col;
@@ -417,37 +386,16 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosI, 5.0);
 
     // TIGHT scanning coaxial probe spotlight -> dramatic glowing cat's-eye pupils vs dark crystal unlit beads!
-    float dSpot2 = dot(bestCenter.xz - beamSpot, bestCenter.xz - beamSpot);
-    float spotIntensity = exp(-dSpot2 / 0.088);
-    float coaxPower = 0.06 + 2.25 * spotIntensity;
-    if (mode == 1) coaxPower = 0.10 + 0.52 * spotIntensity;
-    else if (mode == 2) coaxPower = 0.04 + 1.65 * spotIntensity;
-
-    // Chromatically dispersed 3-channel exact cat's-eye raytrace (n_R = 1.875, n_G = 1.930, n_B = 1.995)!
-    vec4 chR = traceSingleBeadChannel(pHitL, nFrontL, rdL, bestCenter, bestR, 1.875);
-    vec4 chG = traceSingleBeadChannel(pHitL, nFrontL, rdL, bestCenter, bestR, 1.930);
-    vec4 chB = traceSingleBeadChannel(pHitL, nFrontL, rdL, bestCenter, bestR, 1.995);
-
-    // Measure angular alignment of each exiting channel with the coaxial probe source!
-    // Narrow physical cat's-eye pupil (inner focused core + crisp spherical-aberration ring at impact ~ 0.58)
-    // surrounded by a DEEP transparent crystal glass shell (impact > 0.72) -> dramatic 3D glass marble depth!
-    float alignR = max(dot(chR.xyz, coaxDirL), 0.0);
-    float alignG = max(dot(chG.xyz, coaxDirL), 0.0);
-    float alignB = max(dot(chB.xyz, coaxDirL), 0.0);
-
-    // Physical radial spherical-aberration pupil profile: intense central cat's-eye focal core + caustic ring,
-    // dropping smoothly into deep crystal glass around the outer 28% of the bead diameter!
-    float pupilMask = smoothstep(0.84, 0.56, impact);
-    float causticRingR = exp(-sq((impact - 0.55) / 0.095));
-    float causticRingG = exp(-sq((impact - 0.58) / 0.095));
-    float causticRingB = exp(-sq((impact - 0.61) / 0.095));
-
-    vec3 retroLobe = vec3(
-        (pow(alignR, 240.0) * 1.45 * pupilMask + pow(alignR, 65.0) * 0.52 * causticRingR) * chR.w,
-        (pow(alignG, 240.0) * 1.45 * pupilMask + pow(alignG, 65.0) * 0.52 * causticRingG) * chG.w,
-        (pow(alignB, 240.0) * 1.45 * pupilMask + pow(alignB, 65.0) * 0.52 * causticRingB) * chB.w
-    );
-
+    vec2 probe=bestCenter.xz-(pHitL-bestCenter).xz-beamSpot;
+    float dSpot2 = dot(probe,probe);
+    float spotIntensity = exp(-dSpot2/.056);
+    float coaxPower=(mode==1?.55:3.5)*spotIntensity;
+    // Finite source acceptance, evaluated on each emergent direction.
+    vec4 chR=traceSingleBeadChannel(pHitL,nFrontL,rdL,bestCenter,bestR,1.918);
+    vec4 chG=traceSingleBeadChannel(pHitL,nFrontL,rdL,bestCenter,bestR,1.930);
+    vec4 chB=traceSingleBeadChannel(pHitL,nFrontL,rdL,bestCenter,bestR,1.948);
+    vec3 align=vec3(dot(chR.xyz,coaxDirL),dot(chG.xyz,coaxDirL),dot(chB.xyz,coaxDirL));
+    vec3 retroLobe=exp(2200.*min(align-1.,vec3(0)))*vec3(chR.w,chG.w,chB.w);
     // Warm-white xenon coaxial illuminator * subtle bead-to-bead crystal sparkle variation
     float beadSparkle = 0.84 + 0.32 * fract(bestHash * 29.7);
     vec3 lampCol = (mode == 1) ? vec3(0.85) : vec3(1.06, 0.99, 0.88);
@@ -457,8 +405,8 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     vec3 exitW = normalize(dirPlaqueToWorld(chG.xyz));
     vec3 envThru = studioEnv(exitW, 0.12, mode) * envGain * (0.22 + 0.52 * chG.w);
     // Subtle dark sapphire-crown total-internal-reflection rim depth around outer 30% of each sphere
-    float crystalRim = 0.24 + 0.76 * smoothstep(0.98, 0.45, impact);
-    vec3 internalCol = (envThru * crystalRim + retroCol) * coatTint;
+    float crystalRim = 0.24 + 0.76 * (1.-smoothstep(.60,.98,impact));
+    vec3 internalCol = ((envThru * crystalRim*.49 + retroCol)*(1.-fresnel)+vec3(.008,.016,.027)) * coatTint;
 
     // Exterior front dome specular reflection & razor-crisp offset studio pinpoint highlight on each sphere!
     vec3 Rfront = reflect(rdWorld, nFrontW);
@@ -467,7 +415,27 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     vec3 H2 = normalize(-rdWorld + rimDir);
     float sp1 = pow(max(dot(nFrontW, H1), 0.0), 280.0) * 2.15;
     float sp2 = pow(max(dot(nFrontW, H2), 0.0), 150.0) * 0.85;
+    // Adjacent glass interrupts the low-angle reflection of the softboxes.
+    vec3 bounce=reflect(rdL,nFrontL);
     vec3 reflFront = envFront + keyCol * sp1 + rimCol * sp2;
+    if(bounce.y<.64){
+        float nearest=1.;
+        vec3 other=bestCenter;
+        for(int i=0;i<6;i++){
+            float a=float(i)*TAU/6.;
+            vec2 xz=bestCenter.xz+BEAD_PITCH*vec2(cos(a),sin(a));
+            if(xz.x<MIRROR_STRIP_X+BEAD_R*1.18 || xz.x>SWATCH_HALF.x-BEAD_R*1.07 || abs(xz.y)>SWATCH_HALF.y-BEAD_R*1.07)continue;
+            float row=round(xz.y/(BEAD_PITCH*SQRT3_2));
+            float h=hash21(vec2(round(xz.x/BEAD_PITCH-.5*row),row));
+            vec3 c=vec3(xz.x,BEAD_CENTER_H+(h-.5)*.005,xz.y);
+            float t=intersectSphereEntry(pHitL,bounce,c,BEAD_R*(.95+.08*h));
+            if(t>0. && t<nearest && pHitL.y+t*bounce.y>0.){nearest=t;other=c;}
+        }
+        if(nearest<1.){
+            vec3 secondary=reflect(bounce,normalize(pHitL+nearest*bounce-other));
+            reflFront=vec3(.015,.025,.04)+.31*studioEnv(dirPlaqueToWorld(secondary),.065,mode);
+        }else if(bounce.y<0.)reflFront=vec3(.028,.038,.052);
+    }
 
     // Combine suspended internal cat's-eye focal pupil with exterior high-index glass dome glint
     vec3 col = mix(internalCol, reflFront, clamp(fresnel * 0.86 + 0.04, 0.05, 0.78));
@@ -475,9 +443,9 @@ vec3 shadeBeadSwatch(vec3 pWorld, vec3 rdWorld, int mode) {
     // Crisp acrylic clearcoat reflection over the amber stripe (retracted cleanly when uOpen == 1)
     if (hasTopFilm > 0.5) {
         vec3 nFilmW = dirPlaqueToWorld(vec3(0.0, 1.0, 0.0));
-        vec3 filmRefl = studioEnv(reflect(rdWorld, nFilmW), 0.03, mode) * envGain * 0.45;
-        float filmEdgeLine = 1.0 - smoothstep(0.004, 0.012, abs(pBinder.x - filmEdge));
-        col = mix(col, filmRefl, 0.18) + vec3(0.35) * filmEdgeLine;
+        vec3 filmRefl = studioEnv(reflect(rdWorld, nFilmW), 0.03, mode) * envGain * 0.094;
+        float filmEdgeLine = 1.0 - smoothstep(0.004, 0.012, abs(pBinder.x-.057*rdL.x/rdL.y - filmEdge));
+        col = mix(col, filmRefl, 0.065) + vec3(0.19) * filmEdgeLine;
     }
 
     if (mode == 1) {
@@ -573,12 +541,12 @@ vec3 shadePBR(vec3 p, vec3 n, vec3 v, vec3 baseCol, float metal, float rough, fl
     direct += (diff2 + F2 * min(spec2, 4.0)) * rimCol * NoL2;
 
     vec3 R = reflect(-v, n);
-    vec3 envS = studioEnv(R, rough, mode);
+    vec3 envS = studioEnv(normalize(R+.29*p), rough, mode);
     vec3 envD = studioEnv(n, 0.85, mode);
     vec3 Fv = F_Schlick(NoV, F0);
     vec3 ibl = ((1.0 - metal) * (1.0 - Fv) * baseCol * envD * 0.50 + Fv * envS * mix(0.85, 0.35, rough)) * envGain * ao;
 
-    return max(vec3(0.0), direct + ibl);
+    return max(vec3(.003), (direct + ibl)*ao);
 }
 
 vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
@@ -587,6 +555,18 @@ vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
     getLighting(mode, keyDir, keyCol, rimDir, rimCol, envGain);
     vec3 v = -rd;
     float ao = calcAO(p, n);
+    vec3 lp=worldToPlaque(p);
+    float grit=hash21(floor((p.xy+p.z*vec2(.53,.8))*490.))-.5;
+    vec2 rot=p.xz+vec2(0,.10);
+    float r=length(rot);
+    if(matId==3. && p.x>1.03 && p.x<1.178){
+        vec2 k=p.yz-vec2(.815-.16*S_PL,-.16*C_PL);
+        float angle=atan(k.y,k.x+1e-7);
+        n=normalize(n+vec3(0,-sin(angle),cos(angle))*.48*sin(40.*angle));
+    }
+    if(p.y<.125 && matId>1.){
+        n=normalize(n+vec3(rot.x,0,rot.y)*(.14*(hash21(vec2(floor(r*480.),1))-.5)));
+    }
 
     vec3 baseCol = vec3(0.12);
     float metal = 0.0;
@@ -597,35 +577,37 @@ vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
         vec2 gp = p.xz;
         vec2 cell = fract(gp / 0.38 + 0.5) - 0.5;
         float rHole = length(cell) * 0.38;
-        float holeMask = 1.0 - smoothstep(0.016, 0.022, rHole);
+        float holeMask = 1.0 - smoothstep(.015,.020,rHole);
+        float lip=exp(-sq((rHole-.021)/.003));
         float rad = exp(-0.15 * dot(gp, gp));
-        baseCol = vec3(0.030, 0.038, 0.048) * (0.76 + 0.52 * rad);
+        baseCol = vec3(.016,.022,.031) * ((.55+.65*rad)*(1.+.18*grit)*(.35+.65*smoothstep(.71,.94,r)));
         baseCol = mix(baseCol, vec3(0.014, 0.018, 0.023), holeMask * 0.85);
+        baseCol+=.029*lip*smoothstep(-.04,.04,cell.y-cell.x);
         metal = 0.06;
         rough = 0.72;
     } else if (matId < 2.5) {
         // Black-anodized machined aluminum goniometer & sample plaque frame
-        float brushed = 0.94 + 0.07 * sin(p.x * 200.0 + p.y * 120.0);
-        baseCol = vec3(0.058, 0.064, 0.074) * brushed;
+        float brushed = 1.+.17*grit+.09*(hash21(vec2(floor(lp.z*440.),3))-.5);
+        baseCol = vec3(.043,.059,.081) * brushed;
         metal = 0.76;
         rough = 0.27;
         // Engraved fine calibration markings on lower plaque bezel
         vec3 lp = worldToPlaque(p);
         if (lp.y > 0.028 && lp.z > SWATCH_HALF.y + 0.02 && lp.z < SWATCH_HALF.y + 0.075 && abs(lp.x) < 0.80) {
-            float tick = 1.0 - smoothstep(0.0025, 0.0055, abs(fract(lp.x * 5.0 + 0.5) - 0.5) / 5.0);
-            baseCol = mix(baseCol, vec3(0.72, 0.75, 0.78), tick * 0.65);
+            float u=lp.x*40.;
+            float tick=(1.-smoothstep(.035,.095,abs(fract(u+.5)-.5)))*step(lp.z,.598+.026*step(.5,cos(round(u)*PI*.5)));
+            baseCol = mix(baseCol, vec3(0.72, 0.75, 0.78), tick * 0.80);
             metal = mix(metal, 0.15, tick);
         }
     } else if (matId < 3.5) {
         // Brushed precision brass (rotary vernier scale ring, micrometer lock knob, screws)
-        baseCol = vec3(0.78, 0.58, 0.24);
+        baseCol = vec3(.84,.43,.125);
         metal = 0.91;
         rough = 0.21;
         // Engraved dark degree ticks on the brass rotary base ring
-        if (p.y > 0.106 && p.y < 0.122) {
-            vec2 rp = p.xz - vec2(0.0, -0.08);
-            float ang = atan(rp.y, rp.x);
-            float tick = 1.0 - smoothstep(0.0025, 0.0055, abs(fract(ang * 36.0 / TAU + 0.5) - 0.5) / 36.0 * TAU * length(rp));
+        if (p.y > .099 && p.y < .104) {
+            float a=atan(rot.y,rot.x+1e-7)*180./TAU;
+            float tick=(1.-smoothstep(.05,.14,abs(fract(a+.5)-.5)))*step(.631-.044*step(.9,cos(round(a)*TAU/5.)),r);
             baseCol = mix(baseCol, vec3(0.12, 0.10, 0.08), tick * 0.75);
         }
     } else {
@@ -639,9 +621,25 @@ vec3 shadeOpaque(vec3 p, vec3 n, vec3 rd, float matId, int mode) {
         baseCol = vec3(dot(baseCol, vec3(0.2126, 0.7152, 0.0722)));
     }
 
+    if(matId==3. && p.y>.15 && p.x<1.){
+        vec2 fp=abs(lp.xz)-vec2(.93,.61);
+        if(length(fp)<.014 && lp.y<.043)return vec3(.006,.008,.012);
+    }
+    if(matId==3. && p.y<.11){
+        float fan=exp(-sq((rot.x+.23)/.15))+.55*exp(-sq((rot.x-.49)/.08));
+        return baseCol*(.108+.59*fan)*(.92+.18*hash21(vec2(floor(r*440.),2.)))*ao;
+    }
+    if(matId==2. && lp.y>.031 && abs(lp.x)<.96 && abs(lp.z)<.64){
+        float inset=min(.955-abs(lp.x),.635-abs(lp.z));
+        baseCol*=1.-.74*exp(-sq((inset-.002)/.002));
+    }
     vec3 col = shadePBR(p, n, v, baseCol, metal, rough, ao, keyDir, keyCol, rimDir, rimCol, envGain, mode);
-    if (mode == 1) {
-        col = vec3(dot(col, vec3(0.2126, 0.7152, 0.0722)));
+    if(matId==2. && lp.y>.030 && abs(lp.x)<.976 && abs(lp.z)<.656) {
+        float edge=min(.975-abs(lp.x),.655-abs(lp.z));
+
+        float lip=exp(-sq((max(abs(lp.x)-.884,abs(lp.z)-.564)-.005)/.002));
+        col*=mix(.32,1.,smoothstep(.3,.65,baseCol.r))*(1.+.18*grit);
+        col+=vec3(.18,.245,.32)*(lip+.6*exp(-sq((edge-.015)/.002)));
     }
     return col;
 }
@@ -669,15 +667,15 @@ vec3 renderSample(vec2 fragCoord) {
     if (uCamMode == 1) {
         // Macro close-up: tight oblique view across glowing cat's-eye glass microspheres,
         // amber clearcoat boundary, and unlit crystal beads in concave silvered mirror cups!
-        ro = vec3(0.56, 1.04, 0.98);
-        ta = vec3(0.18, 0.65, 0.02);
+        ro = vec3(.67,1.02,.65);
+        ta = vec3(.205,.815,.0);
         focal = 2.65;
     } else {
         // Hero 3/4 view: tilted optical goniometer fixture clearly showing oblique tilt, twin yoke,
         // brass micrometer knob, dark plain-mirror strip (left), and blazing cat's-eye bead array!
-        ro = vec3(-0.98, 1.54, 2.58);
-        ta = vec3(0.06, 0.56, -0.02);
-        focal = 2.48;
+        ro = vec3(1.31,1.76,3.0);
+        ta = vec3(.10,.695,.0);
+        focal = 3.04;
     }
 
     vec3 fw = normalize(ta - ro);
@@ -685,8 +683,15 @@ vec3 renderSample(vec2 fragCoord) {
     vec3 up = cross(ri, fw);
     vec3 rd = normalize(focal * fw + uv.x * ri + uv.y * up);
 
+    vec3 origin=worldToPlaque(ro), ray=dirWorldToPlaque(rd);
+    float bed=-origin.y/min(-.0001,ray.y);
+    vec2 q=(origin+bed*ray).xz;
+    if(bed>0. && all(lessThan(abs(q),SWATCH_HALF-.003)) &&
+       all(lessThan(abs(q-.033*ray.xz/ray.y),SWATCH_HALF))) {
+        return shadeBeadSwatch(ro+rd*bed,rd,uLightMode);
+    }
     vec2 hit = traceScene(ro, rd, FAR);
-    vec3 bg = mix(vec3(0.038, 0.048, 0.060), vec3(0.082, 0.100, 0.124), smoothstep(-0.1, 0.65, rd.y));
+    vec3 bg = mix(vec3(.009,.014,.023), vec3(.036,.047,.074), smoothstep(-0.1, 0.65, rd.y));
     if (uLightMode == 1) bg = vec3(dot(bg, vec3(0.2126, 0.7152, 0.0722)));
 
     vec3 col;
@@ -701,8 +706,8 @@ vec3 renderSample(vec2 fragCoord) {
             col = shadeOpaque(p, n, rd, hit.y, uLightMode);
         }
         if (hit.y < 0.5) {
-            float fog = 1.0 - exp(-0.042 * max(hit.x - 2.6, 0.0) * max(hit.x - 2.6, 0.0));
-            col = mix(col, bg, clamp(fog, 0.0, 0.96));
+            float fog = 1.0 - exp(-0.095 * sq(max(hit.x - 3.1,0.)));
+            col = mix(col, bg, clamp(fog, 0.0, 1.));
         }
     }
 
@@ -717,6 +722,7 @@ void main() {
     vec3 c1 = renderSample(gl_FragCoord.xy + vec2( 0.24,-0.18));
     vec3 linear = max(vec3(0.0), 0.5 * (c0 + c1));
 
+    linear=max(linear,vec3(.003));
     vec3 mapped = acesFilm(linear * 1.12);
     vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
     if (uLightMode == 1) {

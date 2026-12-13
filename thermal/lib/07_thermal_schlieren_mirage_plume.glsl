@@ -1,4 +1,8 @@
 #version 300 es
+// Thermal schlieren mirage plume | optical bench
+// David Hoskins hash, Inigo Quilez SDFs and tetrahedral normal,
+// Krzysztof Narkowicz filmic curve. See THIRD_PARTY_NOTICES.md.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-thermal-lib-07-thermal-schlieren-mirage-plume
 precision highp float;
 precision highp int;
 
@@ -14,7 +18,7 @@ const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
 
 // -----------------------------------------------------------------------------
-// Hash & 3D Value / Gradient Noise for Cast Iron, Bench & Buoyant Plume
+// Surface grain
 // -----------------------------------------------------------------------------
 float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -22,578 +26,11 @@ float hash12(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-float hash13(vec3 p3) {
-    p3 = fract(p3 * 0.1031);
-    p3 += dot(p3, p3.zyx + 31.32);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
-float noise3(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    vec3 u = f * f * (3.0 - 2.0 * f);
-
-    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
-
-    float nx00 = mix(n000, n100, u.x);
-    float nx10 = mix(n010, n110, u.x);
-    float nx01 = mix(n001, n101, u.x);
-    float nx11 = mix(n011, n111, u.x);
-
-    float nxy0 = mix(nx00, nx10, u.y);
-    float nxy1 = mix(nx01, nx11, u.y);
-
-    return mix(nxy0, nxy1, u.z);
-}
-
-float fbm3(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat3 rot = mat3(
-        0.00,  0.80,  0.60,
-       -0.80,  0.36, -0.48,
-       -0.60, -0.48,  0.64
-    );
-    for (int i = 0; i < 4; i++) {
-        v += a * noise3(p);
-        p = rot * p * 2.03 + vec3(17.1, 31.7, 11.3);
-        a *= 0.5;
-    }
-    return v;
-}
-
-// -----------------------------------------------------------------------------
-// SDF Primitives
-// -----------------------------------------------------------------------------
-float sdCylinder(vec3 p, float r, float h) {
-    vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-}
-
 float sdRoundCylinder(vec3 p, float r, float rad, float h) {
     vec2 d = vec2(length(p.xz) - r + rad, abs(p.y) - h + rad);
     return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - rad;
 }
 
-float sdBox(vec3 p, vec3 b) {
-    vec3 q = abs(p) - b;
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-}
-
-float sdTorus(vec3 p, vec2 t) {
-    vec2 q = vec2(length(p.xz) - t.x, p.y);
-    return length(q) - t.y;
-}
-
-float smin(float a, float b, float k) {
-    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-    return mix(b, a, h) - k * h * (1.0 - h);
-}
-
-// -----------------------------------------------------------------------------
-// 3D Thermal Plume Temperature & Refractive-Index Field
-// Hot air rises buoyantly above the cast-iron plate (y > 0.52), developing
-// Kelvin-Helmholtz eddies and multi-scale turbulent convection filaments.
-// -----------------------------------------------------------------------------
-float thermalTemp(vec3 p) {
-    float h = p.y - 0.53;
-    if (h < -0.06 || h > 2.20) return 0.0;
-
-    float r = length(p.xz);
-    // Plume widens gently with height as ambient air is entrained
-    float plumeRad = 0.42 + 0.24 * smoothstep(0.0, 1.65, h);
-    float radialEnv = exp(-1.85 * (r * r) / (plumeRad * plumeRad));
-    float vertEnv = smoothstep(-0.04, 0.09, h) * exp(-0.48 * max(h, 0.0));
-
-    float env = radialEnv * vertEnv;
-    if (env < 0.002) return 0.0;
-
-    // Buoyant upward advection speed increases with uOpen
-    float speed = mix(0.65, 1.15, uOpen);
-    float t = uTime * speed;
-
-    // Gentle large-scale plume meander
-    float swayX = 0.065 * sin(h * 2.6 - t * 1.45) * smoothstep(0.05, 0.9, h);
-    float swayZ = 0.055 * cos(h * 2.3 - t * 1.25 + 1.1) * smoothstep(0.05, 0.9, h);
-    vec3 q = p - vec3(swayX, 0.0, swayZ);
-
-    // Rising vortical eddy coordinates
-    vec3 adv1 = vec3(q.x * 2.35, q.y * 1.65 - t * 1.35, q.z * 2.35);
-    float n1 = fbm3(adv1);
-
-    // Secondary finer curl-warped turbulence filaments
-    vec3 warp = vec3(
-        noise3(adv1 * 1.4 + vec3(3.1, -t * 0.6, 5.7)) - 0.5,
-        noise3(adv1 * 1.4 + vec3(9.2, -t * 0.8, 1.3)) - 0.5,
-        noise3(adv1 * 1.4 + vec3(4.8, -t * 0.5, 8.4)) - 0.5
-    );
-    vec3 adv2 = vec3(q.x * 4.4, q.y * 3.1 - t * 2.25, q.z * 4.4) + warp * 1.35;
-    float n2 = fbm3(adv2);
-
-    // Buoyant convective wave ripples (gives iconic schlieren striations)
-    float wave = 0.5 + 0.5 * sin(q.y * 9.5 - t * 5.2 + n1 * 5.4 + r * 3.2);
-    float turb = mix(n1, n2, 0.52) * 0.78 + wave * 0.22;
-
-    // Sharpen convective boundary-layer wisps
-    float filament = smoothstep(0.18, 0.88, turb);
-    return env * (0.28 + 1.05 * filament);
-}
-
-// 3D refractive-index gradient: grad(n) ~ -grad(T)
-vec3 thermalGradN(vec3 p) {
-    const float e = 0.032;
-    const vec2 k = vec2(1.0, -1.0);
-    vec3 gT = (
-        k.xyy * thermalTemp(p + k.xyy * e) +
-        k.yyx * thermalTemp(p + k.yyx * e) +
-        k.yxy * thermalTemp(p + k.yxy * e) +
-        k.xxx * thermalTemp(p + k.xxx * e)
-    ) / (4.0 * e);
-    return -gT;
-}
-
-// -----------------------------------------------------------------------------
-// Scene Geometry (Hero: Laboratory Hot Plate + Optical Reference Board)
-// Material IDs:
-//   1 = Dark anodized aluminum base / optical rail frame
-//   2 = Brushed stainless-steel heat-shield collar & feet
-//   3 = Heated dark cast-iron cylinder & grooved top plate
-//   4 = Glowing cherry-red Nichrome heating coil inside recessed slot
-//   5 = Optical Ronchi / Checkerboard BOS Reference Board face
-//   6 = Recessed ceramic insulator wall inside heating slot
-// -----------------------------------------------------------------------------
-vec2 opU(vec2 a, vec2 b) {
-    return (a.x < b.x) ? a : b;
-}
-
-vec2 mapHeroMat(vec3 p) {
-    vec2 res = vec2(1e5, 0.0);
-
-    // --- 1. Laboratory Hot-Plate Assembly (centered at xz = 0, grounded at y = 0) ---
-    // Three leveling feet grounded cleanly on y = 0.0
-    {
-        float ang = atan(p.z, p.x);
-        float sec = floor(ang / (TAU / 3.0) + 0.5) * (TAU / 3.0);
-        vec2 fp = mat2(cos(sec), sin(sec), -sin(sec), cos(sec)) * p.xz;
-        vec3 qf = vec3(fp.x - 0.44, p.y - 0.022, fp.y);
-        float dFoot = sdRoundCylinder(qf, 0.068, 0.008, 0.022);
-        res = opU(res, vec2(dFoot, 2.0));
-    }
-
-    // Lower anodized plinth housing (y = 0.025 .. 0.175)
-    {
-        float dBase = sdRoundCylinder(p - vec3(0.0, 0.100, 0.0), 0.54, 0.018, 0.078);
-        // Front recessed control dial bezel (subtle lab instrument detail)
-        vec3 pd = p - vec3(0.0, 0.10, 0.535);
-        float dDial = sdRoundCylinder(pd.xzy, 0.036, 0.006, 0.022);
-        dBase = min(dBase, dDial);
-        res = opU(res, vec2(dBase, 1.0));
-    }
-
-    // Brushed stainless-steel thermal-break collar ring (y = 0.175 .. 0.215)
-    {
-        float dCollar = sdRoundCylinder(p - vec3(0.0, 0.195, 0.0), 0.495, 0.008, 0.022);
-        res = opU(res, vec2(dCollar, 2.0));
-    }
-
-    // Heated dark cast-iron cylinder (y = 0.21 .. 0.555, r = 0.455)
-    {
-        float dIron = sdRoundCylinder(p - vec3(0.0, 0.382, 0.0), 0.455, 0.016, 0.173);
-
-        // Recessed peripheral heating coil slot (y = 0.305 .. 0.375)
-        float slotOuter = sdCylinder(p - vec3(0.0, 0.340, 0.0), 0.475, 0.036);
-        float slotInner = sdCylinder(p - vec3(0.0, 0.340, 0.0), 0.365, 0.042);
-        float slotCut = max(slotOuter, -slotInner);
-        // Leave 3 narrow structural cast-iron bridge posts across the slot
-        float ang = atan(p.z, p.x);
-        float postMask = abs(sin(1.5 * ang - 0.55));
-        float bridgeCut = slotCut;
-        if (postMask < 0.14) {
-            bridgeCut = max(slotCut, 0.030 - postMask * 0.22);
-        }
-        dIron = max(dIron, -bridgeCut);
-
-        // Concentric thermal expansion grooves on top cast-iron face
-        float rTop = length(p.xz);
-        if (p.y > 0.52 && rTop < 0.42) {
-            float g1 = abs(rTop - 0.16);
-            float g2 = abs(rTop - 0.29);
-            float groove = min(g1, g2);
-            float gDepth = 0.007 * smoothstep(0.014, 0.003, groove) * smoothstep(0.535, 0.555, p.y);
-            dIron += gDepth;
-        }
-
-        // Subtle cast-iron surface micro-pebble displacement (only near surface)
-        if (dIron < 0.03) {
-            float pebble = noise3(p * 42.0) * 0.0014;
-            dIron -= pebble;
-        }
-
-        res = opU(res, vec2(dIron, 3.0));
-    }
-
-    // Recessed ceramic insulator core behind the heating coil
-    {
-        float dCore = sdCylinder(p - vec3(0.0, 0.340, 0.0), 0.368, 0.035);
-        res = opU(res, vec2(dCore, 6.0));
-    }
-
-    // Glowing cherry-red Nichrome heating coil wrapped inside the slot
-    {
-        float ang = atan(p.z, p.x);
-        float rCoil = 0.408;
-        // Double-stacked glowing coil rings with helical winding modulation
-        float helixY = 0.006 * sin(ang * 28.0);
-        float dCoil1 = sdTorus(p - vec3(0.0, 0.326 + helixY, 0.0), vec2(rCoil, 0.0105));
-        float dCoil2 = sdTorus(p - vec3(0.0, 0.354 - helixY, 0.0), vec2(rCoil, 0.0105));
-        float dCoil = min(dCoil1, dCoil2);
-        res = opU(res, vec2(dCoil, 4.0));
-    }
-
-    // --- 2. Optical Ronchi / Checkerboard BOS Reference Board (z = -1.60) ---
-    {
-        vec3 pb = p - vec3(0.0, 1.12, -1.62);
-        // Outer anodized aluminum optical frame
-        float dFrameOuter = sdBox(pb, vec3(1.62, 1.00, 0.042)) - 0.008;
-        float dFrameInner = sdBox(pb - vec3(0.0, 0.0, 0.025), vec3(1.52, 0.90, 0.040));
-        float dFrame = max(dFrameOuter, -dFrameInner);
-
-        // Two optical-rail support posts + grounded feet at x = +-1.48
-        vec3 pp = vec3(abs(p.x) - 1.48, p.y, p.z + 1.62);
-        float dPost = sdRoundCylinder(pp - vec3(0.0, 0.12, 0.0), 0.032, 0.005, 0.12);
-        float dFootRail = sdBox(pp - vec3(0.0, 0.016, 0.0), vec3(0.065, 0.016, 0.14)) - 0.004;
-        dFrame = min(dFrame, min(dPost, dFootRail));
-        res = opU(res, vec2(dFrame, 1.0));
-
-        // Crisp flat optical target panel inside frame (front face at z = -1.60)
-        float dPanel = sdBox(pb - vec3(0.0, 0.0, -0.004), vec3(1.53, 0.91, 0.024));
-        res = opU(res, vec2(dPanel, 5.0));
-    }
-
-    return res;
-}
-
-float mapHero(vec3 p) {
-    return mapHeroMat(p).x;
-}
-
-float mapScene(vec3 p) {
-    return min(p.y, mapHero(p));
-}
-
-// Unit-weight tetrahedral normals (Zero-Bug Rule 1)
-vec3 calcNormalHero(vec3 p) {
-    const float e = 0.0012;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapHero(p + k.xyy * e) +
-        k.yyx * mapHero(p + k.yyx * e) +
-        k.yxy * mapHero(p + k.yxy * e) +
-        k.xxx * mapHero(p + k.xxx * e)
-    );
-}
-
-// Clean hero-only soft shadow (Zero-Bug Rule 3: no ph, bias p+N*0.014, tMin=0.025, step max(h,0.015))
-float calcSoftShadow(vec3 ro, vec3 rd, float tMax, float k) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 48; i++) {
-        float h = mapHero(ro + rd * t);
-        if (h < 0.001) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > tMax) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 p, vec3 n) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 1; i <= 5; i++) {
-        float h = 0.025 * float(i);
-        float d = mapScene(p + n * h);
-        occ += (h - d) * sca;
-        sca *= 0.65;
-    }
-    return clamp(1.0 - 2.6 * occ, 0.15, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// Studio Environment Sky with Softboxes + Negative-Fill Flags (Zero-Bug Rule 4)
-// -----------------------------------------------------------------------------
-vec3 studioEnv(vec3 rd) {
-    float y = clamp(rd.y, -1.0, 1.0);
-    vec3 base = mix(vec3(0.06, 0.065, 0.072), vec3(0.14, 0.15, 0.165), smoothstep(-0.2, 0.85, y));
-
-    if (uLightMode == 2) {
-        base *= 0.65;
-    } else if (uLightMode == 3) {
-        base *= 0.50;
-    }
-
-    // Overhead studio softbox
-    vec3 topDir = normalize(vec3(0.0, 1.0, 0.12));
-    float topBox = smoothstep(0.62, 0.88, dot(rd, topDir));
-
-    // Key softbox (upper left-front in hero, grazing right in mode 2, rear in mode 3)
-    vec3 keyDir = normalize(vec3(-0.62, 0.56, 0.55));
-    vec3 keyCol = vec3(1.00, 0.97, 0.93) * 1.45;
-    if (uLightMode == 1) {
-        keyCol = vec3(1.35);
-    } else if (uLightMode == 2) {
-        keyDir = normalize(vec3(0.92, 0.24, 0.30));
-        keyCol = vec3(1.00, 0.94, 0.86) * 1.95;
-    } else if (uLightMode == 3) {
-        keyDir = normalize(vec3(0.0, 0.42, -0.90));
-        keyCol = vec3(0.94, 0.97, 1.00) * 2.15;
-    }
-    float keyBox = smoothstep(0.76, 0.94, dot(rd, keyDir));
-
-    // Cool fill softbox (right side)
-    vec3 fillDir = normalize(vec3(0.78, 0.36, 0.50));
-    vec3 fillCol = (uLightMode == 1) ? vec3(0.65) : vec3(0.62, 0.72, 0.86) * 0.78;
-    float fillBox = smoothstep(0.72, 0.92, dot(rd, fillDir));
-    if (uLightMode == 2) fillBox *= 0.25;
-
-    // Negative-fill studio flags (darken left/right grazing flanks for crisp metallic definition)
-    float negFlagL = smoothstep(0.65, 0.92, dot(rd, normalize(vec3(-0.95, 0.08, -0.25))));
-    float negFlagR = smoothstep(0.65, 0.92, dot(rd, normalize(vec3(0.95, 0.08, -0.25))));
-    float negMask = 1.0 - 0.62 * max(negFlagL, negFlagR);
-
-    vec3 col = base * negMask;
-    col += vec3(0.95, 0.97, 1.0) * topBox * (uLightMode == 3 ? 0.95 : 0.72);
-    col += keyCol * keyBox;
-    col += fillCol * fillBox;
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// Crisp Analytical Anti-Aliased Optical Ronchi / Checkerboard BOS Pattern
-// -----------------------------------------------------------------------------
-vec3 evalOpticalBoard(vec2 xy, float dist) {
-    // Board active area: x in [-1.50, 1.50], y in [0.22, 2.02]
-    vec2 uv = xy - vec2(0.0, 1.12);
-
-    // Subtle calibration border frame with fiducial tick marks
-    vec2 bAbs = abs(uv);
-    bool inBorder = (bAbs.x > 1.41 || bAbs.y > 0.81);
-    if (inBorder) {
-        float tickX = smoothstep(0.010, 0.003, abs(fract(uv.x * 5.0 + 0.5) - 0.5) / 5.0);
-        float tickY = smoothstep(0.010, 0.003, abs(fract(uv.y * 5.0 + 0.5) - 0.5) / 5.0);
-        float ticks = max(tickX * step(0.81, bAbs.y), tickY * step(1.41, bAbs.x));
-        return mix(vec3(0.76), vec3(0.06), ticks * 0.85);
-    }
-
-    // High-contrast hybrid Optical Ronchi Grating + Precision Checkerboard:
-    // Fine crisp horizontal Ronchi ruling inside alternating high-contrast checkerboard cells,
-    // so both horizontal and vertical refractive-index gradients bend lines unmistakably!
-    float aa = max(0.0035 * dist, 0.0025);
-
-    // Checkerboard macro grid (0.14m cells)
-    float cellFreq = 7.5;
-    vec2 cf = fract(uv * cellFreq) - 0.5;
-    float cx = smoothstep(-aa * cellFreq, aa * cellFreq, cf.x);
-    float cy = smoothstep(-aa * cellFreq, aa * cellFreq, cf.y);
-    float checker = mix(cx, 1.0 - cx, cy);
-
-    // Fine Ronchi ruling (vertical + diagonal optical bars in upper/center calibration band)
-    float ronchiFreq = 22.5;
-    float rf = sin(uv.x * ronchiFreq * PI);
-    float ronchi = smoothstep(-aa * ronchiFreq * 2.2, aa * ronchiFreq * 2.2, rf);
-
-    // Crisp horizontal ruling lines across the center plume band for dramatic vertical mirage shear
-    float horizFreq = 18.0;
-    float hf = sin((uv.y + 0.12) * horizFreq * PI);
-    float horizRonchi = smoothstep(-aa * horizFreq * 2.2, aa * horizFreq * 2.2, hf);
-
-    // Split optical target cleanly:
-    // Center zone (|x| < 0.72) = ultra-crisp horizontal/vertical Ronchi-checkerboard matrix
-    // Outer zones = crisp high-contrast Ronchi vertical bars + optical checkerboard
-    float centerBlend = smoothstep(0.76, 0.68, abs(uv.x));
-    float pattern = mix(mix(checker, ronchi, 0.55), mix(checker, horizRonchi, 0.45), centerBlend);
-
-    // High-contrast laboratory print reflectance (rich matte black 0.038, crisp paper white 0.84)
-    return mix(vec3(0.038), vec3(0.84), pattern);
-}
-
-// -----------------------------------------------------------------------------
-// PBR Shading Helpers (GGX + Schlick Fresnel)
-// -----------------------------------------------------------------------------
-float D_GGX(float NoH, float a) {
-    float a2 = a * a;
-    float d = (NoH * NoH) * (a2 - 1.0) + 1.0;
-    return a2 / (PI * d * d + 1e-5);
-}
-
-float G_SchlickGGX(float NoV, float NoL, float r) {
-    float k = (r + 1.0);
-    k = (k * k) / 8.0;
-    float gv = NoV / (NoV * (1.0 - k) + k + 1e-5);
-    float gl = NoL / (NoL * (1.0 - k) + k + 1e-5);
-    return gv * gl;
-}
-
-vec3 F_Schlick(float cosT, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
-}
-
-vec3 shadeDirectLight(
-    vec3 N, vec3 V, vec3 L, vec3 lightCol,
-    vec3 albedo, float rough, float metal, float shadow
-) {
-    float NoL = max(dot(N, L), 0.0);
-    if (NoL <= 0.0 || shadow <= 0.001) return vec3(0.0);
-
-    vec3 H = normalize(V + L);
-    float NoV = max(dot(N, V), 0.001);
-    float NoH = max(dot(N, H), 0.0);
-    float HoV = max(dot(H, V), 0.0);
-
-    vec3 F0 = mix(vec3(0.04), albedo, metal);
-    float a = max(rough * rough, 0.004);
-    float D = D_GGX(NoH, a);
-    float G = G_SchlickGGX(NoV, NoL, rough);
-    vec3 F = F_Schlick(HoV, F0);
-
-    vec3 spec = (D * G * F) / (4.0 * NoV * NoL + 1e-4);
-    vec3 kD = (1.0 - F) * (1.0 - metal);
-    vec3 diff = kD * albedo / PI;
-
-    return (diff + spec) * lightCol * NoL * shadow;
-}
-
-// -----------------------------------------------------------------------------
-// Curved-Ray Eikonal Trace Through 3D Thermal Plume + Solid Raymarch
-// -----------------------------------------------------------------------------
-struct TraceResult {
-    bool hit;
-    vec3 pos;
-    vec3 rd;
-    float dist;
-    float schlierenX;
-    float schlierenMag;
-    float plumeHeat;
-};
-
-// Ray-cylinder intersection for the plume volume (centered at x=0, z=0, y in [0.48, 2.55], r=0.98)
-vec2 intersectPlumeBounds(vec3 ro, vec3 rd) {
-    const float R = 0.98;
-    float a = dot(rd.xz, rd.xz);
-    float b = 2.0 * dot(ro.xz, rd.xz);
-    float c = dot(ro.xz, ro.xz) - R * R;
-    float disc = b * b - 4.0 * a * c;
-    if (disc < 0.0 || a < 1e-6) return vec2(1.0, -1.0);
-    float s = sqrt(disc);
-    float t0 = (-b - s) / (2.0 * a);
-    float t1 = (-b + s) / (2.0 * a);
-
-    // Clip to vertical slab y in [0.48, 2.55]
-    if (abs(rd.y) > 1e-5) {
-        float ty0 = (0.48 - ro.y) / rd.y;
-        float ty1 = (2.55 - ro.y) / rd.y;
-        t0 = max(t0, min(ty0, ty1));
-        t1 = min(t1, max(ty0, ty1));
-    } else if (ro.y < 0.48 || ro.y > 2.55) {
-        return vec2(1.0, -1.0);
-    }
-    return vec2(max(t0, 0.0), t1);
-}
-
-TraceResult traceScene(vec3 ro, vec3 rd) {
-    TraceResult tr;
-    tr.hit = false;
-    tr.pos = ro;
-    tr.rd = rd;
-    tr.dist = 0.0;
-    tr.schlierenX = 0.0;
-    tr.schlierenMag = 0.0;
-    tr.plumeHeat = 0.0;
-
-    vec2 pSpan = intersectPlumeBounds(ro, rd);
-    bool hasPlume = (pSpan.y > pSpan.x);
-    bool didPlume = false;
-
-    vec3 p = ro;
-    float tTotal = 0.0;
-    const float tMax = 14.0;
-
-    // Refraction strength scales smoothly with uOpen (0..1)
-    float bendStrength = mix(0.032, 0.145, uOpen);
-
-    for (int i = 0; i < 128; i++) {
-        // Enter 3D refractive-index gradient integration when crossing plume bounding volume
-        if (hasPlume && !didPlume && tTotal >= pSpan.x - 0.02) {
-            didPlume = true;
-            float spanLen = min(pSpan.y - max(tTotal, pSpan.x), 2.15);
-            const int NSTEPS = 28;
-            float ds = spanLen / float(NSTEPS);
-
-            for (int j = 0; j < NSTEPS; j++) {
-                float dSolid = mapScene(p);
-                if (dSolid < 0.0015) {
-                    tr.hit = true;
-                    tr.pos = p;
-                    tr.rd = rd;
-                    tr.dist = tTotal;
-                    return tr;
-                }
-
-                // Midpoint sample of 3D refractive-index gradient
-                vec3 pm = p + rd * (0.5 * ds);
-                vec3 gN = thermalGradN(pm);
-                // Transverse gradient perpendicular to ray bends the ray cleanly
-                vec3 gPerp = gN - rd * dot(gN, rd);
-
-                rd = normalize(rd + gPerp * bendStrength * ds);
-                p += rd * ds;
-                tTotal += ds;
-
-                // Accumulate optical schlieren knife-edge deflection signals
-                tr.schlierenX += gN.x * ds;
-                tr.schlierenMag += length(gPerp) * ds;
-                tr.plumeHeat += thermalTemp(pm) * ds;
-            }
-            continue;
-        }
-
-        float d = mapScene(p);
-        if (d < 0.0012) {
-            tr.hit = true;
-            tr.pos = p;
-            tr.rd = rd;
-            tr.dist = tTotal;
-            return tr;
-        }
-
-        // Clamp step before entering plume bounds so we never skip over it
-        float stepLen = d;
-        if (hasPlume && !didPlume && tTotal + stepLen > pSpan.x) {
-            stepLen = max(pSpan.x - tTotal, 0.005);
-        }
-
-        p += rd * stepLen;
-        tTotal += stepLen;
-        if (tTotal > tMax) break;
-    }
-
-    tr.pos = p;
-    tr.rd = rd;
-    tr.dist = tTotal;
-    return tr;
-}
-
-// -----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping (Hero lum 10-248, 0% crushed black / clipped white)
-// -----------------------------------------------------------------------------
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -603,213 +40,207 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-// -----------------------------------------------------------------------------
-// Main Render
-// -----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    // Camera setup (uCamMode 0 = Hero, 1 = ~2.5x Macro on glowing slot & rising boundary layer)
-    vec3 ro, ta;
-    float focal;
-    if (uCamMode == 1) {
-        ro = vec3(0.46, 0.70, 1.24);
-        ta = vec3(-0.02, 0.58, -0.08);
-        focal = 1.62;
-    } else {
-        ro = vec3(0.0, 1.00, 2.65);
-        ta = vec3(0.0, 0.90, -0.15);
-        focal = 1.18;
-    }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd0 = normalize(uv.x * cu + uv.y * cv + focal * cw);
-
-    // Primary curved-ray trace
-    TraceResult tr = traceScene(ro, rd0);
-
-    vec3 col = studioEnv(tr.rd);
-
-    // Studio key & fill light rig
-    vec3 Lkey = normalize(vec3(-0.62, 0.56, 0.55));
-    vec3 Ckey = vec3(1.00, 0.97, 0.93) * 2.35;
-    vec3 Lfill = normalize(vec3(0.78, 0.42, 0.48));
-    vec3 Cfill = vec3(0.74, 0.82, 0.95) * 0.85;
-    float shadowK = 10.0;
-
-    if (uLightMode == 1) {
-        Ckey = vec3(2.25);
-        Cfill = vec3(0.82);
-    } else if (uLightMode == 2) {
-        Lkey = normalize(vec3(0.92, 0.24, 0.30));
-        Ckey = vec3(1.00, 0.93, 0.84) * 3.10;
-        Cfill = vec3(0.55, 0.62, 0.72) * 0.42;
-        shadowK = 14.0;
-    } else if (uLightMode == 3) {
-        Lkey = normalize(vec3(0.0, 0.42, -0.90));
-        Ckey = vec3(0.94, 0.97, 1.00) * 2.75;
-        Cfill = vec3(0.50, 0.56, 0.66) * 0.48;
-        shadowK = 12.0;
-    }
-
-    // Incandescent cherry-red coil intensity (scales slightly with uOpen)
-    float heatLevel = mix(0.82, 1.32, uOpen);
-    vec3 coilCoreCol = vec3(1.00, 0.16, 0.03) * 3.2 * heatLevel;
-    vec3 coilHotCol  = vec3(1.00, 0.46, 0.10) * 4.4 * heatLevel;
-
-    if (tr.hit) {
-        vec3 p = tr.pos;
-        vec3 V = -tr.rd;
-
-        // Zero-Bug Rule 2: exact bench classification
-        float dHero = mapHero(p);
-        bool isBench = (p.y <= dHero + 0.001);
-
-        vec3 N;
-        vec3 albedo = vec3(0.18);
-        float rough = 0.45;
-        float metal = 0.0;
-        vec3 emissive = vec3(0.0);
-
-        if (isBench) {
-            N = vec3(0.0, 1.0, 0.0);
-            // Dark brushed laboratory slate/stone benchtop
-            float grain = fbm3(vec3(p.x * 10.0, 0.0, p.z * 10.0));
-            float micro = noise3(vec3(p.x * 48.0, 0.0, p.z * 48.0));
-            albedo = mix(vec3(0.085, 0.090, 0.098), vec3(0.125, 0.130, 0.140), grain);
-            rough = mix(0.32, 0.48, micro);
-            metal = 0.05;
-        } else {
-            N = calcNormalHero(p);
-            float matId = mapHeroMat(p).y;
-
-            if (matId < 1.5) {
-                // Dark anodized aluminum housing / optical board frame
-                float brush = noise3(vec3(p.x * 35.0, p.y * 85.0, p.z * 35.0));
-                albedo = vec3(0.075, 0.080, 0.088) + 0.015 * brush;
-                rough = 0.34 + 0.08 * brush;
-                metal = 0.78;
-            } else if (matId < 2.5) {
-                // Brushed stainless-steel collar & feet
-                float brush = noise3(vec3(atan(p.z, p.x) * 24.0, p.y * 90.0, 1.0));
-                albedo = vec3(0.66, 0.68, 0.71);
-                rough = 0.22 + 0.09 * brush;
-                metal = 0.94;
-            } else if (matId < 3.5) {
-                // Heated dark cast-iron cylinder & top plate
-                float pebble = fbm3(p * 34.0);
-                float patina = fbm3(p * 8.5 + vec3(2.1));
-                albedo = mix(vec3(0.055, 0.057, 0.062), vec3(0.105, 0.102, 0.100), patina);
-                // Subtle heat-blued / oxidized sheen near the top heated rim
-                float topHeat = smoothstep(0.42, 0.56, p.y);
-                albedo = mix(albedo, vec3(0.085, 0.068, 0.064), topHeat * 0.45);
-                rough = mix(0.36, 0.58, pebble);
-                metal = 0.72;
-
-                // Subtle deep cherry-red thermal glow radiating inside the slot walls & top grooves
-                float slotProx = exp(-abs(p.y - 0.340) * 26.0) * smoothstep(0.46, 0.37, length(p.xz));
-                emissive += vec3(0.95, 0.10, 0.02) * slotProx * 0.95 * heatLevel;
-
-                // Faint dark-crimson thermal incandescence inside the top expansion grooves
-                float rTop = length(p.xz);
-                float grooveGlow = smoothstep(0.012, 0.002, min(abs(rTop - 0.16), abs(rTop - 0.29)));
-                grooveGlow *= smoothstep(0.535, 0.556, p.y);
-                emissive += vec3(0.85, 0.08, 0.015) * grooveGlow * 0.55 * heatLevel;
-            } else if (matId < 4.5) {
-                // Glowing cherry-red Nichrome heating coil
-                albedo = vec3(0.08, 0.03, 0.02);
-                rough = 0.35;
-                metal = 0.4;
-                float viewCore = pow(max(dot(N, V), 0.0), 1.4);
-                float pulse = 0.94 + 0.06 * sin(uTime * 2.2 + atan(p.z, p.x) * 6.0);
-                emissive = mix(coilCoreCol, coilHotCol, viewCore * 0.72) * pulse;
-            } else if (matId < 5.5) {
-                // Crisp high-contrast black-and-white optical Ronchi/checkerboard board
-                albedo = evalOpticalBoard(p.xy, tr.dist);
-                rough = 0.78;
-                metal = 0.0;
-            } else {
-                // Recessed ceramic insulator behind heating coil (bathed in cherry-red glow)
-                albedo = vec3(0.24, 0.20, 0.18);
-                rough = 0.85;
-                metal = 0.0;
-                emissive = vec3(0.92, 0.11, 0.02) * 1.15 * heatLevel;
-            }
+float sq(float a){return a*a;}
+float grain(vec2 p){
+    vec2 i=floor(p),u=fract(p); u=u*u*(3.-2.*u);
+    return mix(mix(hash12(i),hash12(i+vec2(1,0)),u.x),
+               mix(hash12(i+vec2(0,1)),hash12(i+1.),u.x),u.y)-.5;
+}
+float phase;
+mat2 rotateBy(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+// Backtrace a shear layer through a train of finite vortex cores.
+float heat(vec2 p,float z){
+    float h=p.y-.555;
+    float grow=smoothstep(.0,.62,h);
+    float t=phase-TAU*h/(1.75+.52*uOpen);
+    p.x-=grow*(.083*sin(t+z)+.046*sin(2.*t+.7)+.055*h);
+    vec2 q=vec2(p.x,h);
+    // Fine shear develops only after the laminar region above the plate.
+    vec2 adv=vec2(p.x*12.+z*.44,t);
+    vec2 fold=vec2(sin(adv.x+2.*t+sin(t*3.)),cos(adv.x*.71-t*4.));
+    q+=grow*.032*fold;
+    q+=grow*.011*sin(adv.xx*vec2(2.1,3.2)+t*vec2(5.,-7.)+fold.yx*2.);
+    for(int i=0;i<7;i++){
+        float f=float(i);
+        float age=fract(phase/TAU+f/7.+.026*sin(f*6.8+2.));
+        float y=age*(1.75+.52*uOpen)-.12;
+        float r=.099+.034*sin(1.3+f*2.7)+.058*grow;
+        for(int j=0;j<2;j++){
+            float side=float(j)*2.-1.;
+            vec2 c=vec2(side*(.16+.075*sin(f*4.1+side+z*.45))+.028*sin(f*1.8),y+.092*sin(f*2.4+side+z*.68));
+            vec2 d=q-c;
+            float spin=side*(2.97+1.28*sin(f*2.1+side*1.7))*smoothstep(-.03,.52,y)*(1.-smoothstep(1.28,1.61,y));
+            q=c+rotateBy(spin*exp(-dot(d,d)/(r*r)))*d;
         }
-
-        // Shadows & AO (Zero-Bug Rule 3: bias p + N * 0.014)
-        float shKey = calcSoftShadow(p + N * 0.014, Lkey, 6.0, shadowK);
-        float ao = calcAO(p, N);
-
-        // Direct studio lighting
-        vec3 direct = shadeDirectLight(N, V, Lkey, Ckey, albedo, rough, metal, shKey);
-        direct += shadeDirectLight(N, V, Lfill, Cfill, albedo, rough, metal, 1.0);
-
-        // Local warm cherry-red bounce light from the glowing heating coil onto bench & collar
-        {
-            vec3 coilAnchor = vec3(normalize(p.xz + vec2(1e-4)) * 0.41, 0.0).xzy;
-            coilAnchor.y = 0.340;
-            vec3 toCoil = coilAnchor - p;
-            float dCoil = length(toCoil);
-            vec3 Lcoil = toCoil / max(dCoil, 1e-4);
-            float atten = 1.0 / (1.0 + 10.5 * dCoil * dCoil);
-            float nDotC = max(dot(N, Lcoil), 0.0);
-            float slotVis = smoothstep(0.18, 0.35, p.y) * smoothstep(0.55, 0.35, p.y);
-            // Allow gentle red glow onto the bench right beneath the hot plate too
-            float benchGlow = isBench ? smoothstep(0.95, 0.42, length(p.xz)) * 0.22 : 0.0;
-            direct += albedo * vec3(1.0, 0.14, 0.025) * (nDotC * (0.85 * slotVis + benchGlow) * atten) * 1.35 * heatLevel;
-        }
-
-        // Studio IBL ambient + specular reflection
-        vec3 R = reflect(-V, N);
-        vec3 envSpec = studioEnv(R);
-        vec3 envDiff = studioEnv(N);
-        vec3 F0 = mix(vec3(0.04), albedo, metal);
-        vec3 F = F_Schlick(max(dot(N, V), 0.0), F0);
-        vec3 kD = (1.0 - F) * (1.0 - metal);
-
-        float specFade = mix(1.0, 0.18, rough * rough);
-        vec3 ambient = (kD * albedo * envDiff * 0.52 + F * envSpec * specFade * 0.82) * ao;
-
-        col = ambient + direct + emissive;
-
-        // Subtle distance studio haze toward the far background
-        float fog = 1.0 - exp(-0.012 * tr.dist * tr.dist);
-        col = mix(col, studioEnv(tr.rd) * 0.85, fog * 0.35);
     }
-
-    // -------------------------------------------------------------------------
-    // Optical Schlieren Knife-Edge Contrast & Subtle Mirage Sheen
-    // Enhances readability of buoyant convection waves across the Ronchi board
-    // -------------------------------------------------------------------------
-    if (tr.schlierenMag > 0.001) {
-        // Knife-edge horizontal refractive-index gradient contrast (bright/dark schlieren relief)
-        float schlierenGain = mix(0.14, 0.48, uOpen);
-        float knifeEdge = clamp(tr.schlierenX * 0.38, -0.45, 0.45);
-        col *= (1.0 + knifeEdge * schlierenGain);
-
-        // Faint luminous caustic edge along steep thermal shear fronts
-        float shearGlint = smoothstep(0.35, 1.85, tr.schlierenMag) * mix(0.025, 0.095, uOpen);
-        vec3 glintTint = (uLightMode == 1) ? vec3(1.0) : vec3(1.00, 0.94, 0.88);
-        col += glintTint * shearGlint * (uLightMode == 3 ? 1.55 : 0.85);
+    float a=q.x*19.+z*.5;
+    float wave=t-3.1*(q.y-h);
+    q+=grow*vec2(.034*sin(2.*wave+1.5*sin(a*.55+wave)),.016*sin(a+3.*wave));
+    q.x+=grow*(.019*sin(3.*wave+a)+.008*sin(6.*wave-1.6*a+.9*sin(a+wave))+.003*sin(11.*wave+2.6*a));
+    float w=.155+.18*exp(-h*8.)+.047*h;
+    float core=exp(-sq(q.x/w)*1.28);
+    return core*(1.+.14*cos(34.*q.x+z+sin(wave*4.))+.082*sin(52.*q.x+z-wave*2.))
+          *smoothstep(-.025,.044,h)*exp(-.69*h);
+}
+vec2 optics(vec3 ro,vec3 rd){
+    vec2 p=(ro-rd*ro.z/rd.z).xy;
+    if(abs(p.x)>.94 || p.y<.48)return vec2(0);
+    vec2 g=vec2(0);
+    vec2 e=vec2(.009,0.);
+    for(int i=-2;i<=2;i++){
+        float z=float(i)*.105;
+        vec2 q=p+rd.xy*z/rd.z;
+        g+=(3.-abs(float(i)))*vec2(heat(q-e,z*4.)-heat(q+e,z*4.),
+                              heat(q-e.yx,z*4.)-heat(q+e.yx,z*4.));
     }
-
-    // Pure neutral grayscale enforcement for uLightMode == 1
-    if (uLightMode == 1) {
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = vec3(lum);
+    return g/(9.*2.*e.x);
+}
+float mark(float x,float spacing,float width){
+    float d=abs(mod(x+.5*spacing,spacing)-.5*spacing);
+    return 1.-smoothstep(width,width+.0038,d);
+}
+vec3 target(vec2 p,vec2 g){
+    vec2 b=abs(p-vec2(0,1.4));
+    float border=min(1.79-b.x,1.21-b.y);
+    vec2 v=p+g*(.00295+.0017*uOpen)/sqrt(1.+dot(g,g)*.006);
+    float ink=max(.26*mark(v.x,.12,.0007),.4*mark(v.y,.06,.0011));
+    ink=max(ink,.62*mark(v.x,.72,.002));
+    ink=max(ink,.62*mark(v.y,.36,.002));
+    if(border<.06){
+        float a=1.79-b.x<1.21-b.y?p.y:p.x;
+        ink=max(mark(a,.036,.001)*step(.036,border),mark(a,.18,.002)*step(.014,border));
     }
-
-    // Subtle studio vignette
-    float vig = 1.0 - 0.18 * dot(uv, uv);
-    col *= clamp(vig, 0.72, 1.0);
-
-    // ACES Filmic Tone Mapping + sRGB Gamma (keeps luminance cleanly in 10..248)
-    col = acesToneMap(col * 1.08);
-    col = pow(col, vec3(1.0 / 2.2));
-    col = mix(vec3(0.045), vec3(0.965), col);
-
-    fragColor = vec4(col, 1.0);
+    vec3 light=vec3(.32,.49,.58)*(.98-.14*b.x*b.x-.12*b.y*b.y);
+    if(uLightMode==3) light*=1.46;
+    float knife=g.x-.16*g.y;
+    light*=exp(1.56*knife/sqrt(23.+knife*knife));
+    if(border<0.){
+        float x=abs(b.x-1.61);
+        float rail=1.-smoothstep(.07,.074,x);
+        float shine=exp(-sq((x-.046)/.009));
+        vec3 frame=vec3(.022,.034,.047)*(.68+.33*grain(vec2(p.x*15.,p.y*351.)));
+        frame+=.14*exp(-sq((border+.008)/.004))+.082*exp(-sq((border+.065)/.005));
+        vec2 bolt=vec2(x,p.y-.156);
+        frame+=.15*exp(-sq((length(bolt)-.016)/.004))-.01*exp(-sq(length(bolt)/.01));
+        if(border<-.078)frame=vec3(.009,.017,.026)+rail*vec3(.06,.085,.108)*(.5+shine*3.)*smoothstep(.0,.09,p.y);
+        return frame;
+    }
+    return light*(1.-ink)*(.62+.38*smoothstep(.0,.102,border));
+}
+vec2 joinMat(vec2 a,float d,float id){return d<a.x?vec2(d,id):a;}
+float disk(vec3 p,float y,float r,float h,float b){
+    return sdRoundCylinder(p-vec3(0,y,0),r,b,h);
+}
+vec2 model(vec3 p){
+    float r=length(p.xz);
+    vec2 m=vec2(disk(p,.025,.477,.025,.009),1.);
+    m=joinMat(m,disk(p,.121,.562,.071,.014),2.);
+    m=joinMat(m,disk(p,.203,.546,.011,.004),3.);
+    m=joinMat(m,disk(p,.246,.478,.032,.009),4.);
+    m=joinMat(m,disk(p,.35,.401,.072,.006),5.);
+    float a=atan(p.x,p.z+1.e-8);
+    float pitch=.0295;
+    float y=.30575+pitch*(a/TAU);
+    y+=pitch*clamp(floor((p.y-y)/pitch+.5),0.,3.);
+    m=joinMat(m,length(vec2(r-.410,p.y-y))-.011,6.);
+    m=joinMat(m,disk(p,.4885,.493,.0665,.015),4.);
+    vec3 d=p.xzy-vec3(0,.553,.121);
+    m=joinMat(m,disk(d,.009,.066,.012,.004),3.);
+    m=joinMat(m,disk(d,.045,.054,.024,.004),7.);
+    return m;
+}
+vec3 surface(vec3 p,vec3 rd,float id){
+    vec2 k=vec2(1,-1);
+    float e=.00065;
+    vec3 n=normalize(k.xyy*model(p+e*k.xyy).x+k.yyx*model(p+e*k.yyx).x+
+                     k.yxy*model(p+e*k.yxy).x+k.xxx*model(p+e*k.xxx).x);
+    float r=length(p.xz),a=atan(p.x,p.z+1.e-7);
+    float top=smoothstep(.51,.55,p.y);
+    float pits=mix(grain(vec2(a*.482,p.y)*275.),grain(p.xz*310.),top);
+    float scale=grain(vec2(a*29.,p.y*60.))*.4+grain(vec2(a*8.,p.y*18.))*.6;
+    float brush=grain(vec2(a*11.,p.y*570.));
+    float lathe=grain(vec2(r*522.,a*.5));
+    float axial=abs(n.y);
+    scale=mix(scale,grain(15.*p.xz)+.36*grain(53.*p.xz),axial);
+    pits=mix(pits,grain(p.xz*310.),axial);
+    float textureGrain=id==4.?pits*.72+scale*.8:brush*.52;
+    vec3 R=reflect(rd,n);
+    R.y+=.06*textureGrain;
+    R.x+=.025*pits;
+    float shift=uLightMode==2?1.4:uLightMode==3?-.8:0.;
+    float key=exp(-sq((R.x+.77-shift)*4.))*smoothstep(-.7,.4,R.z);
+    float strip=exp(-sq((R.x-.88)*9.))*smoothstep(-.75,.22,R.z);
+    vec3 env=vec3(.033,.052,.081)+vec3(1.,.92,.78)*key+vec3(.55,.78,1.)*strip*1.5;
+    env+=vec3(.48,.68,.83)*smoothstep(.4,.82,-R.z);
+    env+=vec3(.85,.95,1.)*smoothstep(.42,.94,R.y);
+    vec3 tint=vec3(.07,.09,.115);
+    if(id==1.)tint=vec3(.018);
+    if(id==3.)tint=vec3(.51,.52,.54);
+    if(id==4.)tint=mix(vec3(.066,.073,.09),vec3(.152,.111,.075),.5+scale*1.62);
+    if(id==7.)tint=vec3(.65,.34,.12);
+    if(uLightMode==3)env=env*.52+vec3(.41,.64,.88)*smoothstep(.67,.98,-R.z);
+    vec3 c=tint*(env+.035)*(.84+.64*textureGrain);
+    if(id==3.){
+        c*=.18+.82*smoothstep(.478,.549,r);
+        c+=vec3(.26,.051,.009)*exp(-sq((r-.493)/.041))*max(n.y,0.);
+    }
+    if(id==2.){
+        c*=.26+.74*smoothstep(.046,.126,p.y);
+        c*=1.-.83*exp(-sq(length(vec2(a*.56,p.y-.121))/.086));
+        c*=1.-.78*exp(-sq((p.y-.17)/.003));
+        float vent=(1.-smoothstep(.006,.011,abs(mod(a+.024,.048)-.024)))*(1.-smoothstep(.024,.032,abs(p.y-.12)))*smoothstep(.16,.19,abs(a));
+        c*=1.-.93*vent;
+    }
+    if(id==7.){
+        vec2 q=p.xy-vec2(0,.121);
+        float radius=length(q);
+        c+=vec3(.24,.13,.045)*n.z*(.9+.25*grain(vec2(radius*530.,2.))+.62*exp(-sq((q.x-.55*q.y)/.009)));
+        c*=1.-.7*exp(-sq((radius-.044)/.002));
+        c*=.8+.2*sin(atan(q.y,q.x+1.e-7)*42.)*(1.-n.z);
+        if(abs(q.x-.33*q.y)<.003 && q.y>.012)c=vec3(.01);
+    }
+    if(top>0.){
+        float fan=exp(-sq((p.x-.65*p.z)/(r+.002)*4.));
+        float groove=1.-smoothstep(.003,.007,min(abs(r-.26),abs(r-.422)));
+        c=mix(c,c*(.62+.4*lathe+.26*pits)+vec3(.18,.21,.26)*fan*(.8+lathe),top)*(1.-.8*groove);
+    }
+    float power=uLightMode==1?.11:1.+uOpen*.45;
+    vec3 red=vec3(1.,.073,.009)*power;
+    if(id==5.)c=(red*.31+vec3(.012))*(.68+.75*brush)*smoothstep(.058,.086,.145-abs(p.y-.35));
+    if(id==6.)c=vec3(3.2,.35,.029)*power*(.22+.78*abs(dot(rd,n)))*(.79+.2*cos(3.*a+p.y*44.)+.12*pits);
+    if(id==4.)c+=red*exp(-max(0.,abs(p.y-.35)-.069)*59.)*(.035+1.64*max(0.,.49-r)*10.)*(.94+.25*pits);
+    return c;
+}
+vec3 draw(vec2 uv){
+    bool close=uCamMode==1;
+    vec3 ro=close?vec3(.49,.96,1.89):vec3(0,1.36,4.1);
+    vec3 fw=normalize((close?vec3(0,.586,0):vec3(0,.924,0))-ro);
+    vec3 right=normalize(cross(fw,vec3(0,1,0)));
+    vec3 rd=normalize(fw*(close?1.88:1.735)+uv.x*right+uv.y*cross(right,fw));
+    float t=(ro.z-.65)/-rd.z;
+    for(int i=0;i<112;i++){
+        vec3 p=ro+t*rd;
+        if(p.z<-.63||p.y<0.||p.y>.56&&rd.y>=0.)break;
+        vec2 m=model(p);
+        if(m.x<.00036)return surface(p,rd,m.y);
+        t+=m.x*.92;
+    }
+    vec3 b=ro+rd*((-1.25-ro.z)/rd.z);
+    if(b.y>.0)return target(b.xy,optics(ro,rd));
+    vec3 p=ro-rd*ro.y/rd.y;
+    float r=length(p.xz);
+    float shadow=smoothstep(.48,.93,r);
+    float castShadow=smoothstep(.47,.83,length(p.xz-vec2(.31,-.18)));
+    float reflection=smoothstep(.54,.68,r)*(1.-smoothstep(.16,.65,abs(p.x)));
+    float occlusion=1.-.71*exp(-sq((abs(p.x)-1.61)/.15)-sq((p.z+1.25)/.16));
+    vec3 c=vec3(.044,.073,.096)*(.16+.84*shadow)*(.48+.52*castShadow)*(.92+.23*grain(p.xz*vec2(55,290))+.24*grain(p.xz*147.)+.21*grain(p.xz*7.))*occlusion;
+    c+=vec3(.135,.021,.003)*exp(-sq((p.z-.92)*2.))*reflection*(.73+.65*grain(p.xz*vec2(22,167.)));
+    return c;
+}
+void main(){
+    phase=TAU*fract(uTime/3.);
+    vec2 pos=gl_FragCoord.xy-.5*uResolution;
+    vec3 c=.5*(draw((pos+vec2(.24,.19))/uResolution.y)+draw((pos-vec2(.24,.19))/uResolution.y));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(.027+.95*pow(acesToneMap(c),vec3(.45455)),1.);
 }

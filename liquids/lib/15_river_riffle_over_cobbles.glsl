@@ -11,15 +11,6 @@ uniform int uLoop; // 0 continuous time, 1 three-second gallery loop
 uniform int uLightMode; // 0 studio, 1 neutral, 2 grazing, 3 backlit
 uniform int uCamMode;   // 1 macro
 out vec4 fragColor;
-
-vec4 resolveLight(vec3 rgb) {
-    // Smooth shoulder for the brightest reflections, linear below .74.
-    vec3 high = max(rgb - .74, vec3(0));
-    rgb = min(rgb, vec3(.74)) + .25 * (1.0 - exp(-high / .25));
-    if (uLightMode == 1) rgb = vec3(dot(rgb, vec3(.2126,.7152,.0722)));
-    return vec4(rgb, 1);
-}
-
 float hash(vec2 p) {
     vec3 q = fract(p.xyx * vec3(.1031,.11369,.13787));
     q += dot(q,q.yzx+19.19);
@@ -49,122 +40,235 @@ float sq(float x) { return x*x; }
 mat2 rotate2(float a) {
     return mat2(cos(a),sin(a),-sin(a),cos(a));
 }
-
+float time;
 vec3 sun;
-vec2 flowPhase;
-float wakePhase;
-struct Hit { float t; vec3 n; vec3 local; float seed; };
-void stone(inout Hit hit,vec3 ro,vec3 rd,vec3 center,vec3 axes,float spin,float seed) {
-    mat2 turn = rotate2(spin);
-    vec3 oc = ro-center;
-    oc.xy = turn*oc.xy;
-    vec3 ray = vec3(turn*rd.xy,rd.z)/axes;
-    oc /= axes;
-    float a = dot(ray,ray), b = dot(oc,ray);
-    float disc = b*b-a*(dot(oc,oc)-1.0);
-    if(disc<=0.0) return;
-    float t = (-b-sqrt(disc))/a;
-    if(t<=0.0 || t>=hit.t) return;
-    hit.t = t;
-    hit.local = oc+ray*t;
-    vec3 normal = hit.local/axes;
-    hit.n = normalize(vec3(transpose(turn)*normal.xy,normal.z));
-    hit.seed = seed;
+vec3 centre(int i){
+    if(i==0)return vec3(-.34,.12,-.072);
+    if(i==1)return vec3(.65,1.04,-.116);
+    return vec3(.75,-.60,-.13);
 }
-vec3 hero(int i) {
-    if(i==0) return vec3(-.37,.28,-.145);
-    if(i==1) return vec3(.69,.76,-.17);
-    return vec3(-.89,-.64,-.18);
+vec3 radii(int i){
+    if(i==0)return vec3(.41,.304,.26);
+    if(i==1)return vec3(.333,.255,.216);
+    return vec3(.336,.21,.20);
 }
-void outcrops(inout Hit hit,vec3 ro,vec3 rd) {
-    for(int i=0;i<3;i++) {
-        float k = float(i);
-        stone(hit,ro,rd,hero(i),vec3(.33+.035*k,.25,.217),.63+.74*k,.21+.28*k);
+// Repeat the moving lattice only along the current, matching values and slopes.
+float drift(vec2 q,float count){
+    vec2 p=vec2(q.x,(q.y/1.83+time)*count);
+    vec2 f=fract(p), a=floor(p);
+    f=f*f*(3.-2.*f);
+    a.y=mod(a.y,count);
+    vec2 b=vec2(a.x,mod(a.y+1.,count));
+    return mix(mix(hash(a),hash(a+vec2(1,0)),f.x),
+               mix(hash(b),hash(b+vec2(1,0)),f.x),f.y)-.5;
+}
+float form(vec3 p,float seed);
+float edge(vec2 p,int i){
+    vec3 c=centre(i);
+    return form(vec3(rotate2(.45-1.38*float(i))*(p-c.xy),-c.z)/radii(i),2.+float(i)*7.2);
+}
+float water(vec2 p,out float turbulence){
+    float h=0.;
+    vec2 q=p;
+    turbulence=0.;
+    for(int i=0;i<3;i++){
+        vec2 d=p-centre(i).xy;
+        float w=radii(i).x*.81;
+        if(dot(d,d)<.32)h+=.009*exp(-sq(edge(p,i)/.14));
+        float r=length(d*vec2(.85,1.));
+        float x=sqrt(d.x*d.x+.002);
+        float downstream=smoothstep(-.12,.25,-d.y);
+        float rim=d.y+.39*x+.64*x*x-.70*w;
+        h+=.036*exp(-sq(rim/.104)-sq(x/(w*1.36)));
+        float eddy=exp(-sq((x-w+.32*d.y)/.132)-sq(d.y/.67))*downstream;
+        float lee=exp(-sq(x/w)-sq(d.y/.56))*downstream;
+        h-=.027*lee;
+        q.x-=d.x*.67*exp(-sq(r/(w*1.5)));
+        q.y+=.076*exp(-sq(r/(w*1.35)))*(1.-2.*downstream);
+        turbulence+=eddy+.57*lee;
+        h+=eddy*.013*sin(38.*(x+.32*d.y)+2.1*sin(6.2831853*time+8.*d.y));
     }
-}
-vec3 mineral(Hit h) {
-    vec2 uv = h.local.xy+.49*h.local.z;
-    float fleck = fbm(uv*16.0+h.seed*27.0);
-    float fissure = abs(sin(6.7*uv.x+2.0*uv.y+4.2*fbm(uv*3.0+h.seed)));
-    vec3 c = mix(vec3(.24,.235,.207),vec3(.56,.42,.28),h.seed);
-    c *= .61+.76*fleck;
-    c += vec3(.19,.17,.13)*exp(-sq(fissure/.13))*smoothstep(.20,.62,fleck);
-    return c*(.53+.61*max(dot(sun,h.n),0.0));
-}
-float waveHeight(vec2 p) {
-    vec2 flow = p.y+flowPhase;
-    float h = .008*sin(flow.x*19.0+3.2*noise2(p*vec2(3,2)))
-              +.0045*sin(flow.y*32.0+p.x*10.0+1.3*sin(7.0*p.x));
-    for(int i=0;i<3;i++) {
-        vec2 d = p-hero(i).xy;
-        float flank = sqrt(d.x*d.x+.008);
-        float bow = d.y+.66*flank-.24;
-        h += .029*exp(-sq(bow/.095)-sq(flank/.46));
-        float wake = .5*flank+d.y;
-        h += .014*sin(43.0*wake+wakePhase)*exp(-sq(wake/.38)-sq(flank/.49));
-    }
+    q.y+=.042*sin(7.*q.x+3.*q.y)+.039*noise2(q*6.);
+    float a=drift(q*vec2(4.,1.),12.);
+    q.x+=.068*a;
+    q.y+=.041*a;
+    h+=.019*a+(.010+.013*turbulence)*drift(q*vec2(8.,1.),22.)
+       +(.003+.005*turbulence)*drift(q*vec2(19.,1.),46.);
     return h;
 }
-void main() {
-    sun = uLightMode==2 ? normalize(vec3(-.83,.49,.18)) :
-          uLightMode==3 ? normalize(vec3(.22,.78,.61)) : vec3(-.53,.42,.737);
-    flowPhase=vec2(uTime*.55);
-    wakePhase=.6*sin(2.1*uTime);
-    if(uLoop==1) {
-        // Five and eight travelling crests in three seconds. Keep the
-        // reference phase at 1.2 seconds and the original downstream flow.
-        float phase=6.28318530718*(fract(uTime/3.)-.4);
-        flowPhase=vec2(.66)+phase*vec2(5./19.,8./32.);
-        wakePhase=.6*sin(phase+2.52);
-    }
-    vec2 uv = sceneCoord();
-    if(uCamMode==1)uv=.40*uv+vec2(-.35,.09);
-    vec3 ro = vec3(0,-1.46,1.67);
-    vec3 rd = normalize(vec3(.66*uv.x,.90+.59*uv.y,-1.0+.24*uv.y));
-    vec3 surface = ro-rd*ro.z/rd.z;
-    surface += rd*(waveHeight(surface.xy)/rd.z);
-    float e = .0028;
-    vec2 p = surface.xy;
-    vec3 n = normalize(vec3(waveHeight(p-vec2(e,0))-waveHeight(p+vec2(e,0)),
-                            waveHeight(p-vec2(0,e))-waveHeight(p+vec2(0,e)),2.0*e));
-    vec3 bend = refract(rd,n,1.0/1.333);
-    vec2 floorPoint = p-bend.xy*(.34+surface.z)/bend.z;
-    Hit h = Hit(10.0,vec3(0,0,1),vec3(0),.5);
-    outcrops(h,surface,bend);
-    for(int level=0;level<2;level++) {
-        float size = level==0 ? .34 : .111;
-        // No stone top in this or any finer layer can reach the hit.
-        if(surface.z+bend.z*h.t > -.335+.56*size) break;
-        for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++) {
-            vec2 id = floor(floorPoint/size)+vec2(i,j);
-            float s = hash(id+4.7);
-            vec2 c = size*(id+.5+.73*(vec2(hash(id+2.3),hash(id+.6))-.5));
-            vec3 axis = size*vec3(.31+.31*s,.24+.26*hash(id+3.3),.26+.3*s);
-            stone(h,surface,bend,vec3(c,-.36+.025*s),axis,6.28*s,s);
+struct Hit{float t;vec3 n;float s;};
+float form(vec3 p,float seed){
+    vec3 q=p;
+    q.x+=.17*p.y+.11*p.z;
+    q.z+=.14*p.x-.09*p.y;
+    vec3 a=abs(q);
+    float d=pow(dot(a*a,a),.3333333)*.59+.41*length(q)-1.;
+    float bevel=dot(q,vec3(.55,-.36,.77))-.966;
+    d+=.075*sq(max(0.,1.-abs(d-bevel)/.30))+max(0.,bevel-d);
+    d+=.053*sin(4.*q.y+seed)*cos(4.*q.x+1.7*q.z);
+    return d+.107*(fbm((p.xy+p.z*vec2(.27,.55))*2.5+seed)-.5);
+}
+void outcrops(inout Hit hit,vec3 o,vec3 v){
+    for(int i=0;i<3;i++){
+        vec3 ax=radii(i);
+        mat2 m=rotate2(.45-1.38*float(i));
+        vec3 c=o-centre(i);
+        c=vec3(m*c.xy,c.z)/ax;
+        vec3 ray=vec3(m*v.xy,v.z)/ax;
+        float inv=1./length(ray);
+        ray*=inv;
+        float b=dot(c,ray),disc=b*b-dot(c,c)+2.25;
+        if(disc<=0.)continue;
+        float t=max(0.,-b-sqrt(disc));
+        float seed=2.+float(i)*7.2;
+        for(int k=0;k<38;k++){
+            if(t*inv>=hit.t || t> -b+sqrt(disc))break;
+            vec3 p=c+t*ray;
+            float d=form(p,seed);
+            if(d<.001){
+                vec2 e=vec2(.005,0);
+                vec3 n=vec3(form(p+e.xyy,seed)-form(p-e.xyy,seed),
+                            form(p+e.yxy,seed)-form(p-e.yxy,seed),
+                            form(p+e.yyx,seed)-form(p-e.yyx,seed))/ax;
+                hit=Hit(t*inv,normalize(vec3(transpose(m)*n.xy,n.z)),.22+.32*float(i));
+                break;
+            }
+            t+=.59*d;
         }
     }
-    vec3 gravel = h.t<9.0 ? mineral(h) : vec3(.18,.17,.12)*(.55+fbm(floorPoint*94.0));
-    float focus = sin(19.0*p.y+22.0*n.y+5.0*p.x);
-    gravel *= .93+.15*exp(-sq(focus/.2));
-    vec3 reflection = reflect(rd,n);
-    float bank = smoothstep(.25,.64,fbm(reflection.xy*5.0)+.56*reflection.z-.23);
-    vec3 sky = mix(vec3(.11,.21,.17),vec3(.75,.85,.91),bank);
-    float fresnel = .036+.96*pow(1.0-clamp(dot(-rd,n),0.,1.),4.2);
-    // Shorter paths near the exposed stones retain the warm mineral color.
-    vec3 transmission = exp(-min(h.t,.8)*vec3(.52,.21,.14));
-    vec3 submerged = mix(vec3(.12,.24,.23),gravel,transmission);
-    vec3 water = mix(submerged,sky,clamp(.073+fresnel*1.65,0.0,.93));
-    water += vec3(1.0,.95,.81)*pow(max(dot(reflection,sun),0.0),110.0);
-    Hit air = Hit(length(surface-ro),vec3(0),vec3(0),0.0);
-    outcrops(air,ro,rd);
-    if(air.t<length(surface-ro)) {
-        vec3 rock = mineral(air);
-        vec3 hitPoint = ro+rd*air.t;
-        float z = hitPoint.z-waveHeight(hitPoint.xy);
-        rock *= .84+.19*smoothstep(.004,.047,z);
-        rock += .045*fbm(hitPoint.xy*115.0);
-        rock += .29*pow(max(dot(reflect(rd,air.n),sun),0.0),39.0);
-        water = mix(water,rock,smoothstep(-.008,.003,z));
+}
+void shingle(inout Hit hit,vec3 o,vec3 v){
+    for(int k=0;k<3;k++){
+        float size=k==0?.328:k==1?.154:.061;
+        float base=-.293;
+        if(o.z+v.z*hit.t>base+.52*size)break;
+        vec2 ref=o.xy+v.xy*(base+.25*size-o.z)/v.z;
+        mat2 turn=rotate2(.56+float(k)*.61);
+        for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+            vec2 id=floor(turn*ref/size)+vec2(i,j);
+            float s=hash(id+16.2), r=hash(id+.48);
+            vec2 pos=transpose(turn)*(id+.5+.69*(vec2(hash(id+4.),hash(id+2.))-.5))*size;
+            vec3 ax=size*vec3(.28+.29*r,.21+.22*hash(id-2.),.17+.27*r);
+            mat2 m=rotate2(5.*hash(id+.2));
+            vec3 c=o-vec3(pos,base+.035*size);
+            c=vec3(m*c.xy,c.z)/ax;
+            vec3 ray=vec3(m*v.xy,v.z)/ax;
+            float a=dot(ray,ray),b=dot(c,ray),disc=b*b-a*(dot(c,c)-1.);
+            if(disc<=0.)continue;
+            float t=(-b-sqrt(disc))/a;
+            if(t<0.||t>=hit.t)continue;
+            vec3 n=(c+ray*t)/ax;
+            hit=Hit(t,normalize(vec3(transpose(m)*n.xy,n.z)),s);
+        }
     }
-    fragColor = resolveLight(water);
+}
+vec3 mineral(vec3 p,Hit hit,vec3 v,bool air){
+    float s=hit.s;
+    vec2 q=rotate2(13.*s)*(p.xy+p.z*vec2(.52,-.31))+s*7.;
+    float grain=fbm(q*117.);
+    float mottle=fbm(q*13.);
+    q+=.14*p.z;
+    float vein=abs(fract(4.7*(q.x+.041*mottle+.004*grain)+s)-.5);
+    vec3 tint=mix(vec3(.076,.074,.065),vec3(.29,.227,.148),smoothstep(.18,.87,s));
+    tint=mix(tint,vec3(.27,.102,.038),smoothstep(.78,.97,s));
+    tint*=.36+.86*mottle+.55*grain;
+    tint+=vec3(.22,.21,.17)*smoothstep(.51,.71,mottle)*(1.-smoothstep(.005,.033,vein));
+    float seam=abs(q.y+.18*q.x+.029*mottle+.006*grain-1.813);
+    tint+=vec3(.27,.25,.21)*(1.-smoothstep(.003,.009,seam))*(.13+grain);
+    float sand=noise2(q*352.);
+    tint*=air?.56+.85*sand:.89+.2*sand;
+    tint+=.25*smoothstep(.60,.83,grain)*sand;
+    vec3 n=normalize(hit.n+vec3(grain-.5,noise2(q*163.)-.5,0)*.32);
+    float ao=air?1.:.14+.86*smoothstep(-.292,-.14,p.z);
+    float light=max(0.,dot(n,sun));
+    float shade=1.;
+    if(!air)for(int i=0;i<3;i++){
+        vec3 d=centre(i)-p;
+        float dist=length(d-sun*max(0.,dot(d,sun)));
+        shade*=.13+.87*smoothstep(.65,1.12,dist/radii(i).x);
+    }
+    vec3 col=tint*(vec3(.15,.212,.26)*(.42+.58*n.z)+vec3(1.18,1.04,.85)*light*shade)*ao;
+    if(air){
+        vec3 ref=reflect(v,n);
+        col*=.55+.66*smoothstep(.028,.123,p.z);
+        col+=vec3(.048,.061,.069)*grain*max(0.,n.z);
+        col+=vec3(.064,.096,.133)*smoothstep(.23,.91,ref.z)*(.34+pow(1.-clamp(dot(-v,n),0.,1.),3.));
+        col+=1.3*pow(max(0.,dot(ref,sun)),96.);
+    }
+    return col;
+}
+// Small rafts of entrained air run down the two separated shear layers.
+float bubbles(vec2 p,float wake){
+    float foam=0.;
+    for(int k=0;k<3;k++){
+        float count=55.+float(k)*36.;
+        vec2 q=vec2(p.x/1.83,p.y/1.83+time)*count+float(k)*9.;
+        vec2 id=floor(q);
+        id.y=mod(id.y,count);
+        vec2 f=fract(q)-.5-.43*(vec2(hash(id+4.),hash(id+12.))-.5);
+        float r=.043+.153*sq(hash(id+1.));
+        float d=length(f);
+        float threshold=hash(id+17.);
+        foam+=smoothstep(threshold+.14,threshold+.49,wake)*
+            (1.-smoothstep(r*.61,r+count*.00068,d))*
+            (.19+.44*smoothstep(.35,.94,d/r)+.76*exp(-sq(length(f/r-vec2(-.38,.36))/.42)));
+    }
+    return foam;
+}
+vec3 render(vec2 uv){
+    if(uCamMode==1)uv=uv*.4+vec2(-.279,.05);
+    vec3 o=vec3(0,-2.48,2.31);
+    vec3 v=normalize(vec3(.332*uv.x,.732+.226*uv.y,-.682+.243*uv.y));
+    float t=-o.z/v.z, turbulence;
+    for(int i=0;i<4;i++)t=(water(o.xy+t*v.xy,turbulence)-o.z)/v.z;
+    vec3 p=o+t*v;
+    Hit air=Hit(t,vec3(0,0,1),0.);
+    outcrops(air,o,v);
+    if(air.t<t)return mineral(o+air.t*v,air,v,true);
+    vec2 e=vec2(.004,0);
+    float dummy;
+    vec3 n=normalize(vec3(water(p.xy-e.xy,dummy)-water(p.xy+e.xy,dummy),
+                          water(p.xy-e.yx,dummy)-water(p.xy+e.yx,dummy),2.*e.x));
+    vec3 b=refract(v,n,.7502);
+    Hit hit=Hit((-.294-p.z)/b.z,vec3(0,0,1),.28);
+    outcrops(hit,p,b);
+    shingle(hit,p,b);
+    vec3 bed=mineral(p+hit.t*b,hit,b,false);
+    vec3 through=mix(vec3(.008,.048,.046),bed,exp(-hit.t*vec3(2.22,1.48,1.26)));
+    vec3 r=reflect(v,n);
+    float gap=smoothstep(.49,.61,fbm(r.xy*4.+.42*p.xy)+.51*(r.z-.52));
+    vec3 sky=mix(vec3(.023,.049,.033),vec3(1.22,1.94,2.66),gap);
+    float f=.021+.979*pow(1.-clamp(dot(-v,n),0.,1.),5.);
+    float blocked=0.;
+    vec2 stream=p.xy;
+    for(int i=0;i<3;i++){
+        vec2 d=p.xy-centre(i).xy;
+        if(dot(d,d)<.65){
+            float proximity=edge(p.xy,i);
+            float occlusion=1.-smoothstep(-.16,.38,edge(p.xy+r.xy*.12,i)+.55*r.z);
+            blocked=max(blocked,occlusion);
+            through*=.65+.35*smoothstep(-.07,.27,proximity);
+        }
+        stream.x+=.49*d.x*exp(-dot(d,d)*5.);
+        stream.y+=.066*exp(-dot(d,d)*6.);
+    }
+    sky=mix(sky,vec3(.046,.037,.025),blocked);
+    vec3 col=mix(through,sky,f);
+    stream.x+=.021*drift(stream*vec2(10.,1.),14.);
+    float raft=turbulence*(.48+1.4*drift(stream*vec2(17.,1.),19.));
+    col+=vec3(.63,.79,.81)*bubbles(stream,raft);
+    col+=vec3(.12,.17,.16)*smoothstep(.42,1.18,raft)*(.56+drift(stream*vec2(44.,1.),71.));
+    col+=(1.-blocked)*vec3(1.,.92,.72)*(3.*pow(max(dot(r,sun),0.),610.)+.09*pow(max(dot(r,sun),0.),37.));
+    return col;
+}
+// Filmic curve by Krzysztof Narkowicz. See THIRD_PARTY_NOTICES.md.
+void main(){
+    time=uLoop==1?fract(uTime/3.):uTime/3.;
+    sun=normalize(uLightMode==2?vec3(-.88,.41,.24):uLightMode==3?vec3(.18,.94,.42):vec3(-.45,.69,.63));
+    vec2 dx=vec2(.48,-.36)/uResolution.y;
+    vec3 c=.5*(render(sceneCoord()+dx)+render(sceneCoord()-dx));
+    c=max(c,vec3(.0016));
+    c=pow(clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.),vec3(.45455));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

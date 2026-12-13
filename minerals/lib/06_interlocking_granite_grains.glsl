@@ -30,120 +30,171 @@ float stone(vec2 p) {
     p=octave*p+5.7; v+=.13*field(p);
     return v+.06*field(octave*p);
 }
-float pixel() { return 2./min(uResolution.x,uResolution.y); }
-float inside(float d,float w) { return 1.-smoothstep(-w,w,d); }
 
-// Intersect the viewing line (x,y,z) with n·point <= offset.
-// Upper and lower bounds on z retain the nearest visible facet.
-void clipPlane(vec2 xy,vec3 n,float offset,inout float top,inout float bottom,inout vec3 face) {
-    float room=offset-dot(xy,n.xy);
-    if(abs(n.z)<.00001) { if(room<0.) bottom=10000.; }
-    else if(n.z>0.) {
-        float z=room/n.z;
-        if(z<top) {top=z;face=n;}
-    } else bottom=max(bottom,room/n.z);
+uniform float uTime;
+uniform float uOpen;
+uniform int uCamMode;
+uniform int uLightMode;
+const float H=.202;
+vec3 eye,L;
+float px;
+float sq(float x){return x*x;}
+vec2 slice(vec3 p){return p.xy+p.z*vec2(.68,.41);}
+float wall(vec3 p){
+    vec2 a=abs(p.xy);
+    float d=max(a.x-1.,a.y-.69);
+    d=max(d,max(dot(p.xy,vec2(.76,-.65))-.99,dot(p.xy,vec2(-.64,.77))-.925));
+    d=max(d,max(dot(p.xy,vec2(.88,.47))-1.11,dot(p.xy,vec2(-.8,-.6))-1.06));
+    d=max(d,dot(p.xy,vec2(-.14,-.99))-.738);
+    vec2 q=slice(p)+p.z*vec2(-1.5,1.4);
+    vec2 r=p.xy+vec2(1.26,-1.34)*p.z;
+    float split=.091*(stone(q*5.)-.5)+.076*(stone(r*7.)-.5)
+               +.021*(stone(r*44.)-stone(q*29.));
+    return d+split+max(0.,abs(p.z)-.164)*.56;
 }
-
-void grains(vec3 p,out vec3 v,out float kind,out float seed,out float seam){
-    vec3 q=p*18.6;
-    q+=.19*vec3(field(q.xy*2.+q.z),field(q.yz*2.+q.x+5.),field(q.xz*2.-q.y));
-    vec3 cell=floor(q);float first=20.,second=20.;
+vec3 normalAt(vec3 p){
+    float e=max(.001,px*1.25);
+    vec2 k=vec2(e,0.);
+    return normalize(vec3(wall(p+k.xyy)-wall(p-k.xyy),wall(p+k.yxy)-wall(p-k.yxy),wall(p+k.yyx)-wall(p-k.yyx)));
+}
+// Oriented crystal growth fronts in solid space. A later population fills
+// the residual melt between the large subhedral feldspars.
+struct Grain{vec3 local; float id; float phase; float rim; float edge;};
+Grain grow(vec3 p,bool early){
+    vec3 c=floor(p);
+    float best=8.,nextD=8.;
+    Grain g;
     for(int z=-1;z<=1;z++)for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-        vec3 c=cell+vec3(x,y,z);
-        vec2 id=c.xy+vec2(43.,97.)*c.z;
+        vec3 k=c+vec3(x,y,z);
+        vec2 id=k.xy+vec2(43.,97.)*k.z;
         float r=randCell(id+24.),m=randCell(id+63.);
-        vec3 s=q-c-.12-.75*vec3(randCell(id),randCell(id+11.),randCell(id-16.));
-        s.xy=rot(r*TAU)*s.xy;
-        s.xz=rot(m*2.8)*s.xz;
-        vec3 g=abs(s);
-        float d=m<.43?max(g.x*.78,max(g.y*1.19,g.z*1.31))+.15*length(g)
-                     :length(s*vec3(.91,1.08,1.12));
-        d-=.42*r;
-        if(d<first){second=first;first=d;v=s;kind=m;seed=r;}
-        else second=min(second,d);
+        vec3 v=p-k-.12-.76*vec3(randCell(id),randCell(id+11.),randCell(id-16.));
+        v.xy=rot(r*TAU)*v.xy;
+        v.xz=rot(m*2.8)*v.xz;
+        vec3 a=abs(v);
+        float b=max(a.x*.66,max(a.y*1.38,a.z*1.12))+.052*length(a);
+        float d=early?b-(.146+.448*m):mix(length(v),b,m<.4?.74:.21)-.36*randCell(id+5.);
+        if(d<best){nextD=best;best=d;g=Grain(v,r,m,d,0.);}
+        else nextD=min(nextD,d);
     }
-    seam=second-first;
+    g.edge=nextD-best;
+    return g;
 }
-vec3 study(vec2 p){
-    vec2 s=rot(-.12)*(p-vec2(-.018,.02));
-    vec3 x=normalize(vec3(.94,-.17,.31));
-    vec3 y=normalize(cross(vec3(-.11,.62,.78),x)),z=cross(x,y);
-    mat3 basis=mat3(x,y,z);
-    float top=9.,bottom=-9.;vec3 face=z;
-    vec3 sz=vec3(1.015,.69,.205);
-    for(int i=0;i<3;i++){
-        clipPlane(s,basis[i],sz[i],top,bottom,face);
-        clipPlane(s,-basis[i],sz[i],top,bottom,face);
+vec3 surface(vec3 p,vec3 n,bool cut){
+    vec2 q=slice(p);
+    float band=stone(q*3.1);
+    float grit=stone(q*124.);
+    vec3 warp=vec3(stone(q*25.),stone(q*23.+17.),stone(q*27.-9.))-.5;
+    Grain g=grow(p*10.7+.185*warp,true);
+    float margin=g.rim-.005-.35*(band-.5);
+    bool pink=margin<0.;
+    float rubble=stone(q*52.+warp.xy*.5);
+    float micro=stone(q*214.);
+    float fines=smoothstep(.57,.73,rubble+.31*(micro-.5)+.082*exp(-abs(margin)*20.));
+    if(!pink)g=grow(p*29.+1.32*warp+vec3(4.,2.,7.),false);
+    // Fine accessories in interstices and embayments along the crystal rims.
+    if(fines>.2 && (!pink || margin>-.038 || fines>.966)){
+        g=grow(p*87.+warp*1.8,false);
+        pink=false;
     }
-    clipPlane(s,x-y*.57,1.17,top,bottom,face);
-    clipPlane(s,-x+y*.76,1.265,top,bottom,face);
-    clipPlane(s,-y+z*.53,.716,top,bottom,face);
-    clipPlane(s,x+z*.69,1.135,top,bottom,face);
-    vec3 ground=vec3(.243,.239,.224)*(.91+.11*stone(p*13.));
-    float floorZ=(-sz.z-dot(z.xy,s))/z.z;
-    vec2 floorPoint=(transpose(basis)*vec3(s,floorZ)).xy;
-    float shade=0.;
-    for(int i=0;i<=24;i++){
-        float h=.018*float(i);
-        vec2 q=floorPoint+h*vec2(-.34,.56);
-        vec2 edge=abs(q)-sz.xy;
-        float d=max(max(edge.x,edge.y),max(q.x-.57*q.y-1.17,-q.x+.76*q.y-1.265));
-        shade=max(shade,exp(-max(0.,d)/(.019+.24*h))*(.63-.69*h));
-    }
-    ground*=1.-shade;
-    if(top<bottom)return ground;
-    vec3 point=transpose(basis)*vec3(s,top);
-    vec3 n=normalize(face),v;float kind,seed,seam;
-    grains(point,v,kind,seed,seam);
-    // Coarse feldspar laths project into an interstitial groundmass that
-    // crystallized at a finer scale. Its quartz is irregular and smoky.
-    float coarseRim=max(abs(v.x)*.75,max(abs(v.y)*1.13,abs(v.z)*1.24));
-    if(kind>.34 || coarseRim>.43+.17*seed){
-        grains(point*2.28+vec3(2.,.37,-.91),v,kind,seed,seam);
-        kind=.25+.75*kind;
-    }
-    float polish=pow(max(0.,dot(n,z)),12.);
-    float plane=field(v.xy*vec2(5.,11.)+v.z);
-    float interior=stone(v.xz*4.+v.y+seed*11.);
-    float dust=field(point.xy*340.+point.z*135.);
-    vec3 albedo;
-    if(kind<.43){
-        albedo=mix(vec3(.50,.34,.296),vec3(.82,.64,.548),.41*seed+.59*interior);
-        float twin=step(.52,fract(v.x*2.6+seed));
-        albedo+=.047*twin+.036*plane;
-    }else if(kind<.63){
-        albedo=mix(vec3(.63,.62,.59),vec3(.90,.86,.78),.55*interior+.45*seed);
-        albedo+=.033*cos(v.x*48.)*smoothstep(.34,.62,plane);
-    }else if(kind<.87){
-        float smoke=stone(v.xy*4.+v.z*1.4+vec2(.17,.29));
-        albedo=mix(vec3(.32,.33,.336),vec3(.71,.70,.67),smoke*.76+.24*seed);
-        float fissure=abs(v.y-.43*v.x+.065*interior-.1);
-        albedo+=.13*exp(-fissure*50.)*plane;
+    vec2 v=slice(g.local)+g.id*17.;
+    float cloud=stone(v*4.);
+    float sheet=field(v*vec2(4.,21.));
+    float h=.54*cloud+.46*g.id;
+    float kind=g.phase+.52*(band-.5)+.105*fines;
+    vec3 base;
+    float shine=.05;
+    if(pink){
+        base=mix(vec3(.47,.26,.229),vec3(.92,.712,.61),h);
+        float perthite=stone(vec2(7.,46.)*v+warp.xy*.9);
+        base+=.134*smoothstep(.56,.72,perthite)*cloud-.05*(1.-sheet);
+        base-=vec3(.02,.062,.055)*smoothstep(.45,.72,rubble);
+        base*=.91+.14*step(.0,g.local.x);
+    }else if(kind<.4){
+        base=mix(vec3(.52,.485,.435),vec3(.99,.95,.83),h);
+        base+=.095*(sheet-.5)-.12*smoothstep(.55,.78,grit);
+    }else if(kind<.82){
+        base=mix(vec3(.14,.15,.17),vec3(.68,.69,.70),.5*h+.5*rubble);
+        base*=.75+.39*smoothstep(.1,.67,g.edge);
+        base+=.18*smoothstep(.62,.78,micro)*sheet;
+        shine=.064;
     }else{
-        albedo=mix(vec3(.061,.065,.060),vec3(.233,.221,.193),.51*seed+.49*plane);
+        base=mix(vec3(.042,.034,.031),vec3(.24,.213,.181),h*h);
+        base+=vec3(.24,.195,.14)*smoothstep(.51,.85,sheet)*grit;
+        shine=.084;
     }
-    vec3 cleave=normalize(n+.32*(1.-polish)*vec3(cos(seed*TAU),sin(seed*TAU),.2)
-                         +.043*(1.-polish)*(plane-.5));
-    vec3 lamp=normalize(vec3(-.54,.66,.78));
-    float light=.44+.57*max(0.,dot(cleave,lamp));
-    float bevel=exp(-seam*23.);
-    albedo*=light*(1.-(.026+.14*(1.-polish))*bevel);
-    float ref=exp(-pow(abs(s.y+.42*s.x-.21)*3.6,4.));
-    // The cut reflects one window; mineral phase modulates its brightness.
-    float sheen=kind>.87?.036+.13*seed:kind>.63?.093:.055;
-    albedo+=polish*ref*(sheen+.071);
-    float grit=stone(point.xy*145.+point.z*74.);
-    float defect=smoothstep(.62,.79,grit)*smoothstep(.38,.68,interior);
-    albedo*=1.-.35*defect;
-    albedo+=.10*(grit-.5)*(1.-.53*polish);
-    albedo+=.052*(dust-.5)+.042*(plane-.5);
-    return albedo;
+    float seam=exp(-g.edge*28.);
+    // Short cracks follow a crystal-local plane and terminate at the next grain.
+    float plane=abs(g.local.y+.28*g.local.x+.023*(micro-.5)-.15*(g.id-.5));
+    float crack=exp(-plane*(pink?95.:49.))*smoothstep(.28,.6,cloud);
+    float pits=smoothstep(.675,.86,micro+.13*seam+.11*fines);
+    base*=1.-.22*seam+.53*(grit-.5)-.38*crack-.39*pits;
+    base=max(vec3(.032),base+.14*(micro-.5));
+    shine*=max(.04,1.-.84*pits-.69*crack);
+    vec3 axis=vec3(cos(g.id*TAU),sin(g.id*TAU),.5);
+    vec3 ns=normalize(n+(cut?.018+.075*pits:.34)*(axis+warp*2.));
+    float diffuse=max(dot(ns,L),0.);
+    vec3 c=base*base*(vec3(.18,.20,.24)+1.07*diffuse*vec3(1.,.94,.84));
+    vec3 r=reflect(-eye,ns);
+    vec3 delta=normalize(L*2.5-p)-r;
+    float window=exp(-sq(delta.x/.22)-sq(delta.y/.13)-sq(delta.z/.32));
+    c+=shine*(cut?2.2:1.4)*window;
+    if(!cut){
+        float shade=1.;
+        for(int i=1;i<=8;i++){
+            float t=.0017*float(i*i);
+            if(p.z+L.z*t>H)break;
+            float hit=smoothstep(-.35,.36,wall(p+L*t)/t);
+            shade=min(shade,mix(1.,hit,smoothstep(0.,.27*t,H-p.z-L.z*t)));
+        }
+        c*=(.52+.48*shade)*(.55+.45*smoothstep(-H,H,p.z));
+        // Broad fill from a low reflector on the viewer's side.
+        float fill=max(0.,dot(ns,normalize(vec3(.18,-1.,.22))));
+        c+=base*base*vec3(.16,.174,.195)*fill*(.34+.66*smoothstep(-H,H,p.z));
+    }
+    return c;
 }
-
-void main() {
-    vec2 p = (2.0 * gl_FragCoord.xy - uResolution) / min(uResolution.x, uResolution.y);
-    // Two diagonally staggered samples soften subpixel grain and crystal boundaries.
-    vec2 offset = vec2(0.28, -0.19) * pixel();
-    vec3 rgb = (study(p - offset) + study(p + offset)) * 0.5;
-    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+vec3 render(vec2 xy){
+    vec3 right=normalize(cross(vec3(0,0,1),eye));
+    vec3 o=xy.x*right+xy.y*cross(eye,right);
+    vec3 top=o+eye*((H-o.z)/eye.z);
+    vec3 ray=-eye/eye.z;
+    float t=0.,d=wall(top);
+    if(d<0.)return surface(top,vec3(0,0,1),true);
+    for(int i=0;i<74;i++){
+        t+=max(.00028,.38*d);
+        if(t>2.*H)break;
+        vec3 p=top+t*ray;
+        d=wall(p);
+        if(d<.00023)return surface(p,normalAt(p),false);
+    }
+    vec3 floorP=top+2.*H*ray;
+    float gap=max(.0,wall(floorP));
+    float shade=1.;
+    for(int i=0;i<14;i++){
+        float z=(float(i)+.5)*2.*H/14.;
+        float a=wall(floorP+L*(z/L.z));
+        shade=min(shade,smoothstep(-.016-.35*z,.016+.35*z,a));
+    }
+    float tex=stone(floorP.xy*8.)+.36*field(floorP.xy*300.);
+    return vec3(.037,.042,.047)*(.32+.68*shade)*(1.-.78*exp(-gap*14.))*(.69+.42*tex)*exp(-.34*dot(xy,xy));
+}
+// Filmic fit by Krzysztof Narkowicz.
+vec3 film(vec3 x){
+    return pow(clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.),vec3(.45455));
+}
+void main(){
+    float a=TAU*fract(uTime/3.);
+    eye=normalize(vec3(.39,-.88,1.06));
+    L=normalize(vec3(-.57+.95*cos(a),.82+.44*sin(a),1.05+.42*sin(a)));
+    if(uLightMode==2)L=normalize(vec3(-1.,.23,.26));
+    if(uLightMode==3)L=normalize(vec3(.48,1.,.45));
+    if(uLightMode==1)L=normalize(vec3(-.42,-.36,1.));
+    px=max(2.62/uResolution.x,1.94/uResolution.y)*(uCamMode==1?.4:1.);
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px;
+    if(uCamMode==1)p+=vec2(.08,.09);
+    vec2 off=vec2(.25,-.19)*px;
+    vec3 c=max(vec3(.018),.5*(film(render(p-off))+film(render(p+off))));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-volumes-lib-41-sparse-fog-sun-shaft
 precision highp float;
 precision highp int;
 
@@ -12,7 +13,7 @@ precision highp int;
 //   uTime       : elapsed seconds (seamless 3.0 s loop; hero at t = 1.2)
 //   uOpen       : >= 0.5 switches to the analytical optical-depth view
 //   uLightMode  : 0 = Hero, 1 = Neutral Grayscale (R==G==B), 2 = Grazing, 3 = Backlit
-//   uCamMode    : 0 = Hero framing, 1 = ~2.5x Macro on sunlit Strand 1 wisps
+//   uCamMode    : 0 = Hero framing, 1 = ~3.7x Macro on sunlit Strand 1 wisps
 
 uniform vec2 uResolution;
 uniform float uTime;
@@ -95,25 +96,6 @@ float gradientNoise3(vec3 p) {
     );
 }
 
-float gradFbm3(vec3 p, int octaves) {
-    const mat3 octaveRotation = mat3(
-         0.00,  0.80,  0.60,
-        -0.80,  0.36, -0.48,
-        -0.60, -0.48,  0.64
-    );
-    float sum = 0.0;
-    float amp = 1.0;
-    float norm = 0.0;
-    for (int i = 0; i < 3; i++) {
-        if (i >= octaves) break;
-        sum += amp * gradientNoise3(p);
-        norm += amp;
-        amp *= 0.5;
-        p = 2.02 * (octaveRotation * p) + vec3(17.13, -3.71, 5.29);
-    }
-    return sum / norm;
-}
-
 float noise2(vec2 p) {
     vec2 i = floor(p);
     vec2 f = p - i;
@@ -141,35 +123,36 @@ float fbm2(vec2 p) {
 // Analytical Sparse Fog Density Field (Two Strands + Strictly Empty Gap)
 // ----------------------------------------------------------------------------
 
-float strandEnv(vec3 p, float ang) {
-    float x1 = -1.42 + 0.10 * (p.y - 0.50) + 0.10 * sin(2.2 * p.y + 0.5 + ang);
-    float z1 = -0.04 + 0.11 * sin(1.8 * p.y - 0.4 - ang);
-    float rad1 = 1.0 - smoothstep(0.03, 0.36, length(p.xz - vec2(x1, z1)));
-    float yWin1 = smoothstep(-0.60, -0.25, p.y) * (1.0 - smoothstep(1.05, 1.45, p.y));
 
-    float x2 = 1.42 + 0.10 * (p.y - 0.25) - 0.10 * sin(2.0 * p.y + 0.9 - ang);
-    float z2 = 0.18 + 0.11 * cos(1.9 * p.y + 0.2 + ang);
-    float rad2 = 1.0 - smoothstep(0.03, 0.36, length(p.xz - vec2(x2, z2)));
-    float yWin2 = smoothstep(-0.65, -0.30, p.y) * (1.0 - smoothstep(0.95, 1.35, p.y));
-
-    return max(rad1 * yWin1, rad2 * yWin2);
-}
-
-float fogDensityCore(vec3 p, float ang, int octaves) {
-    if (any(lessThan(p, VOL_MIN)) || any(greaterThan(p, VOL_MAX))) return 0.0;
-    if (abs(p.x) <= 0.82) return 0.0;
-
-    float env = strandEnv(p, ang);
-    if (env <= 0.0) return 0.0;
-
-    vec3 drift = 0.22 * vec3(cos(ang), 0.8 * sin(ang), sin(ang + 1.1));
-    vec3 qa = vec3(p.x * 2.35, p.y * 1.45 - 0.55 * p.x, p.z * 2.35) + drift;
-    float w1 = gradFbm3(qa * 0.78 + vec3(1.7, -2.3, 0.9), 2);
-    float w2 = gradFbm3(qa * 0.78 + vec3(-3.1, 1.4, 2.6), 2);
-    vec3 qWarped = qa + 0.85 * vec3(w1, 0.6 * (w1 - w2), w2);
-    float n = gradFbm3(qWarped * 1.55, octaves);
-    float wisp = smoothstep(0.42, 0.72, 0.5 + 1.18 * n + 0.18 * (env - 0.5));
-    return SIGMA_T_MAX * env * wisp;
+// The vertical coordinate wraps on a circle so eddies travel up through
+// the sampling volume without reversing or crossfading at the loop seam.
+float fogDensityCore(vec3 p,float ang,int octaves){
+    float side=sign(p.x);
+    vec3 q=p-vec3(side*1.42,0.,side*.11+.07);
+    float h=p.y+.6;
+    float windowY=smoothstep(0.,.43,h)*(1.-smoothstep(1.48,1.95,h));
+    float edge=1.-smoothstep(.39,.515,length(q.xz));
+    if(windowY*edge<=0.)return 0.;
+    float a=(4.2+.43*side)*h-ang+side*1.7;
+    vec2 flow=vec2(cos(a),sin(a));
+    vec2 axis=.128*flow+vec2(.059*sin(a*2.+p.y),.052*cos(a*2.-p.y));
+    vec2 r=q.xz-axis;
+    vec3 v=vec3(q.x*3.6+side*8.,flow.x*.89+q.z*1.2,flow.y*.9+q.z*2.9);
+    float w=gradientNoise3(v);
+    float k=gradientNoise3(v.yzx*1.68+1.65*w);
+    r+=vec2(w*.31+k*.12,k*.12-w*.16);
+    float radius=length(r);
+    float scale=.14+.086*h;
+    float env=windowY*edge*(1.-smoothstep(.03,scale*1.55,radius));
+    if(env<=.001)return 0.;
+    float fold=radius+.065*k+.035*w;
+    if(octaves>2){
+        vec3 z=v*3.9+vec3(1.6*k,1.3*w,fold*14.);
+        fold+=.044*gradientNoise3(z)+.018*gradientNoise3(z.yzx*2.45);
+    }
+    float veil=1.-smoothstep(.002,.032,abs(fold-scale*.72));
+    float tendril=1.-smoothstep(.002,.023,abs(fold-scale*.42+.081*w));
+    return SIGMA_T_MAX*env*(.045+1.62*veil+.73*tendril+.18*smoothstep(-.2,.3,w));
 }
 
 float fogDensity(vec3 p, float ang) {
@@ -184,11 +167,6 @@ float fogDensityShadow(vec3 p, float ang) {
 // Stage Geometry SDF (Basalt Chamber + Stepped Oculus Collar + Receiving Pier)
 // ----------------------------------------------------------------------------
 
-float sdBox(vec3 p, vec3 b) {
-    vec3 q = abs(p) - b;
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-}
-
 float sdCylinderRay(vec3 p, vec3 o, vec3 dir, float r) {
     vec3 d = p - o;
     vec3 perp = d - dir * dot(d, dir);
@@ -196,49 +174,20 @@ float sdCylinderRay(vec3 p, vec3 o, vec3 dir, float r) {
 }
 
 vec2 mapStage(vec3 p) {
-    // 1. Basalt flagstone floor at y = -0.94 with conservative relief skip above y = -0.78
-    float dFloor = p.y + 0.94;
-    if (p.y < -0.78) {
-        float floorNoise = 0.036 * (fbm2(p.xz * 0.90) - 0.5);
-        vec2 tile = abs(fract(p.xz * 0.60 + 0.06 * noise2(p.xz * 1.6)) - 0.5);
-        float seam = smoothstep(0.45, 0.50, max(tile.x, tile.y)) * 0.015;
-        dFloor = p.y + 0.94 - floorNoise + seam;
-    }
-    vec2 res = vec2(dFloor, float(MAT_FLOOR));
 
-    // 2. Left carved basalt sun-oculus pier (x = -2.62, outside VOL_MIN.x = -2.4)
-    float wallBox = sdBox(p - vec3(-2.62, 0.45, -0.05), vec3(0.18, 1.65, 1.75)) - 0.04;
-    float oculusCut = sdCylinderRay(p, SHAFT_ANCHOR, SUN_DIR, SHAFT_RADIUS);
-    // Double-stepped beveled stone collar framing the oculus aperture
-    float innerCollar = max(
-        abs(sdCylinderRay(p, SHAFT_ANCHOR, SUN_DIR, SHAFT_RADIUS + 0.04)) - 0.050,
-        abs(p.x + 2.45) - 0.105
-    );
-    float outerCollar = max(
-        abs(sdCylinderRay(p, SHAFT_ANCHOR, SUN_DIR, SHAFT_RADIUS + 0.14)) - 0.060,
-        abs(p.x + 2.47) - 0.080
-    );
-    float dLeft = min(max(wallBox, -oculusCut), min(innerCollar, outerCollar));
+    float f=p.y+.83;
+    float bore=sdCylinderRay(p,SHAFT_ANCHOR,SUN_DIR,SHAFT_RADIUS);
+    float wall=max(abs(p.x+2.54)-.06,-bore);
+    wall=min(wall,max(abs(bore-.065)-.059,abs(p.x+2.45)-.06)-.008);
+    wall=min(wall,max(abs(bore-.178)-.034,abs(p.x+2.47)-.035)-.007);
+    float right=2.48-p.x;
 
-    // 3. Right stepped basalt monolith pier (x = 2.60, outside VOL_MAX.x = 2.4)
-    // Positioned to clearly display the sunlit shaft landing spot and Strand 2 shadow!
-    float rightPier = sdBox(p - vec3(2.60, -0.18, 0.24), vec3(0.18, 0.84, 1.08)) - 0.04;
-    float rightStep = sdBox(p - vec3(2.47, -0.78, 0.24), vec3(0.14, 0.22, 1.24)) - 0.03;
-    float dRight = min(rightPier, rightStep);
-
-    // 4. Low carved basalt gallery parapet at z = -1.78 (open sky above y ~ 0.65)
-    float backWall = sdBox(p - vec3(0.0, -0.18, -1.78), vec3(3.6, 0.78, 0.20)) - 0.04;
-    float coping = sdBox(p - vec3(0.0, 0.64, -1.76), vec3(3.6, 0.06, 0.24)) - 0.02;
-    backWall = min(backWall, coping);
-    if (p.z < -1.45) {
-        backWall += smoothstep(0.46, 0.50, abs(fract(p.y * 1.1) - 0.5)) * 0.014;
-    }
-
-    float dStone = min(min(dLeft, dRight), backWall);
-    if (dStone < res.x) {
-        res = vec2(dStone, float(MAT_STONE));
-    }
-    return res;
+    float rear=p.z+2.76;
+    float bay=abs(mod(p.x+.73,1.46)-.73);
+    float pillar=max(bay-.19,p.z+2.14)-.018;
+    float foot=max(max(bay-.29,p.z+2.04),p.y+.56)-.02;
+    float stone=min(min(wall,right),min(rear,min(pillar,foot)));
+    return f<stone?vec2(f,0.):vec2(stone,1.);
 }
 
 vec3 calcNormal(vec3 p, float eps) {
@@ -252,7 +201,7 @@ vec3 calcNormal(vec3 p, float eps) {
 }
 
 vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
-    vec3 invD = 1.0 / mix(rd, sign(rd) * 1e-6 + vec3(1e-6), lessThan(abs(rd), vec3(1e-6)));
+    vec3 invD = 1.0 / mix(rd, mix(vec3(-1e-6),vec3(1e-6),greaterThanEqual(rd,vec3(0))), lessThan(abs(rd), vec3(1e-6)));
     vec3 t0 = (bMin - ro) * invD;
     vec3 t1 = (bMax - ro) * invD;
     vec3 tSmall = min(t0, t1);
@@ -296,8 +245,8 @@ LightRig getLightRig(int mode) {
         L.shaftActive = 1.0;
     } else {
         L.keyDir = SUN_DIR;
-        L.keyCol = vec3(5.0, 3.45, 1.80);
-        L.ambCool = vec3(0.075, 0.115, 0.195);
+        L.keyCol = vec3(5.0, 2.8, 1.19);
+        L.ambCool = vec3(0.063, 0.124, 0.164);
         L.ambWarm = vec3(0.18, 0.125, 0.07);
         L.shaftActive = 1.0;
     }
@@ -307,12 +256,10 @@ LightRig getLightRig(int mode) {
 float sunShaftMask(vec3 p, float ang) {
     vec3 d = p - SHAFT_ANCHOR;
     float along = dot(d, -SUN_DIR);
-    float behindWall = smoothstep(-1.38, -1.02, along);
-    vec3 perp = d - SUN_DIR * dot(d, SUN_DIR);
-    float r = length(perp);
-    float shimmer = 1.0 + 0.03 * sin(ang + 3.2 * p.y - 2.1 * p.z);
-    float radial = 1.0 - smoothstep(SHAFT_RADIUS * 0.56, SHAFT_RADIUS * 1.05, r * shimmer);
-    return behindWall * radial;
+
+    float r=length(d-SUN_DIR*dot(d,SUN_DIR));
+    float penumbra=.012+.012*max(0.,along+1.);
+    return 1.-smoothstep(SHAFT_RADIUS-penumbra,SHAFT_RADIUS+penumbra,r);
 }
 
 float phaseHG(float mu, float g) {
@@ -375,9 +322,9 @@ float marchSolidVolShadow(vec3 p, vec3 lDir, float ang) {
     float tEnd   = box.y;
     if (tStart >= tEnd) return 1.0;
 
-    float ds = (tEnd - tStart) / 16.0;
+    float ds = (tEnd - tStart) / 64.0;
     float tau = 0.0;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 64; i++) {
         vec3 q = p + lDir * (tStart + (float(i) + 0.5) * ds);
         if (abs(q.x) <= 0.82) continue;
         tau += fogDensityShadow(q, ang) * ds;
@@ -389,63 +336,35 @@ float marchSolidVolShadow(vec3 p, vec3 lDir, float ang) {
 // Surface & Background Shading
 // ----------------------------------------------------------------------------
 
-vec3 evalSky(vec3 rd, LightRig L) {
-    float h = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 sky = mix(vec3(0.022, 0.030, 0.048), vec3(0.045, 0.065, 0.100), smoothstep(0.35, 0.88, h));
-    float mu = max(dot(rd, L.keyDir), 0.0);
-    float halo = pow(mu, 6.0) * 0.11 + pow(mu, 28.0) * 0.18;
-    sky += L.keyCol * halo * 0.075;
-    return sky;
-}
-
 vec3 shadeSolid(vec3 p, vec3 n, vec3 rd, int matId, LightRig L, vec3 bgCol, float ang) {
-    vec3 v = -rd;
-    float distCam = length(p);
-    float detailFade = smoothstep(5.8, 1.8, distCam);
 
-    // Analytic surface normal micro-bump
-    float b0 = fbm2(p.xz * 3.8 + p.xy * 2.4);
-    float bx = fbm2((p.xz + vec2(0.02, 0.0)) * 3.8 + (p.xy + vec2(0.02, 0.0)) * 2.4);
-    float bz = fbm2((p.xz + vec2(0.0, 0.02)) * 3.8 + (p.xy + vec2(0.0, 0.02)) * 2.4);
-    n = normalize(n + vec3(b0 - bx, 0.0, b0 - bz) * 1.45 * detailFade);
-
-    float NoL = max(dot(n, L.keyDir), 0.0);
-    float f = fbm2(p.xz * 2.0 + vec2(p.y * 1.5, -p.y * 1.1));
-    float micro = mix(0.5, noise2(p.xz * 8.5 + p.y * 6.5), detailFade);
-
-    vec3 baseCol = (matId == MAT_FLOOR)
-        ? mix(vec3(0.068, 0.074, 0.088), vec3(0.148, 0.155, 0.170), f) * (0.86 + 0.26 * micro)
-        : mix(vec3(0.075, 0.082, 0.096), vec3(0.155, 0.162, 0.178), f) * (0.88 + 0.24 * micro);
-
-    float rough = (matId == MAT_FLOOR) ? mix(0.36, 0.74, f) : 0.70;
-
-    float shaft = mix(1.0, sunShaftMask(p, ang), L.shaftActive);
-    float solidSh = calcSolidShadow(p + n * 0.016, L.keyDir);
-    float volSh = (shaft * solidSh * NoL > 0.005) ? marchSolidVolShadow(p, L.keyDir, ang) : 1.0;
-
-    vec3 hVec = normalize(L.keyDir + v);
-    float NoH = max(dot(n, hVec), 0.0);
-    float shininess = mix(34.0, 10.0, rough);
-    float spec = pow(NoH, shininess) * (0.04 + 0.14 * (1.0 - rough)) * detailFade;
-
-    float ao = clamp(0.42 + 0.58 * n.y, 0.25, 1.0);
-    vec3 hemi = mix(L.ambCool * 0.44, L.ambCool * 1.22, 0.5 + 0.5 * n.y) * baseCol * ao;
-    vec3 direct = (baseCol / PI + vec3(spec)) * L.keyCol * NoL * solidSh * volSh * shaft;
-
-    // Sculpted rim catch-light along inner and outer stone oculus bevels
-    vec3 col = hemi + direct;
-    if (matId == MAT_STONE && p.x < -2.1) {
-        float cylDist = sdCylinderRay(p, SHAFT_ANCHOR, SUN_DIR, SHAFT_RADIUS);
-        float innerCatch = exp(-abs(cylDist) * 14.0) * 0.24;
-        float outerCatch = exp(-abs(cylDist - 0.12) * 18.0) * 0.10;
-        float angleMod = 0.60 + 0.40 * clamp(dot(n, normalize(vec3(0.4, 0.6, 0.6))), 0.0, 1.0);
-        col += L.keyCol * (innerCatch + outerCatch) * angleMod * (0.25 + 0.75 * L.shaftActive);
+    bool floorHit=matId==0;
+    vec2 q=floorHit?p.xz:(abs(n.x)>.5?p.zy:p.xy);
+    float bore=sdCylinderRay(p,SHAFT_ANCHOR,SUN_DIR,SHAFT_RADIUS);
+    float grain=fbm2(q*7.1)+.34*fbm2(q*51.);
+    float pits=noise2(q*143.);
+    vec2 grid=q*vec2(.87,1.72);
+    grid.x+=floor(grid.y)*.5;
+    vec2 seam=abs(fract(grid+.003*grain)-.5);
+    float joint=smoothstep(.479,.501,max(seam.x,seam.y)+.022*(pits-.5));
+    if(p.x< -2.35 && bore<.23)joint=0.;
+    float stone=clamp(1.6*grain-.44+.48*pits,.16,1.65)*(1.-.74*joint);
+    float sideAO=smoothstep(.0,.63,2.48-abs(p.x));
+    float ao=(.22+.78*smoothstep(-.83,-.38,p.y+float(floorHit)))*(.36+.64*smoothstep(-2.76,-1.65,p.z));
+    if(floorHit)ao*=.28+.72*sideAO;
+    vec3 col=vec3(.011,.022,.034)*stone*ao*(.75+.25*n.y);
+    col*=.37+.63*smoothstep(-2.8,-.3,p.z);
+    float mask=mix(.055,sunShaftMask(p,ang),L.shaftActive);
+    float diff=max(dot(n,L.keyDir),0.);
+    if(mask*diff>.001){
+        float tr=marchSolidVolShadow(p,L.keyDir,ang);
+        if(L.shaftActive<.5)tr*=calcSolidShadow(p+.009*n,L.keyDir);
+        col+=L.keyCol*.195*stone*mask*diff*tr;
+    }
+    if(p.x< -2.32){
+        col+=L.keyCol*stone*(.56*exp(-24.*abs(bore))+.033*exp(-4.*abs(bore)))*(.2+.8*L.shaftActive);
     }
 
-    if (matId == MAT_FLOOR) {
-        float dist = length(p.xz - vec2(0.0, 0.15));
-        col = mix(col, bgCol, smoothstep(2.8, 7.2, dist));
-    }
     return col;
 }
 
@@ -456,12 +375,12 @@ vec3 shadeSolid(vec3 p, vec3 n, vec3 rd, int matId, LightRig L, vec3 bgCol, floa
 void marchStrandBox(vec3 ro, vec3 rd, float tStart, float tEnd, LightRig L, float ang,
                     float phaseWeight, inout vec3 outScatter, inout float outTrans) {
     if (tStart >= tEnd || outTrans < 0.018) return;
-    int steps = (uCamMode == 1) ? 64 : 42;
+    int steps = (uCamMode == 1) ? 208 : 116;
     float ds = (tEnd - tStart) / float(steps);
     float ridgeDelta = (uCamMode == 1) ? 0.028 : 0.050;
     float ridgeGain = (uCamMode == 1) ? 0.22 : 0.16;
 
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < 208; i++) {
         if (i >= steps || outTrans < 0.018) break;
         float t = tStart + (float(i) + 0.5) * ds;
         vec3 p = ro + rd * t;
@@ -479,7 +398,7 @@ void marchStrandBox(vec3 ro, vec3 rd, float tStart, float tEnd, LightRig L, floa
         float ridgeSlope = clamp((sigma - dLight) * ridgeGain + 0.56, 0.30, 1.48);
 
         float skyFill = 0.36 + 0.64 * clamp((p.y - VOL_MIN.y) / (VOL_MAX.y - VOL_MIN.y), 0.0, 1.0);
-        vec3 direct = L.keyCol * shaft * (T_direct + T_multi) * powder * ridgeSlope * phaseWeight * 0.42;
+        vec3 direct = (L.shaftActive>.5?1.:.48)*L.keyCol * shaft * (T_direct + T_multi) * powder * ridgeSlope * phaseWeight * .81;
         vec3 ambient = L.ambCool * (1.22 * skyFill) + L.ambWarm * 0.18 * (1.0 - skyFill);
 
         vec3 fogAlbedo = vec3(0.84, 0.86, 0.90);
@@ -491,11 +410,11 @@ void marchStrandBox(vec3 ro, vec3 rd, float tStart, float tEnd, LightRig L, floa
     }
 }
 
-// 4-substep chord + 12-step upstream Strand-1 density trace for razor-sharp god-ray streaks
+// 12-substep chord + 16-step upstream Strand-1 density trace for razor-sharp god-ray streaks
 vec3 evalShaftAirChord(vec3 ro, vec3 rd, float tMax, LightRig L, float ang, float phaseWeight) {
     if (L.shaftActive < 0.5 || uCamMode == 1) return vec3(0.0);
 
-    vec2 volSpan = intersectBox(ro, rd, VOL_MIN, VOL_MAX);
+    vec2 volSpan = intersectBox(ro, rd, vec3(-2.48,-.83,-1.2),vec3(2.48,1.6,1.2));
     float v0 = max(0.0, volSpan.x);
     float v1 = min(volSpan.y, tMax);
     if (v0 >= v1) return vec3(0.0);
@@ -504,7 +423,7 @@ vec3 evalShaftAirChord(vec3 ro, vec3 rd, float tMax, LightRig L, float ang, floa
     vec3 ocP = oc - SUN_DIR * dot(oc, SUN_DIR);
     vec3 rdP = rd - SUN_DIR * dot(rd, SUN_DIR);
     float a = dot(rdP, rdP);
-    float R = SHAFT_RADIUS * 1.05;
+    float R = SHAFT_RADIUS * 1.12;
     if (a < 1e-6) return vec3(0.0);
 
     float b = dot(ocP, rdP);
@@ -517,28 +436,37 @@ vec3 evalShaftAirChord(vec3 ro, vec3 rd, float tMax, LightRig L, float ang, floa
     float t1 = min(v1, (-b + sq) / a);
     if (t0 >= t1) return vec3(0.0);
 
-    float dsChord = (t1 - t0) / 4.0;
+    float dsChord = (t1 - t0) / 12.0;
     vec3 accum = vec3(0.0);
-    for (int s = 0; s < 4; s++) {
+    for (int s = 0; s < 12; s++) {
         vec3 pSub = ro + rd * (t0 + (float(s) + 0.5) * dsChord);
         float shaft = sunShaftMask(pSub, ang);
         if (shaft <= 0.01) continue;
 
         float tauUp = 0.0;
-        if (pSub.x > -1.86) {
-            float tx0 = (-0.92 - pSub.x) / SUN_DIR.x;
-            float tx1 = (-1.86 - pSub.x) / SUN_DIR.x;
+        if (pSub.x > -2.02) {
+            float tx0 = (-0.82 - pSub.x) / SUN_DIR.x;
+            float tx1 = (-2.02 - pSub.x) / SUN_DIR.x;
             float lo = max(0.0, min(tx0, tx1));
             float hi = max(tx0, tx1);
             if (hi > lo) {
-                float ds = (hi - lo) / 12.0;
-                for (int k = 0; k < 12; k++) {
+                float ds = (hi - lo) / 16.0;
+                for (int k = 0; k < 16; k++) {
                     tauUp += fogDensity(pSub + SUN_DIR * (lo + (float(k) + 0.5) * ds), ang) * ds;
                 }
             }
         }
-        float rayVis = exp(-tauUp * 1.95) * shaft;
-        accum += L.keyCol * rayVis * (0.032 * phaseWeight * dsChord);
+        float rayVis = exp(-tauUp * 1.46) * shaft;
+        if(pSub.x>.82) {
+            float extent=min(1.2,pSub.x-.82);
+            float secondTau=0.;
+            for(int j=0;j<9;j++){
+                float t=(max(0.,pSub.x-2.02)+extent*(float(j)+.5)/9.)/(-SUN_DIR.x);
+                secondTau+=fogDensityShadow(pSub+t*SUN_DIR,ang);
+            }
+            rayVis*=exp(-secondTau*extent/(-9.*SUN_DIR.x));
+        }
+        accum += L.keyCol * rayVis * (0.061 * phaseWeight * dsChord);
     }
     return accum;
 }
@@ -640,6 +568,42 @@ vec3 acesToneMap(vec3 x) {
 // Main
 // ----------------------------------------------------------------------------
 
+
+// Exact slab tests avoid grazing-ray exhaustion along the masonry.
+float traceRoom(vec3 ro,vec3 rd){
+    float t=14.;
+    if(rd.y<0.)t=min(t,(-.83-ro.y)/rd.y);
+    if(rd.x>0.)t=min(t,(2.48-ro.x)/rd.x);
+    if(rd.z<0.)t=min(t,(-2.76-ro.z)/rd.z);
+    for(int i=-1;i<=1;i++){
+        vec3 r=ro-vec3(float(i)*1.46,0,0);
+        vec2 b=intersectBox(r,rd,vec3(-.208,-1.,-2.76),vec3(.208,10.,-2.122));
+        if(b.y>b.x && b.x>0.) t=min(t,b.x);
+        b=intersectBox(r,rd,vec3(-.31,-1.,-2.76),vec3(.31,-.54,-2.02));
+        if(b.y>b.x && b.x>0.) t=min(t,b.x);
+    }
+    if(rd.x<0.){
+        // Intersection of each finite collar slab with a cylindrical shell.
+        vec3 o=ro-SHAFT_ANCHOR;
+        vec3 v=rd-SUN_DIR*dot(rd,SUN_DIR);
+        o-=SUN_DIR*dot(o,SUN_DIR);
+        float A=max(dot(v,v),1e-9), B=dot(v,o), C=dot(o,o);
+        for(int j=0;j<3;j++){
+            vec4 shell=j==0?vec4(-2.48,-2.6,.52,20.):
+                       (j==1?vec4(-2.382,-2.518,.518,.652):vec4(-2.428,-2.512,.657,.739));
+            float outer=B*B-A*(C-shell.w*shell.w);
+            if(outer<0.)continue;
+            float first=max((shell.x-ro.x)/rd.x,(-B-sqrt(outer))/A);
+            float last=min((shell.y-ro.x)/rd.x,(-B+sqrt(outer))/A);
+            float inner=B*B-A*(C-shell.z*shell.z);
+            if(inner>0. && abs(A*first+B)<sqrt(inner))first=(-B+sqrt(inner))/A;
+            if(first<=last && first>0.)t=min(t,first);
+        }
+    }
+    if(ro.x+t*rd.x< -2.604)return 14.;
+    return t;
+}
+
 void main() {
     vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
 
@@ -649,15 +613,15 @@ void main() {
     vec3 ro, ta;
     float fl;
     if (uCamMode == 1) {
-        // ~2.6x macro close-up on Strand 1 sunlit wisps & perforations, cleanly outside VOL_MAX.z = 1.2 and free of oculus glare
+        // ~3.7x macro close-up on Strand 1 sunlit wisps & perforations, cleanly outside VOL_MAX.z = 1.2 and free of oculus glare
         ta = vec3(-1.34, 0.54, -0.02);
         ro = vec3(-1.62, 0.52, 2.04);
-        fl = 2.18;
+        fl = 1.72;
     } else {
         // Hero framing showing stone oculus pier, Strand 1, long empty gap, Strand 2, and receiving pier
-        ta = vec3(0.04, 0.20, -0.02);
-        ro = vec3(0.10, 0.36, 5.56);
-        fl = 1.48;
+        ta = vec3(0.04, 0.36, -0.02);
+        ro = vec3(0.10, 0.48, 5.56);
+        fl = 1.26;
     }
 
     vec3 ww = normalize(ta - ro);
@@ -667,31 +631,10 @@ void main() {
 
     LightRig L = getLightRig(uLightMode);
 
-    // 1. Solid stage raymarch
-    float tSolid = 14.0;
-    int hitMat = MAT_FLOOR;
-    bool hit = false;
-    float tRay = 0.05;
-    for (int i = 0; i < 96; i++) {
-        vec3 p = ro + rd * tRay;
-        vec2 h = mapStage(p);
-        float thresh = 0.0008 * max(1.0, tRay * 0.4);
-        if (h.x < thresh) {
-            float lo = max(0.0, tRay - max(abs(h.x), 0.01));
-            float hi = tRay;
-            for (int k = 0; k < 4; k++) {
-                float mid = 0.5 * (lo + hi);
-                if (mapStage(ro + rd * mid).x < 0.0) hi = mid;
-                else lo = mid;
-            }
-            tSolid = 0.5 * (lo + hi);
-            hitMat = int(h.y + 0.5);
-            hit = true;
-            break;
-        }
-        tRay += max(h.x * 0.55, 0.0003);
-        if (tRay > 14.0) break;
-    }
+
+    float tSolid=traceRoom(ro,rd);
+    bool hit=tSolid<14.;
+    int hitMat=rd.y<0. && tSolid==(-.83-ro.y)/rd.y?0:1;
 
     // 2. Optical-depth diagnostic toggle (uOpen >= 0.5)
     if (uOpen >= 0.5) {
@@ -706,13 +649,26 @@ void main() {
     }
 
     // 3. Shade solid surface or sky
-    vec3 bgCol = evalSky(rd, L);
+    vec3 bgCol = L.keyCol*mix(.047,1.15,L.shaftActive);
     vec3 sceneCol = bgCol;
     if (hit) {
         vec3 p = ro + rd * tSolid;
         float eps = (hitMat == MAT_FLOOR) ? 0.0025 : 0.0014;
-        vec3 n = calcNormal(p, eps);
+        vec3 n = hitMat==0?vec3(0,1,0):calcNormal(p, eps);
         sceneCol = shadeSolid(p, n, rd, hitMat, L, bgCol, ang);
+        if(hitMat==0){
+            vec2 w=p.xz*vec2(3.,19.);
+            float slope=.68*(fbm2(w)-.47)+.086*sin(w.y+.51*w.x-ang)+.043*sin(1.74*w.y-w.x-2.*ang);
+            vec3 reflectDir=reflect(rd,normalize(vec3(.009*(noise2(w)-.5),1.,.114*slope)));
+            vec3 start=p+vec3(0,.002,0); start.x=clamp(start.x,-2.4799,2.4799);
+            float t=traceRoom(start,reflectDir);
+            vec3 endPt=start+t*reflectDir;
+            vec3 reflected=t>=14.?bgCol:shadeSolid(endPt,calcNormal(endPt,.0014),reflectDir,1,L,bgCol,ang);
+            vec3 mist; float tr;
+            marchFog(start,reflectDir,t,L,ang,mist,tr);
+            float fresnel=.021+.979*pow(max(0.,1.+rd.y),5.);
+            sceneCol=sceneCol*.28+(mist+tr*reflected)*fresnel*.79;
+        }
     }
 
     // 4. Raymarch sparse volumetric fog strands
@@ -721,6 +677,9 @@ void main() {
     marchFog(ro, rd, tSolid, L, ang, fogLight, fogTrans);
 
     vec3 col = sceneCol * fogTrans + fogLight;
+    vec3 toHole=SHAFT_ANCHOR+SUN_DIR*1.1-ro;
+    float halo=length(toHole-rd*dot(toHole,rd));
+    col+=L.keyCol*.085*exp(-2.6*halo)*L.shaftActive;
 
     // 5. ACES filmic tonemapping + dark-floor calibration + sRGB gamma
     col = acesToneMap(col * 0.96);

@@ -1,4 +1,5 @@
 #version 300 es
+// Credits: https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-terrain-lib-50-krummholz-flag-treeline
 // Credits: Hash functions adapted from David Hoskins, Hash without Sine (MIT).
 // ACES fitted transform by Stephen Hill, published in Baking Lab (MIT).
 // Topographic wind-exposure treeline krummholz, flag-crown procedural proxy instancing,
@@ -80,14 +81,14 @@ float alpineMassif(vec2 p) {
   return acc;
 }
 
-// Prevailing west-southwest katabatic gale sweeping across the saddle from left to right.
-const vec2 WIND_DIR  = vec2(0.9285, 0.3714);
-const vec2 WIND_PERP = vec2(-0.3714, 0.9285);
+// Prevailing west-southwest gale sweeping across the saddle from left to right.
+const vec2 WIND_DIR  = vec2(0.9798, 0.2);
+const vec2 WIND_PERP = vec2(-0.2, 0.9798);
 
 const float UNIT = 5.0;
 const float FAR = 920.0;
 const float SLOPE = 4.2;
-const float HAZE = 720.0;
+const float HAZE = 485.0;
 const float CELL = 5.8;
 
 // Camera presets (EYE/LOOK Y are offsets above terrain height when uEye==uTarget)
@@ -95,14 +96,14 @@ const float CELL = 5.8;
 // prostrate krummholz mats -> iconic wind-pruned flag trees with tattered downwind banners on the
 // saddle lip -> continuous descent into taller upright sheltered Engelmann spruce on the right flank ->
 // crisp high-contrast glaciated alpine peaks behind.
-const vec3 EYE     = vec3(-16.0, 6.2, -29.5);
-const vec3 LOOK    = vec3(20.5, 0.2, 35.0);
-const vec3 CLOSE   = vec3(-11.5, 2.7, -4.5);
-const vec3 CLOOK   = vec3(-0.6, 2.1, 11.5);
+const vec3 EYE     = vec3(-2.45, 2.18, -4.05);
+const vec3 LOOK    = vec3(0.27, 2.80, 9.0);
+const vec3 CLOSE   = vec3(-1.3, 2.15, -0.36);
+const vec3 CLOOK   = vec3(-1.75, 3.15, 9.0);
 const vec3 REVERSE = vec3(46.0, 16.5, 58.0);
 const vec3 RLOOK   = vec3(-12.0, 5.2, 4.0);
 // Crisp late-afternoon alpine cross-light raking from front-right across the granite & flag crowns
-const vec3 SUN_DEF = vec3(0.72, 0.35, -0.60);
+const vec3 SUN_DEF = vec3(0.91, 0.44, -0.18);
 
 // Domain-warped fractured alpine granite ledges, tabular exfoliation slabs & bedded bedrock ribs
 float graniteLedges(vec2 p) {
@@ -128,18 +129,32 @@ float graniteOutcropMask(vec2 p) {
 // Alpine mountain saddle (col) with windward rocky crest on left, curved col across center,
 // sheltered leeward basin dropping steadily to the right, and a broad connected glaciated massif behind
 // with subordinate buttress spurs, intervening cirque drainages, and sweeping saddles (zero narrow spikes!).
+// Joint sets transect a sloping bench. Eroded edges collect drift.
+float slab(vec2 p){
+ vec2 q=R*p+.13*(fb3(p*3.6)-.5);
+ vec2 f=q*vec2(.42,.79);
+ float a=n(f+1.7);
+ float b=n(R*f*vec2(1.7,1.1)-.64);
+ float block=min(abs(a-.44),abs(b-.54));
+ float cracks=min(block,.53*abs(n(p*1.48)-.49)+.15*n(p*.88));
+ float shelf=.22+.37*n(q*.96)+.08*ridge(q*3.);
+ float fill=.08+.26*fb3(p*vec2(.47,.99));
+ return max(fill,min(shelf,cracks*4.6+.012))+.065*ridge(q*5.2);
+}
 float height(vec2 p) {
   float crestZ = 10.0 + 11.0 * sin(p.x * 0.024) - 0.10 * p.x;
   float dz = p.y - crestZ;
 
   float colArch = 20.5 * exp(-sq(dz / 58.0));
-  float leftCrag = 32.0 * band(-14.0, -72.0, p.x) * (0.58 + 0.42 * exp(-sq((dz - 8.0) / 76.0)));
+  float leftCrag = 32.0 * (1.-band(-72.,-14.,p.x)) * (0.58 + 0.42 * exp(-sq((dz - 8.0) / 76.0)));
   float leeBasin = -18.0 * band(3.0, 48.0, p.x) * (1.0 - 0.62 * band(85.0, 175.0, p.y));
   float farRightFlank = 22.0 * band(95.0, 215.0, p.x) * band(15.0, 120.0, p.y);
 
   // Broad intervening glacial trough valley separating our foreground saddle from the distant massif
   float trough = -13.0 * exp(-sq((p.y - 122.0) / 56.0)) * band(-90.0, 60.0, p.x);
 
+  float massif=0.;
+  if(p.y>100.){
   // Broad connected distant alpine granite massif (z > 165m):
   // Continuous undulating divide ridge with broad shoulders, wide high col (x ~ -15..+35),
   // subordinate descending buttress ridges, and carved U-shaped cirque drainages — realistic ~30-40 deg flanks!
@@ -159,12 +174,17 @@ float height(vec2 p) {
       20.0 * ridge(mp * vec2(0.0095, 0.0085) + vec2(-1.4, 3.2)));
   // Gentle U-shaped glacial cirque bowl carved into the central massif saddle
   float cirqueDrain = -16.0 * exp(-sq((mp.x - 12.0) / 72.0) - sq((mp.y - 285.0) / 78.0));
-  float massif = rangeEnvelope * 42.0 + westShoulder + eastShoulder + farRange + spurs + cirqueDrain;
+  float spur=mp.x-.27*(mp.y-330.);
+  float ribs=alpineMassif(vec2(spur*.026,mp.y*.009)+1.7);
+  float horn=47.*exp(-abs(spur-158.)/56.-abs(mp.y-340.)/78.);
+  massif=band(100.,172.,p.y)*(.48*westShoulder + .57*eastShoulder + farRange + .68*spurs + cirqueDrain +
+     rangeEnvelope*(32.+(ribs-.48)*49.+10.*ridge(mp*.064)+2.65*ridge(mp*.151))+horn)*(1.-.44*exp(-sq((mp.x-13.)/108.)));
 
+  }
   float macroRelief = 4.6 * fb(p * 0.019 + vec2(3.1, -1.7)) +
                       1.8 * alpineMassif(p * vec2(0.030, 0.024) + vec2(1.2, 2.7));
   float rockZone = band(15.0, 27.0, 7.5 + colArch + leftCrag + leeBasin) * (1.0 - band(105.0, 155.0, p.y));
-  float ledges = rockZone * (1.85 * graniteLedges(p) + 0.45 * fb(p * 0.55) + 0.52 * graniteOutcropMask(p));
+  float ledges = rockZone * (.82*fb3(p*.32)+.13*ridge(p*.74)+.74*slab(p)+.034*n(p*5.7)+.018*n(R*p*12.));
 
   return 7.5 + colArch + leftCrag + leeBasin + farRightFlank + trough + massif + macroRelief + ledges;
 }
@@ -218,10 +238,10 @@ TreeSpec evalTreeCell(vec2 id) {
   vec2 root = (id + 0.16 + 0.68 * rnd) * CELL;
 
   // Keep camera lanes cleanly open (hero, close, reverse) and avoid cropping a tree right next to EYE
-  float camClear = band(12.5, 18.5, length(root - EYE.xz)) *
-                   band(4.2, 7.5, length(root - CLOSE.xz)) *
+  float camClear = band(3.5, 6.5, length(root - EYE.xz)) *
+                   band(2.5, 4.5, length(root - CLOSE.xz)) *
                    band(7.5, 13.0, length(root - REVERSE.xz));
-  if (camClear < 0.15) return s;
+  if (camClear < 0.15 || (root.y>11.7 && root.y<28. && root.x<4. && root.x>-9.)) return s;
 
   // Deterministic museum hero placements on the foreground/saddle lip:
   // (-2,-2) & (-2,-1): foreground prostrate krummholz layering mats hugging the wind-scoured granite lip
@@ -237,10 +257,10 @@ TreeSpec evalTreeCell(vec2 id) {
   }
 
   if (id == vec2(-2.0, -2.0)) { root = (id + vec2(0.45, 0.58)) * CELL; seed = 0.80; }
-  if (id == vec2(-2.0, -1.0)) { root = (id + vec2(0.42, 0.48)) * CELL; seed = 0.66; }
+  if (id == vec2(-2.0, -1.0)) { root = (id + vec2(0.16, 0.48)) * CELL; seed = 0.66; }
   if (id == vec2(-1.0,  1.0)) { root = (id + vec2(0.42, 0.55)) * CELL; seed = 0.84; }
-  if (id == vec2( 0.0,  2.0)) { root = (id + vec2(0.48, 0.58)) * CELL; seed = 0.62; }
-  if (id == vec2( 1.0,  1.0)) { root = (id + vec2(0.54, 0.44)) * CELL; seed = 0.73; }
+  if (id == vec2( 0.0,  2.0)) { root = (id + vec2(0.69, 0.82)) * CELL; seed = 0.16; }
+  if (id == vec2( 1.0,  1.0)) { root = (id + vec2(0.84, 0.87)) * CELL; seed = 0.29; }
 
   float h0;
   vec2 grad;
@@ -271,8 +291,11 @@ TreeSpec evalTreeCell(vec2 id) {
   float hSpruce = 11.0 + 7.5 * sq(seed);
   float hFlag   = 3.8 + 3.4 * seed;
   float hMat    = 0.85 + 0.90 * seed;
-  float treeH   = mix(mix(hSpruce, hFlag, flagF), hMat, prost);
-  float treeW   = mix(mix(2.2 + 1.1 * seed, 2.5 + 1.15 * seed, flagF), 2.4 + 1.25 * seed, prost);
+  float pocket=fb3(root*vec2(.065,.14)+3.8);
+  float damage=band(.33,.66,pocket+.25*(seed-.5))*flagF;
+  float treeH = mix(mix(hSpruce,hFlag,flagF),hMat,prost);
+  if(id!=vec2(-1,1)) treeH*=mix(.69,1.09,hash(id+23.45))*(1.-damage*.34);
+  float treeW   = mix(mix(2.2 + 1.1 * seed, 1.68 + .74 * seed, flagF), 2.4 + 1.25 * seed, prost);
 
   s.root = root;
   s.baseH = h0;
@@ -281,7 +304,7 @@ TreeSpec evalTreeCell(vec2 id) {
   s.width = treeW;
   s.flagFactor = flagF;
   s.prostrate = prost;
-  s.lean = mix(0.03, 0.38, flagF) + 0.28 * prost;
+  s.lean = mix(0.03, 0.12+.20*damage+.095*seed, flagF) + 0.28 * prost;
   s.seed = seed;
   s.slopeGrad = grad;
   s.valid = true;
@@ -344,9 +367,30 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, float ex, out float snowAmt) {
   float leeHollow = (1.0 - band(0.25, 0.68, ex)) * band(0.68, 0.90, N.y);
   float localPatch = band(0.64, 0.84, fb(q * vec2(0.05, 0.08) + vec2(3.3, 1.2)) + 0.18 * leeHollow) *
                      band(22.0, 35.0, y) * band(0.62, 0.86, N.y);
-  float alpineSnow = band(48.0, 86.0, y) * band(0.58, 0.84, N.y + 0.18 * (macro - 0.5));
+  float apron=fb3(vec2(q.x-.33*q.y,q.y)*vec2(.122,.041));
+  float alpineSnow=band(45.,86.,y+24.*(apron-.5))*band(.54,.82,N.y+.26*(macro-.5)-.19*N.x+.29*(apron-.5));
   snowAmt = sat(max(localPatch * 0.82, alpineSnow));
 
+  if(px<.10){
+    vec2 face=q+p.y*vec2(.43,-.82);
+    vec3 wt=pow(abs(N),vec3(3.));
+    wt/=dot(wt,vec3(1.));
+    float feldspar=dot(wt,vec3(fb3(p.yz*26.),fb3(q*26.),fb3(p.xy*26.)));
+    float plates=dot(wt,vec3(fb3(p.yz*6.),fb3(q*6.),fb3(p.xy*6.)));
+    float crystals=feldspar;
+    float weather=.32*fb3(face*4.4+crystals*.75)+.68*plates;
+    float oxide=band(.42,.55,weather+.06*lichen);
+    float joint=slab(q);
+    vec3 stone=mix(vec3(.108,.101,.094),vec3(.28,.26,.24),oxide)*(.55+crystals);
+    stone=mix(stone,vec3(.36,.39,.084),lichen*band(.53,.61,weather)*.78);
+    col=mix(col,stone,band(-.12,.3,joint)*.94);
+    float drift=.61-joint+.41*fb3(q*vec2(.56,1.23))+.19*N.x+.14*(weather-.5);
+    snowAmt=max(snowAmt,band(.48,.56,drift)*band(.53,.85,N.y)*band(23.,29.,y));
+    float seam=abs(fb3(face*vec2(1.8,4.5))-.44);
+    col=mix(col,stone*(.86+.45*weather),1.-band(.44,.87,N.y));
+    col*=(.47+.81*weather+.92*(crystals-.38))*(.63+.37*band(.004,.045,seam));
+    snowAmt*=band(.42,.82,N.y);
+  }
   float sastrugi = n(vec2(dot(q, WIND_DIR) * 0.35, dot(q, WIND_PERP) * 1.15));
   vec3 snowCol = mix(vec3(0.74, 0.81, 0.90), vec3(0.95, 0.97, 1.0), 0.35 + 0.65 * sastrugi);
   col = mix(col, snowCol, snowAmt);
@@ -354,12 +398,16 @@ vec3 terrainMaterial(vec3 p, vec3 N, float px, float ex, out float snowAmt) {
 }
 
 // High alpine sky with thin wind-sculpted lenticular / cirrus mountain-wave clouds.
+float cloudDeck(vec2 q){
+  q+=vec2(.42,.27)*(fb(q*2.1)-.5);
+  return .55*fb(q)+.26*fb(q*3.2+8.)+.13*fb3(q*10.)+.06*fb3(q*24.);
+}
 vec3 sky(vec3 v, vec3 sun, int lightMode, float phase) {
   float y = max(0.001, v.y);
   float s = max(dot(v, sun), 0.0);
 
-  vec3 zenith  = vec3(0.048, 0.145, 0.37);
-  vec3 horizon = vec3(0.68, 0.77, 0.85);
+  vec3 zenith  = vec3(0.012, 0.108, 0.246);
+  vec3 horizon = vec3(1.45, 1.68, 1.79);
   vec3 sunGlow = vec3(0.68, 0.42, 0.20);
 
   if (lightMode == 1) {
@@ -376,22 +424,24 @@ vec3 sky(vec3 v, vec3 sun, int lightMode, float phase) {
     sunGlow = vec3(1.05, 0.54, 0.22);
   }
 
-  vec3 c = mix(horizon, zenith, pow(sat(y), 0.46));
+  vec3 c = mix(horizon, zenith, pow(sat(y), 0.16));
   c += sunGlow * pow(s, 5.0) * (1.0 - 0.52 * sat(y));
 
+  if(y<.041)return c;
   float wAng = TAU * phase;
-  vec2 drift = vec2(0.16 * sin(wAng), 0.08 * cos(wAng));
-  vec2 q = v.xz / (y + 0.075);
-  vec2 qw = vec2(dot(q, WIND_DIR) * 0.52, dot(q, WIND_PERP) * 1.48) + vec2(18.0, 5.0) + drift;
-  float cloud = 0.62 * fb(qw * 0.62) + 0.26 * fb(qw * 2.1 + vec2(3.1, -1.4)) + 0.12 * n(qw * 6.8);
-  float cLit  = 0.62 * fb((qw + vec2(0.11, -0.05)) * 0.62) +
-                0.26 * fb((qw + vec2(0.11, -0.05)) * 2.1 + vec2(3.1, -1.4));
-  float vapor = band(0.49, 0.74, cloud) * band(0.02, 0.20, y);
-  float lit   = sat(0.46 + 1.9 * (cloud - cLit) + 0.42 * pow(s, 2.0));
-
-  vec3 cShadow = lightMode == 1 ? vec3(0.42) : vec3(0.38, 0.46, 0.58);
-  vec3 cSun    = lightMode == 1 ? vec3(0.95) : (lightMode == 3 ? vec3(1.36, 1.02, 0.72) : vec3(1.18, 1.06, 0.92));
-  c = mix(c, mix(cShadow, cSun, lit), vapor * 0.80);
+  vec2 q=v.xz/(y+.16);
+  vec2 uv=vec2(dot(q,WIND_DIR)*1.64,dot(q,WIND_PERP)*2.26)+vec2(7.,3.);
+  vec2 a=uv-vec2(.117*phase,0.);
+  vec2 b=uv-vec2(.117*fract(phase+.5),0.);
+  float w=.5+.5*cos(wAng);
+  float cloud=mix(cloudDeck(a),cloudDeck(b),w);
+  vec2 offset=vec2(.082,-.045);
+  float veil=mix(cloudDeck(a+offset),cloudDeck(b+offset),w);
+  float vapor=band(.45,.65,cloud)*band(.03,.22,y);
+  float lit=sat(.68+2.5*(cloud-veil)-1.84*(cloud-.49)+.48*s*s);
+  vec3 cShadow = lightMode == 1 ? vec3(0.42) : vec3(0.23, 0.32, 0.46);
+  vec3 cSun    = lightMode == 1 ? vec3(0.95) : (lightMode == 3 ? vec3(1.36, 1.02, 0.72) : vec3(1.72, 1.53, 1.32));
+  c = mix(c, mix(cShadow, cSun, lit), vapor * 0.94);
 
   vec3 discCol = lightMode == 1 ? vec3(1.6) : vec3(2.4, 1.9, 1.35);
   c += sunGlow * 0.72 * pow(s, 28.0) + discCol * band(0.9994, 0.99992, s);
@@ -424,25 +474,25 @@ void boughSpray(vec3 o, vec3 v, vec3 center, vec3 radii, vec2 leanXZ, vec3 needl
 
   float at = nearT;
   vec3 radial = b + at * a;
-  vec3 pos = o + at * v;
+  vec3 pos = p + at * dir;
   float foliage = 0.0;
   bool found = false;
-  float stride = max(0.022, (mid + halfSpan - nearT) / 11.0);
+  float stride = max(0.011, (mid + halfSpan - nearT) / 11.0);
 
   for (int j = 0; j < 12; j++) {
     if (at >= farT) break;
     radial = b + at * a;
-    pos = o + v * at;
-    vec2 fCoord = pos.xz * 1.65 + pos.y * vec2(0.48, -0.72);
-    float clump = 0.56 * n(fCoord * 2.3 + seed * 11.7) +
-                  0.44 * n((pos.xy + pos.z * 0.45) * 5.8 + seed * 3.1);
-    float micro = (1.0 - band(35.0, 105.0, at)) * (n(fCoord * 13.5) - 0.5);
+    pos = p + dir * at;
+    vec2 fCoord = pos.xz * 1.65 + pos.y * vec2(1.48, -1.72);
+    float clump = 0.56 * n(fCoord * 5.3 + seed * 11.7) +
+                  0.44 * n((pos.xy + pos.z * 0.45) * 14.8 + seed * 3.1);
+    float micro = (1.0 - band(35.0, 105.0, at)) * (n(fCoord * 25.5) - 0.5);
     float rH = length(radial.xz);
     float az = atan(radial.z, radial.x);
     float fan = 0.5 + 0.5 * cos(az * 7.0 + seed * 6.28 + 1.8 * radial.y);
-    float droop = radial.y + 0.28 * rH * rH - 0.05;
-    float fill = 1.0 - rH * rH - 1.65 * droop * droop - 0.46 * (1.0 - fan) * rH;
-    if (fill > 0.30 + (clump - 0.44) * 1.48 + micro * 0.54) {
+    float droop = radial.y + 0.12 * rH * rH - 0.05;
+    float fill = 1.0 - rH * rH - 1.65 * droop * droop - 0.68 * (1.0 - fan) * rH;
+    if (fill > 0.30 + (clump - 0.44) * 1.48 + micro * 0.85) {
       found = true;
       foliage = clump + 0.50 * micro;
       break;
@@ -459,7 +509,7 @@ void boughSpray(vec3 o, vec3 v, vec3 center, vec3 radii, vec2 leanXZ, vec3 needl
                                    n(pos.xy * 5.7 + 2.0) - 0.45,
                                    n(nf * 5.1 + 17.0) - 0.5));
   float outer = sat(0.56 * length(radial) + 0.44 * (radial.y * 0.5 + 0.5));
-  vec3 col = needleBase * (0.46 + 0.90 * sat(foliage) + 0.24 * n(pos.xy * 11.5 + pos.z * 2.3));
+  vec3 col = needleBase * (0.48 + 0.98 * sat(foliage) + 0.36 * n(pos.xy * 11.5 + pos.z * 2.3));
 
   float rime = frostAmt * band(0.32, 0.78, 0.72 * gN.y + 0.28 * norm.y + 0.22 * (foliage - 0.48)) *
                band(0.38, 0.85, outer);
@@ -491,31 +541,39 @@ void woodSegment(vec3 o, vec3 v, vec3 foot, vec3 tip, float r0, float r1, vec3 b
   float r = r0 + k * oy;
   float a = dot(dx, dx) - k * k * dy * dy;
   float b = dot(ox, dx) - k * dy * r;
+  // Shift the ray origin close to the axis before solving for millimetre shoots.
+  float offset=-dot(ox,dx)/max(dot(dx,dx),1.e-7);
+  ox+=offset*dx; oy+=offset*dy; r=r0+k*oy;
+  b=dot(ox,dx)-k*dy*r;
   float c = dot(ox, ox) - r * r;
   float disc = b * b - a * c;
   if (disc <= 0.0 || abs(a) < 1e-6) return;
 
   float at = (-b - sqrt(disc)) / a;
-  float y = oy + dy * at;
+  float y = oy + dy * at; at+=offset;
   if (at <= 0.015 || at >= t || y < 0.0 || y > L) return;
 
-  vec3 az = normalize(ox + dx * at + vec3(1e-6));
-  vec3 pos = o + v * at;
-  float ang = atan(az.z, az.x);
-  vec2 rings = vec2(ang * 14.0 + pos.y * 1.4 * stripBark, pos.y * 0.55);
+  vec3 az = normalize(ox + dx * (at-offset) + vec3(1e-6));
+  vec3 pos = o + at * v;
+  float ang = atan(az.z, az.x+1e-7);
+  vec2 rings = vec2(ang*5. + 2.6*fb3(pos.xy*3.+pos.z)+pos.y*1.8, pos.y*5.);
+  rings+=.77*fb3(rings*.94)+.45*n(pos.xy*24.+pos.z*7.);
   float furrow = band(0.34, 0.68, 0.62 * n(rings) + 0.38 * n(rings * 2.7));
   vec3 tang = normalize(cross(axis, az) + vec3(1e-6));
   norm = normalize(az - k * axis + tang * (n(rings + vec2(0.08, 0.0)) - n(rings - vec2(0.08, 0.0))) * 3.4);
 
   // Windward ice-abraded pale silver-grey strip-bark deadwood on the -WIND_DIR side
   float windwardFace = band(-0.15, 0.65, -dot(az.xz, WIND_DIR));
-  float bleached = sat(stripBark * (0.35 + 0.85 * windwardFace));
-  vec3 silverDeadwood = vec3(0.46, 0.44, 0.40) * (0.72 + 0.42 * furrow);
+  float bleached = sat(stripBark * (0.18 + 0.71 * windwardFace + .28*fb3(pos.xy*3.)));
+  vec3 silverDeadwood = vec3(0.46, 0.44, 0.40) * (0.48 + 0.68 * furrow +.27*fb3(pos.xy*16.+pos.z));
   vec3 darkBark = barkCol * (0.38 + 0.78 * furrow + 0.18 * n(pos.xy * 4.2 + pos.z));
 
   pigment = mix(darkBark, silverDeadwood, bleached);
-  occl = 0.54 + 0.46 * furrow;
+  float scale=fb3(vec2(ang*17.+4.*n(rings),pos.y*24.+pos.x*7.));
+  pigment*=.58+.83*scale;
+  occl = 0.61 + 0.39 * furrow;
   matId = (bleached > 0.55) ? 4 : 1;
+  if(stripBark==0. && barkCol.g>barkCol.r){matId=2; pigment=barkCol*(.7+.6*furrow);}
   hitPheno = (bleached > 0.62) ? 4 : phenoCode;
   t = at;
 }
@@ -530,6 +588,12 @@ float contactShadow(vec2 q) {
   return (1.0 - band(0.15 * reach, reach, d)) * (0.76 + 0.24 * n(q * 1.4));
 }
 
+vec3 bole(vec3 a,vec3 b,vec3 c,vec3 d,float f,float stress){
+ vec3 p=f<.21?mix(a,b,f/.21):f<.52?mix(b,c,(f-.21)/.31):mix(c,d,(f-.52)/.48);
+ p.xz+=stress*sin(PI*f)*vec2(.17*sin(f*14.+3.*(stress-.89))+.066*sin(f*32.+a.z*.7),.15*sin(f*19.+.4));
+ return p;
+}
+
 void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, float maxDist,
                    inout float t, inout vec3 norm, inout vec3 pigment, inout int matId,
                    inout float occl, inout int hitPheno) {
@@ -538,7 +602,7 @@ void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, flo
   float vv = dot(v.xz, v.xz);
   float invVV = 1.0 / max(vv, 1e-6);
   float projC = dot(relC, v.xz) * invVV;
-  float boundR = CELL * 1.15;
+  float boundR = CELL * 1.46;
   vec2 perpC = relC - projC * v.xz;
   float ds = boundR * boundR - dot(perpC, perpC);
   if (ds < 0.0) return;
@@ -557,16 +621,16 @@ void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, flo
 
   vec3 origin = vec3(s.root.x, s.baseH, s.root.y);
   float gustPhase = windWave - dot(s.root, WIND_DIR) * 0.13 + s.seed * TAU;
-  float gust = (0.5 + 0.5 * sin(gustPhase)) * (0.55 + 0.45 * sin(2.0 * windWave + s.seed * 19.3));
+  float gust = .47+.37*sin(gustPhase)+.16*sin(2.*gustPhase-.72);
   float swayAmt = (0.05 + 0.12 * s.flagFactor + 0.06 * galeBoost) * gust;
 
   int phenoCode = s.prostrate > 0.45 ? 3 : (s.flagFactor > 0.36 ? 2 : 1);
 
   vec3 barkCol = mix(vec3(0.11, 0.078, 0.058), vec3(0.18, 0.145, 0.115), s.flagFactor);
   // Deep cool spruce-emerald in sheltered basin; warmer hardy olive-pine on windswept saddle
-  vec3 needleCol = mix(vec3(0.020, 0.068, 0.048), vec3(0.038, 0.074, 0.034),
+  vec3 needleCol = mix(vec3(0.022, 0.074, 0.059), vec3(0.086, 0.148, 0.064),
                        0.55 * s.flagFactor + 0.45 * s.seed);
-  float frostAmt = band(0.45, 0.86, s.expVal) * (0.28 + 0.42 * galeBoost);
+  float frostAmt = band(0.45, 0.86, s.expVal) * (0.055 + 0.24 * galeBoost);
 
   if (s.prostrate > 0.55) {
     // --- PROSTRATE KRUMMHOLZ LAYERING MAT ---
@@ -592,53 +656,84 @@ void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, flo
       // Sample actual ground elevation at mid/tip so prostrate runners genuinely hug uneven terrain!
       midP.y = height(midP.xz) + 0.16;
       tipP.y = height(tipP.xz) + 0.26 + swayAmt * 0.30;
-      if (startT < 82.0) {
-        woodSegment(o, v, origin - vec3(0.0, 0.08, 0.0), midP, 0.095, 0.045,
-                    barkCol, 0.78, phenoCode, t, norm, pigment, matId, occl, hitPheno);
-      }
-      int pads = (startT < 68.0 || uReference) ? 4 : 3;
-      for (int k = 0; k < 4; k++) {
+      // Re-root each length of layered wood in the local snow or mineral surface.
+      int pads = (startT < 68.0 || uReference) ? 7 : 4;
+      vec3 anchor=origin;
+      for (int k = 0; k < 7; k++) {
         if (k >= pads) break;
-        float fu = (float(k) + 0.32) / float(pads);
-        vec3 padPos = mix(origin + vec3(0.0, 0.16, 0.0), tipP, fu);
-        padPos.xz += WIND_DIR * (swayAmt * 0.50 * fu) + WIND_PERP * sin(float(k) * 2.7 + s.seed * 6.0) * 0.34;
-        padPos.y = height(padPos.xz) + 0.18 + 0.14 * fu;
-        vec3 padR = vec3(0.82 + 0.42 * fu, 0.36 + 0.14 * (1.0 - fu * 0.3), 0.78 + 0.38 * fu) * (0.76 + 0.32 * s.seed);
-        boughSpray(o, v, padPos, padR, WIND_DIR * 0.34, needleCol * 1.10,
-                   s.seed + float(r) * 0.37 + float(k) * 0.21, frostAmt, phenoCode,
-                   t, norm, pigment, matId, occl, hitPheno);
+        float fu=(float(k)+.73+.25*hash(id+side*8.+float(k)))/float(pads);
+        vec3 point=fu<.5?mix(origin,midP,fu*2.):mix(midP,tipP,fu*2.-1.);
+        point.xz+=WIND_PERP*.16*sin(fu*14.+side);
+        point.y=height(point.xz)-.024;
+        woodSegment(o,v,anchor,point,.055,.033,barkCol,.56,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+        anchor=point;
+        float shelter=band(.23,.69,n(s.root+fu*3.2*WIND_DIR+side)+.18*slopeAlongWind);
+        vec3 padPos=anchor;
+        // Grounded laterals from a fixed runner. Only their distal ends flex.
+        vec2 reach= WIND_DIR*(.17+.45*fu+.26*shelter)+WIND_PERP*(sin(float(k)*2.7+s.seed*6.)*.5);
+        vec3 padEnd=padPos+vec3(reach.x,.14,reach.y);
+        padEnd.y=height(padEnd.xz)+.08+.14*fu+swayAmt*.12;
+        woodSegment(o,v,padPos,padEnd,.038,.012,barkCol,.42,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+        vec3 delta=padEnd-o;
+        if(length(delta-v*dot(delta,v))>1.4)continue;
+        for(int b=0;b<10;b++){
+          float age=hash(id+float(b)+fu*17.+side);
+          float bud=(float(b)+age)*.1;
+          vec3 stem=mix(padPos,padEnd,bud);
+          vec2 dir=WIND_DIR*(.055+.26*age+swayAmt*.24)+WIND_PERP*(.46*sin(bud*24.+side+fu*7.));
+          vec3 shoot=vec3(dir.x,.055+.21*age+.31*shelter*sin(PI*bud),dir.y)*(.64+.54*shelter);
+          if(age<.27*(1.-shelter))continue;
+          woodSegment(o,v,stem,stem+shoot,.017,.004,barkCol,.24,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+          for(int l=1;l<=3;l++){
+            float d=float(l)*.31;
+            float size=(.076+.055*age+.038*shelter)*(1.35-.82*d);
+            boughSpray(o,v,stem+shoot*d,vec3(1.,1.14,.86)*size,dir*(1.24+age),needleCol*mix(vec3(1.48,1.18,.84),vec3(.72,.92,.98),shelter)*(.51+.79*d),age+d,frostAmt,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+          }
+        }
       }
     }
     return;
   }
 
   // --- UPRIGHT SHELTERED SPRUCE TO WIND-PRUNED FLAG TREE CONTINUUM ---
-  vec2 leanVec = WIND_DIR * (s.lean + swayAmt * 0.32) + WIND_PERP * ((s.seed - 0.5) * 0.08);
+  vec2 leanVec = WIND_DIR * (s.lean + swayAmt * 0.235) + WIND_PERP * ((s.seed - 0.5) * 0.08);
   vec3 midTrunk = origin + vec3(leanVec.x * s.height * 0.35, s.height * 0.52, leanVec.y * s.height * 0.35);
   vec3 tipTrunk = origin + vec3(leanVec.x * s.height * (0.92 + 0.22 * s.flagFactor),
                                 s.height * (1.0 - 0.08 * s.flagFactor),
                                 leanVec.y * s.height * (0.92 + 0.22 * s.flagFactor));
 
+  vec3 knee=origin+vec3(-.215*sin(10.*s.seed),.21*s.height,.12)*s.flagFactor;
+  knee.y=origin.y+.21*s.height;
+  midTrunk.x-=(.19+.19*sin(s.seed*17.))*s.flagFactor;
   float rBase = mix(0.16 + 0.14 * s.seed, 0.13 + 0.09 * s.seed, s.flagFactor);
   float rMid  = rBase * 0.56;
   float rTip  = 0.022;
   float stripBark = band(0.30, 0.74, s.expVal);
 
-  woodSegment(o, v, origin - vec3(0.0, 0.45, 0.0), midTrunk, rBase, rMid,
-              barkCol, stripBark * 0.85, phenoCode, t, norm, pigment, matId, occl, hitPheno);
-  woodSegment(o, v, midTrunk, tipTrunk, rMid, rTip,
-              barkCol, stripBark, phenoCode, t, norm, pigment, matId, occl, hitPheno);
+  int pieces=startT<40.?18:5;
+  vec3 prev=origin-vec3(0,.24,0);
+  float radius=rBase*1.77;
+  for(int l=1;l<=18;l++){
+    if(l>pieces)break;
+    float f=float(l)/float(pieces);
+    vec3 nextP=bole(origin,knee,midTrunk,tipTrunk,f,s.flagFactor);
+    float rr=mix(rBase,rTip,f)*(1.+.092*sin(f*32.+1.));
+    vec3 overlap=normalize(nextP-prev)*min(rr*.56,.087);
+    woodSegment(o,v,prev-overlap,nextP+overlap,radius,rr,barkCol,stripBark*(.63+.37*f),phenoCode,t,norm,pigment,matId,occl,hitPheno);
+    prev=nextP; radius=rr;
+  }
 
   if (s.flagFactor > 0.38 && (startT < 95.0 || uReference)) {
-    for (int st = 0; st < 3; st++) {
-      float su = 0.40 + 0.22 * float(st);
-      vec3 jt = (su < 0.52) ? mix(origin, midTrunk, su / 0.52)
-                            : mix(midTrunk, tipTrunk, (su - 0.52) / 0.48);
-      vec2 stubDir = normalize(-WIND_DIR + WIND_PERP * (float(st - 1) * 0.48));
-      float stubLen = (0.48 + 0.38 * hash(id + float(st) * 7.1)) * s.flagFactor;
-      vec3 stubEnd = jt + vec3(stubDir.x * stubLen, 0.14 - 0.14 * float(st), stubDir.y * stubLen);
-      woodSegment(o, v, jt, stubEnd, 0.044, 0.010, barkCol, 1.0, phenoCode,
-                  t, norm, pigment, matId, occl, hitPheno);
+    for (int st = 0; st < 9; st++) {
+      float su = 0.15 + 0.097 * float(st)+0.058*hash(id+float(st)*3.15);
+    vec3 jt=bole(origin,knee,midTrunk,tipTrunk,su,s.flagFactor);
+      vec2 stubDir = normalize(-WIND_DIR + WIND_PERP * (1.85*sin(float(st)*2.39+s.seed)));
+      float stubLen = (0.15 + .94 * hash(id + float(st) * 7.1)) * s.flagFactor;
+      vec3 stubEnd = jt + vec3(stubDir.x * stubLen, stubLen*(0.24+0.46*sin(su*21.0)), stubDir.y * stubLen);
+      vec3 elbow=mix(jt,stubEnd,.57)+vec3(.04,.09*sin(su*41.),-.04);
+      woodSegment(o,v,jt,elbow,.064,.033,barkCol,1.,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+      woodSegment(o,v,elbow,stubEnd,.034,.009,barkCol,1.,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+      if(stubLen>.44)woodSegment(o,v,elbow,elbow+(stubEnd-elbow)*.56+vec3(.015,.19,.14),.024,.004,barkCol,1.,phenoCode,t,norm,pigment,matId,occl,hitPheno);
     }
   }
 
@@ -651,7 +746,13 @@ void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, flo
   if (s.flagFactor < 0.55) {
     float spireMix = 1.0 - band(0.18, 0.55, s.flagFactor);
     vec3 apexPos = tipTrunk - vec3(0.0, 0.45 + 0.35 * s.seed, 0.0);
-    vec3 apexRad = vec3(0.45 + 0.22 * s.seed, 0.95 + 0.45 * s.seed, 0.45 + 0.22 * s.seed) * spireMix * farBoost;
+    vec3 apexRad = vec3(.30+.13*s.seed,.125*s.height,.31+.13*s.seed)*spireMix;
+    for(int tier=1;tier<=4;tier++){
+      float d=float(tier)*.187;
+      vec3 core=d<.48?mix(tipTrunk,midTrunk,d/.48):mix(midTrunk,knee,(d-.48)/.31);
+      float rad=s.width*(.15+d*.54);
+      boughSpray(o,v,core,vec3(rad,.195*s.height,rad),leanVec,needleCol*.76,s.seed+d,frostAmt,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+    }
     boughSpray(o, v, apexPos, apexRad, leanVec * 0.25, needleCol * 1.08,
                s.seed + 0.91, frostAmt * 0.7, phenoCode, t, norm, pigment, matId, occl, hitPheno);
   }
@@ -660,17 +761,17 @@ void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, flo
     if (j >= boughCount) break;
     float u = (float(j) + 0.30) / float(boughCount);
     // Low snowpack-protected basal cushion skirt stays fuller around base (u < 0.24)
-    float basalShelter = 1.0 - band(0.12, 0.28, u);
+    float basalShelter = 1.0 - band(0.0, 0.046, u);
     float localFlag = s.flagFactor * (1.0 - 0.76 * basalShelter);
 
     // On strong flag trees, prune selective mid-upper wind-abraded gaps so banners read as ragged plumes, not domes!
     float gapHash = hash(id + vec2(float(j) * 3.7, 11.3));
-    if (localFlag > 0.58 && u > 0.26 && u < 0.86 && gapHash < 0.26) continue;
+    if (localFlag > 0.58 && u > 0.26 && u < 0.86 && gapHash < .29+.15*sin(10.*u+s.seed*12.)) continue;
 
-    float rawAng = float(j) * 2.39996 + s.seed * TAU;
+    float rawAng = float(j) * 2.39996 + s.seed * TAU+.23*(gapHash-.5);
     float relAng = mod(rawAng - windAng + PI, TAU) - PI;
     // Compress azimuths tightly downwind (+WIND_DIR) on exposed flag trees
-    float compAng = windAng + relAng * mix(1.0, 0.16, localFlag);
+    float compAng = windAng + relAng * mix(1.0, 0.26, localFlag);
     vec2 dirXZ = vec2(cos(compAng), sin(compAng));
     vec2 perpXZ = vec2(-dirXZ.y, dirXZ.x);
 
@@ -680,29 +781,72 @@ void visitTreeCell(vec3 o, vec3 v, vec2 id, float windWave, float galeBoost, flo
     float bLen = s.width * mix(spireTaper, bannerPlume, localFlag * 0.92) * (0.82 + 0.30 * hash(id + vec2(float(j), 9.1)));
     bLen *= mix(1.08, 1.48, localFlag);
 
-    float by = 0.08 + 0.88 * u;
-    vec3 joint = (by < 0.52) ? mix(origin, midTrunk, by / 0.52)
-                             : mix(midTrunk, tipTrunk, (by - 0.52) / 0.48);
-
-    float tipGust = swayAmt * (0.35 + 1.40 * u) * (1.0 + 0.6 * sin(windWave * 2.0 + float(j)));
-    float droopY = mix(-bLen * (0.24 + 0.14 * s.seed), -bLen * 0.02 + 0.16 * localFlag, localFlag);
+    float by = 0.135 + 0.798 * u + .047*(gapHash-.5);
+    vec3 joint=bole(origin,knee,midTrunk,tipTrunk,by,s.flagFactor);
+    float tipGust = swayAmt * (0.25 + .62 * u) * (1.0 + 0.6 * sin(windWave * 2.0 + float(j)));
+    float droopY = mix(-bLen * (0.24 + 0.14 * s.seed), -bLen * 0.12 + 0.24 * localFlag, localFlag);
     vec3 endP = joint + vec3(dirXZ.x * bLen + WIND_DIR.x * tipGust,
-                             droopY,
+                             droopY + (.31+ .55*sin(rawAng*1.4) + .22*cos(17.*u))*localFlag + tipGust*.74,
                              dirXZ.y * bLen + WIND_DIR.y * tipGust);
 
-    if (startT < 58.0) {
-      woodSegment(o, v, joint, endP, 0.044 * (1.0 - 0.5 * u), 0.011, barkCol,
-                  stripBark * 0.55, phenoCode, t, norm, pigment, matId, occl, hitPheno);
+    // Deflect about the branch joint, preserving the unloaded chord.
+    vec3 unloaded=endP-joint-tipGust*vec3(WIND_DIR.x,.74,WIND_DIR.y);
+    endP=joint+normalize(endP-joint)*length(unloaded);
+    vec3 bend=mix(joint,endP,.38);
+    bend.y-=(.16+.092*sin(rawAng*3.))*localFlag;
+    vec3 collar=mix(joint,bend,.46);
+    collar.y+=localFlag*(.057+.081*sin(rawAng+u*7.));
+    collar.xz+=perpXZ*.094*localFlag;
+    if(startT<58.){
+      woodSegment(o,v,joint,mix(joint,collar,1.05),.075*(1.-.4*u),.043,barkCol,stripBark*.58,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+      woodSegment(o,v,collar,bend,.045,.032,barkCol,stripBark*.6,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+      woodSegment(o,v,bend,endP,.034,.009,barkCol,stripBark*.5,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+      if(localFlag>.61 && bLen>1.45){
+        vec3 relic=collar+vec3(dirXZ.x*.19,.21*sin(rawAng*7.),dirXZ.y*.22);
+        woodSegment(o,v,collar,relic,.029,.009,barkCol,.81,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+      }
     }
 
+    if(startT<32. && maxDist>50. && s.flagFactor>.45){
+      for(int h=0;h<12;h++){
+        float a=float(h);
+        float r=hash(id+a*2.323+rawAng);
+        float f1=.17+.80*(a+.85*r)/12.;
+        vec3 base=f1<.38?(f1<.1748?mix(joint,collar,f1/.1748):mix(collar,bend,(f1-.1748)/.2052)):mix(bend,endP,(f1-.38)/.62);
+        float span=(.27+.49*r)*(.56+.44*sin(f1*PI))*min(bLen,1.6);
+        vec2 side=normalize(dirXZ+perpXZ*(sin(a*2.5+rawAng)*1.95));
+        vec3 twig=vec3(side.x,.12+.66*cos(a*1.45+rawAng)+.16*tipGust,side.y)*span;
+        vec3 c=base+twig*.67;
+        vec3 rel=c-o;
+        if(length(rel-dot(rel,v)*v)>span*.91+.35)continue;
+        woodSegment(o,v,base,base+twig,.023,.005,barkCol,.25,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+        for(int m=0;m<11;m++){
+          float bud=float(m);
+          float along=.17+.073*bud;
+          float theta=2.4*bud+rawAng+a;
+          vec3 socket=base+twig*along;
+          vec2 across=side*.52+vec2(side.y,-side.x)*sin(theta);
+          vec3 axis=vec3(across.x,.45+.63*cos(theta),across.y);
+          vec3 leader=socket+axis*(.062+.152*span)*(1.28-.63*along);
+          woodSegment(o,v,socket,leader,.016+.008*r,.004,needleCol*(1.+.45*sin(theta)),0.,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+        }
+        for(int z=0;z<3;z++){
+          float f2=.17+.365*float(z);
+          vec3 center=base+twig*f2;
+          vec3 radius=vec3(1.35,.76+.26*r,.84)*(.079+.145*span)*(1.24-.65*f2);
+          boughSpray(o,v,center,radius,side*(.46+.63*r),needleCol*(.85+.54*f2),r+f2+u,frostAmt,phenoCode,t,norm,pigment,matId,occl,hitPheno);
+        }
+      }
+      continue;
+    }
     int sprays = (startT < 76.0) ? 3 : 2;
     for (int k = 0; k < 3; k++) {
       if (k >= sprays) break;
-      float fk = 0.30 + 0.34 * float(k);
+      float fk = 0.37 + 0.29 * float(k);
       vec3 spPos = mix(joint, endP, fk);
-      spPos.xz += perpXZ * (0.14 * bLen * sin(float(k) * 3.9 + rawAng));
-      vec3 spRad = vec3(0.40 * bLen + 0.18, 0.25 * bLen + 0.14, 0.38 * bLen + 0.17) * farBoost;
-      spRad.y *= mix(1.0, 0.66, localFlag);
+      spPos.xz += perpXZ * (0.05 * bLen * sin(float(k) * 3.9 + rawAng));
+      vec3 spRad = vec3(0.23 * bLen + 0.12, 0.095 * bLen + 0.10, 0.19 * bLen + 0.12) * farBoost;
+      spRad*=mix(1.54,1.,localFlag); spRad.y *= .66+.72*hash(id+rawAng+fk); spRad.y *= mix(1.0, 0.66, localFlag);
       boughSpray(o, v, spPos, spRad, dirXZ * (0.20 + 0.22 * localFlag), needleCol,
                  s.seed + u + float(k) * 0.29, frostAmt * (0.35 + 0.65 * u), phenoCode,
                  t, norm, pigment, matId, occl, hitPheno);
@@ -781,10 +925,11 @@ vec2 evalSpindrift(vec3 eye, vec3 v, float tMax, float windWave, float galeBoost
 
     float heightFade = band(0.0, 0.7, agl) * exp(-agl * 0.44);
     vec2 uw = vec2(dot(p.xz, WIND_DIR), dot(p.xz, WIND_PERP));
-    float w1 = fb3(vec2(uw.x * 0.065 + 0.38 * s1, uw.y * 0.19 + agl * 0.25 + 0.22 * c1));
-    float w2 = fb3(vec2(uw.x * 0.065 - 0.38 * c1 + 4.2, uw.y * 0.19 - agl * 0.22 + 0.22 * s1));
-    float wisp = band(0.48, 0.79, 0.5 * (w1 + w2));
-    float dens = saddleBand * heightFade * wisp * (0.010 + 0.024 * galeBoost);
+    float ph=windWave/TAU;
+    vec2 stream=vec2(uw.x*.116,uw.y*.46+agl*.7);
+    float w=mix(fb3(stream-vec2(1.94*ph,0.)),fb3(stream-vec2(1.94*fract(ph+.5),0.)),.5+.5*c1);
+    float wisp=band(.46,.78,w);
+    float dens = saddleBand * heightFade * wisp * (0.015 + 0.044 * galeBoost);
     acc += dens * dt;
     litAcc += dens * dt * (0.55 + 0.45 * sat(agl * 0.28));
   }
@@ -816,7 +961,7 @@ vec3 exposureRamp(float e) {
   return mix(c2, c3, (e - 0.67) / 0.33);
 }
 
-void main() {
+vec3 sampleScene(vec2 pixel) {
   float phase = fract(uTime / 3.0);
   float windWave = TAU * phase;
   float galeBoost = sat(uOpen);
@@ -852,8 +997,8 @@ void main() {
     eye.y = max(eye.y, height(eye.xz) + 1.5);
   }
 
-  vec2 uv = (2.0 * gl_FragCoord.xy - uResolution) / max(uResolution.y, 1.0);
-  vec3 v = normalize(f + 0.54 * (uv.x * right + uv.y * up));
+  vec2 uv = (2.0 * pixel - uResolution) / max(uResolution.y, 1.0);
+  vec3 v = normalize(f + ((effView==1 && !customCam)?.321:.465) * (uv.x * right + uv.y * up));
 
   int effLightMode = uLightMode;
   vec3 sun = SUN_DEF;
@@ -866,8 +1011,8 @@ void main() {
   }
   sun = normalize(sun);
 
-  vec3 sunCol    = vec3(2.22, 1.74, 1.24);
-  vec3 skyAmb    = vec3(0.24, 0.36, 0.56);
+  vec3 sunCol    = vec3(2.42, 1.87, 1.31);
+  vec3 skyAmb    = vec3(0.325, 0.46, 0.67);
   vec3 bounceCol = vec3(0.22, 0.20, 0.16);
   if (effLightMode == 1) {
     sunCol = vec3(1.85);
@@ -912,7 +1057,7 @@ void main() {
       break;
     }
     lo = t;
-    float minS = (uReference ? 0.55 : 1.0) * max(0.018, t * (i < 170 ? 0.0020 : 0.0055));
+    float minS = (uReference ? 0.55 : 1.0) * max(0.009, t * (i < 170 ? 0.0020 : 0.0055));
     float safeS = gap / (0.20 + max(0.0, -v.y) + slopeK * length(v.xz));
     t += max(minS, min(safeS, FAR * 0.016));
   }
@@ -938,7 +1083,7 @@ void main() {
     terrainP = p;
 
     float footprint = max(0.0002, t / max(uResolution.y, 1.0));
-    float e = max(0.014, footprint * 0.72);
+    float e = max(0.007, footprint * 0.96);
     float hx = height(q + vec2(e, 0.0)) - height(q - vec2(e, 0.0));
     float hz = height(q + vec2(0.0, e)) - height(q - vec2(0.0, e));
     vec3 normal = normalize(vec3(-hx, 2.0 * e, -hz));
@@ -964,18 +1109,18 @@ void main() {
 
     // Crisp multi-scale granite fracture, scree pebbles & fellfield tuft micro-bump
     float fade1 = 1.0 - band(0.06, 0.55, footprint / 0.28);
-    float fade2 = 1.0 - band(0.03, 0.28, footprint / 0.08);
+    float fade2 = 1.0 - band(0.04, 0.34, footprint / 0.08);
     vec2 b1 = q * 3.6;
-    vec2 b2 = R * q * 13.5;
+    vec2 b2 = R * (q+p.y*vec2(-.58,.91)) * 18.5;
     vec3 microN1 = vec3(fb3(b1 + vec2(0.14, 0.0)) - fb3(b1 - vec2(0.14, 0.0)),
                         0.0,
                         fb3(b1 + vec2(0.0, 0.14)) - fb3(b1 - vec2(0.0, 0.14)));
     vec3 microN2 = vec3(n(b2 + vec2(0.18, 0.0)) - n(b2 - vec2(0.18, 0.0)),
                         0.0,
                         n(b2 + vec2(0.0, 0.18)) - n(b2 - vec2(0.0, 0.18)));
-    normal = normalize(normal + fade1 * 0.62 * microN1 + fade2 * 0.44 * microN2);
+    normal = normalize(normal + fade1 * 0.32 * microN1 + fade2 * (.96-.7*snowAmt) * microN2);
     float pebble = fb3(q * 2.4) * 0.55 + n(q * 11.5) * 0.45;
-    albedo *= 0.76 + 0.36 * mix(0.5, pebble, fade1) + 0.18 * (n(q * 24.0) - 0.5) * fade2;
+    albedo *= 0.76 + 0.36 * mix(0.5, pebble, fade1) + 0.16 * (n(b2 * 1.82) - 0.5) * fade2;
 
     // Terrain self-shadowing (tighter near-surface stepping eliminates grazing shadow stair-stepping)
     float vis = 1.0;
@@ -1013,14 +1158,14 @@ void main() {
     // Elevation-attenuated atmospheric depth: cool alpine aerial blue fills the valley trough
     // without washing out high distant granite-and-snow peak silhouettes!
     float altAtten = exp(-max(0.0, ground - 26.0) * 0.0085);
-    float haze = (1.0 - exp(-t / (HAZE * 1.18))) * (0.36 + 0.64 * altAtten);
-    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.56) : vec3(0.46, 0.59, 0.76),
-                      sky(vec3(v.x, 0.04, v.z), sun, effLightMode, phase) * 0.86, 0.48);
+    float haze = (1.0 - exp(-t / (HAZE * .92))) * (0.61 + 0.39 * altAtten);
+    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.56) : vec3(0.33, 0.51, 0.74),
+                      sky(vec3(v.x, 0.04, v.z), sun, effLightMode, phase) * 0.86, 0.24);
     color = mix(color, fogCol, haze);
   }
 
   // Trace deterministic DDA krummholz & sheltered spruce instances in front of terrain hit
-  float treeMaxDist = uReference ? 265.0 : 210.0;
+  float treeMaxDist = uReference ? 195.0 : 155.0;
   float treeT, treeOccl = 1.0;
   vec3 treeN, treeC;
   int treeMat = 1, treePheno = 0;
@@ -1060,9 +1205,9 @@ void main() {
     color = treeC * (amb + shadow * sunCol * (0.10 + 0.90 * dTerm + backScatter) * treeOccl);
 
     float altAtten = exp(-max(0.0, pos.y - 26.0) * 0.0085);
-    float haze = (1.0 - exp(-treeT / (HAZE * 1.18))) * (0.36 + 0.64 * altAtten);
-    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.56) : vec3(0.46, 0.59, 0.76),
-                      sky(vec3(v.x, 0.04, v.z), sun, effLightMode, phase) * 0.86, 0.48);
+    float haze = (1.0 - exp(-treeT / (HAZE * .92))) * (0.61 + 0.39 * altAtten);
+    vec3 fogCol = mix(effLightMode == 1 ? vec3(0.56) : vec3(0.33, 0.51, 0.74),
+                      sky(vec3(v.x, 0.04, v.z), sun, effLightMode, phase) * 0.86, 0.24);
     color = mix(color, fogCol, haze);
   }
 
@@ -1086,9 +1231,9 @@ void main() {
     } else if (hit) {
       vec3 ramp = exposureRamp(terrainExp);
       float elevLine = 1.0 - band(0.06, 0.14, abs(fract(terrainP.y * 0.25) - 0.5));
-      vec2 uw = vec2(dot(terrainP.xz, WIND_DIR) - 3.5 * phase, dot(terrainP.xz, WIND_PERP));
+      vec2 uw = vec2(dot(terrainP.xz, WIND_DIR) - (1./.14) * phase, dot(terrainP.xz, WIND_PERP));
       float lane = 1.0 - band(0.05, 0.12, abs(fract(uw.y * 0.18) - 0.5));
-      float dash = band(0.35, 0.55, fract(uw.x * 0.14));
+      float dash = band(.0,.55,sin(uw.x*.14*TAU));
       float shade = 0.50 + 0.50 * sat(terrainN.y * 0.7 + 0.3);
       color = ramp * shade;
       color = mix(color, vec3(0.06, 0.07, 0.09), elevLine * 0.55);
@@ -1133,5 +1278,18 @@ void main() {
     float g = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = vec3(g);
   }
-  fragColor = vec4(color, 1.0);
+  return color;
+}
+
+// Fixed subpixel samples integrate twigs against sky without temporal jitter.
+void main(){
+  vec3 total=vec3(0.);
+  int count=(uDebug!=0 || uCamMode==1 || uView==1)?1:2;
+  for(int i=0;i<2;i++){
+    if(i>=count)break;
+    vec2 offset=i==0?vec2(-.235,-.255):vec2(.235,.255);
+    total+=sampleScene(gl_FragCoord.xy+(count==1?vec2(0.):offset));
+  }
+  fragColor=vec4(total/float(count),1.);
+
 }

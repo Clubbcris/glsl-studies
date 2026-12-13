@@ -1,4 +1,7 @@
 #version 300 es
+// VFD | Schlick reflectance, Beer-Lambert transmission.
+// Inigo Quilez distance formulas and tetrahedral normals, Narkowicz ACES.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-electronics-lib-09-vfd-vacuum-fluorescent-segments
 precision highp float;
 precision highp int;
 
@@ -14,31 +17,11 @@ const float PI = 3.14159265359;
 
 // VFD envelope geometry constants (in local VFD coordinates)
 const vec3  ENV_HALF   = vec3(1.28, 0.46, 0.102);
-const float ENV_TILT   = 0.15; // slight backward presentation tilt (rad)
-const float PIN_Y_BOT  = -0.78;
-const float PIN_RAD    = 0.013;
-const float VFD_Y_CTR  = 0.78 * cos(0.15) + 0.013; // grounds pin tips flush at y = 0.0
 
-// -----------------------------------------------------------------------------
-// Math & Utility
-// -----------------------------------------------------------------------------
-mat2 rot2(float a) {
-    float c = cos(a), s = sin(a);
-    return mat2(c, -s, s, c);
-}
-
-vec3 toVfdLocal(vec3 p) {
-    vec3 q = p - vec3(0.0, VFD_Y_CTR, 0.0);
-    q.yz = rot2(ENV_TILT) * q.yz;
-    return q;
-}
-
-vec3 toVfdDir(vec3 d) {
-    vec3 q = d;
-    q.yz = rot2(ENV_TILT) * q.yz;
-    return q;
-}
-
+const float PIN_Y_BOT=-.78, PIN_RAD=.011;
+float px,phase;
+float inside(float d){return 1.-smoothstep(-px,px,d);}
+float sq(float x){return x*x;}
 float hash21(vec2 p) {
     p = fract(p * vec2(234.34, 435.345));
     p += dot(p, p + 34.23);
@@ -85,10 +68,10 @@ float sdTaperedCapsule(vec3 p, vec3 a, vec3 b, float r1, float r2) {
 // Hero SDF (VFD Glass Envelope, Frit Seal, Exhaust Pip, Metallic Solder Pins)
 // -----------------------------------------------------------------------------
 vec2 mapHeroMat(vec3 p) {
-    vec3 q = toVfdLocal(p);
+    vec3 q = p;
 
     // 1. Flat glass envelope with subtle fused-glass perimeter seam
-    float dGlass = sdRoundBox(q, ENV_HALF, 0.022);
+    float dGlass = sdRoundBox(q, ENV_HALF, 0.013);
     // Subtle perimeter seal flange around the midplane (z = 0)
     float dFlange = sdRoundBox(q, vec3(ENV_HALF.x + 0.012, ENV_HALF.y + 0.012, 0.024), 0.010);
     dGlass = min(dGlass, dFlange);
@@ -121,7 +104,7 @@ vec2 mapHeroMat(vec3 p) {
     // Upper pin shoulder emerging from frit seal
     float dPinShoulder = sdRoundBox(
         qp - vec3(0.0, -ENV_HALF.y - 0.048, 0.0),
-        vec3(0.024, 0.036, 0.015),
+        vec3(0.021, 0.036, 0.015),
         0.005
     );
     // Main vertical solder-pin leg tapering slightly toward tip
@@ -129,7 +112,7 @@ vec2 mapHeroMat(vec3 p) {
     float pinHalfH = 0.5 * ((-ENV_HALF.y - 0.06) - PIN_Y_BOT);
     float dPinBody = sdRoundBox(
         qp - vec3(0.0, pinMidY, 0.0),
-        vec3(0.015, pinHalfH, 0.011),
+        vec3(0.011, pinHalfH, 0.011),
         0.004
     );
     // Rounded foot contact tip right at PIN_Y_BOT
@@ -141,17 +124,6 @@ vec2 mapHeroMat(vec3 p) {
     );
     float dPins = min(min(dPinShoulder, dPinBody), dPinTip);
 
-    // Subtle rear-angled stabilizer heel on outermost pins (idx -8 and +8)
-    if (abs(pinIdx) > 7.5) {
-        float dStab = sdCapsule(
-            qp,
-            vec3(0.0, -ENV_HALF.y - 0.05, -0.02),
-            vec3(0.0, PIN_Y_BOT + 0.025, -0.14),
-            0.012
-        );
-        dPins = min(dPins, dStab);
-    }
-
     if (dPins < res.x) res = vec2(dPins, 2.0); // mat 2 = tinned metallic solder pins
 
     return res;
@@ -162,7 +134,7 @@ float mapHero(vec3 p) {
 }
 
 float mapScene(vec3 p) {
-    return min(p.y, mapHero(p));
+    return min(p.z+.102, mapHero(p));
 }
 
 // Unit-weight tetrahedral normal (QA rule 1)
@@ -203,71 +175,6 @@ float calcAO(vec3 p, vec3 n) {
 }
 
 // -----------------------------------------------------------------------------
-// Studio Environment Sky (Softboxes + Negative-Fill Flags)
-// -----------------------------------------------------------------------------
-vec3 studioEnv(vec3 rd) {
-    vec3 dir = normalize(rd);
-
-    // Base dark studio cyclorama gradient
-    float up = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 col = mix(vec3(0.032, 0.035, 0.040), vec3(0.095, 0.102, 0.115), smoothstep(0.35, 0.95, up));
-
-    // Overhead main key softbox (warm-neutral rectangular softbox)
-    vec3 sbKeyDir = normalize(vec3(-0.35, 0.78, 0.52));
-    float keyDot = dot(dir, sbKeyDir);
-    vec2 keyUV = vec2(dot(dir, normalize(vec3(0.83, 0.0, 0.56))), dot(dir, normalize(vec3(-0.28, 0.62, -0.73))));
-    float keyBox = smoothstep(0.46, 0.36, abs(keyUV.x)) * smoothstep(0.26, 0.18, abs(keyUV.y)) * step(0.0, keyDot);
-
-    // Right-back cool rim strip softbox
-    vec3 sbRimDir = normalize(vec3(0.68, 0.52, -0.52));
-    float rimDot = dot(dir, sbRimDir);
-    vec2 rimUV = vec2(dot(dir, normalize(vec3(0.61, 0.0, 0.79))), dot(dir, normalize(vec3(-0.38, 0.85, 0.35))));
-    float rimBox = smoothstep(0.18, 0.11, abs(rimUV.x)) * smoothstep(0.50, 0.38, abs(rimUV.y)) * step(0.0, rimDot);
-
-    // Front-left subtle fill strip (gives clean glass reflection sweep)
-    vec3 sbFillDir = normalize(vec3(-0.62, 0.30, 0.72));
-    float fillDot = dot(dir, sbFillDir);
-    float fillSoft = smoothstep(0.76, 0.94, fillDot);
-
-    // Negative-fill flags on lower-left and far-right to deepen smoked glass contrast
-    float negFlagL = smoothstep(0.70, 0.88, dot(dir, normalize(vec3(-0.88, -0.05, 0.47))));
-    float negFlagR = smoothstep(0.72, 0.90, dot(dir, normalize(vec3(0.88, 0.08, 0.46))));
-
-    if (uLightMode == 0) {
-        col += vec3(1.18, 1.14, 1.08) * keyBox * 0.95;
-        col += vec3(0.78, 0.88, 1.05) * rimBox * 0.85;
-        col += vec3(0.32, 0.35, 0.40) * fillSoft;
-        col *= 1.0 - 0.62 * max(negFlagL, negFlagR);
-    } else if (uLightMode == 1) {
-        // Pure neutral grayscale studio
-        col = vec3(mix(0.07, 0.18, smoothstep(0.35, 0.95, up)));
-        col += vec3(1.10) * keyBox * 0.95;
-        col += vec3(0.90) * rimBox * 0.80;
-        col += vec3(0.45) * fillSoft;
-        col *= 1.0 - 0.50 * max(negFlagL, negFlagR);
-    } else if (uLightMode == 2) {
-        // Grazing raking side strip
-        float grazeStrip = smoothstep(0.82, 0.97, dot(dir, normalize(vec3(0.92, 0.25, 0.30))));
-        col *= 0.65;
-        col += vec3(1.55, 1.46, 1.32) * grazeStrip;
-        col += vec3(0.28, 0.31, 0.36) * keyBox * 0.5;
-        col *= 1.0 - 0.65 * negFlagL;
-    } else {
-        // Backlit studio rim
-        float backBox = smoothstep(0.65, 0.92, dot(dir, normalize(vec3(-0.15, 0.40, -0.90))));
-        col *= 0.72;
-        col += vec3(1.65, 1.72, 1.85) * backBox;
-        col += vec3(0.35, 0.38, 0.42) * fillSoft * 0.6;
-        col *= 1.0 - 0.55 * max(negFlagL, negFlagR);
-    }
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// VFD 7-Segment & Peak-Meter Phosphor Patterns (2D in Anode Plane)
-// -----------------------------------------------------------------------------
-// Classic chamfered hexagonal 7-segment bar SDF
 float sdHexSeg(vec2 p, float halfLen, float halfThick) {
     p = abs(p);
     // Straight section + 45-degree mitered tip
@@ -290,265 +197,6 @@ int digitMask(int d) {
     return 0x6F;             // 1101111 (9)
 }
 
-// Evaluates a single 7-segment digit at local uv.
-// Returns vec2(minDistAllSegments, litFactor [0..1])
-vec2 evalDigit(vec2 uv, int maskA, int maskB, float blendT, float fw) {
-    // Classic hi-fi italic slant (~6.5 deg)
-    uv.x -= uv.y * 0.115;
-
-    const float W = 0.088; // half width of digit
-    const float H = 0.165; // half height of digit
-    const float T = 0.019; // half thickness of segment
-    const float Lh = W - 0.011;
-    const float Lv = H * 0.5 - 0.012;
-
-    float dMin = 1e5;
-    float litCov = 0.0;
-    float allCov = 0.0;
-
-    // 7 segments: a(0), b(1), c(2), d(3), e(4), f(5), g(6)
-    float segD[7];
-    segD[0] = sdHexSeg(uv - vec2(0.0,  H),       Lh, T);
-    segD[1] = sdHexSeg((uv - vec2( W,  H*0.5)).yx, Lv, T);
-    segD[2] = sdHexSeg((uv - vec2( W, -H*0.5)).yx, Lv, T);
-    segD[3] = sdHexSeg(uv - vec2(0.0, -H),       Lh, T);
-    segD[4] = sdHexSeg((uv - vec2(-W, -H*0.5)).yx, Lv, T);
-    segD[5] = sdHexSeg((uv - vec2(-W,  H*0.5)).yx, Lv, T);
-    segD[6] = sdHexSeg(uv,                       Lh, T);
-
-    for (int i = 0; i < 7; i++) {
-        float d = segD[i];
-        dMin = min(dMin, d);
-        float cov = 1.0 - smoothstep(-fw, fw, d);
-        allCov = max(allCov, cov);
-        float onA = float((maskA >> i) & 1);
-        float onB = float((maskB >> i) & 1);
-        float on = mix(onA, onB, blendT);
-        litCov = max(litCov, cov * on);
-    }
-
-    return vec2(allCov, litCov);
-}
-
-// -----------------------------------------------------------------------------
-// Hexagonal Control-Grid Mesh (fwidth-antialiased)
-// -----------------------------------------------------------------------------
-// Returns coverage of metallic hex mesh [0..1]
-float evalHexGrid(vec2 p, float scale, float wireHalfW) {
-    vec2 uv = p * scale;
-    const vec2 s = vec2(1.0, 1.7320508);
-    vec2 a = mod(uv, s) - 0.5 * s;
-    vec2 b = mod(uv - 0.5 * s, s) - 0.5 * s;
-    vec2 gv = (dot(a, a) < dot(b, b)) ? a : b;
-
-    // Distance to hexagonal cell boundary
-    vec2 q = abs(gv);
-    float hexDist = max(dot(q, normalize(vec2(1.0, 1.7320508))), q.x);
-    float dEdge = 0.5 - hexDist; // 0 at hex border, >0 inside hole
-
-    // fwidth anti-aliasing clamped against silhouette spikes
-    float fw = clamp(fwidth(dEdge), 0.002, 0.22);
-    float wire = 1.0 - smoothstep(wireHalfW - fw, wireHalfW + fw, dEdge);
-
-    // Attenuate slightly when sub-pixel so it smoothly blends into fine metallic haze
-    float subFade = clamp(wireHalfW / max(fw, wireHalfW), 0.35, 1.0);
-    return wire * subFade;
-}
-
-// -----------------------------------------------------------------------------
-// Interior VFD Chamber Shading (Multi-Layer Parallax)
-// -----------------------------------------------------------------------------
-vec3 shadeVfdInterior(vec3 qHit, vec3 rdLocal, vec3 nLocal, vec3 keyDirLocal, out vec2 emitInfo) {
-    // Refract view ray into smoked glass envelope
-    vec3 rdIn = refract(rdLocal, nLocal, 1.0 / 1.52);
-    if (length(rdIn) < 0.01) rdIn = rdLocal;
-    rdIn = normalize(rdIn);
-
-    // Helper: intersect plane z = zPlane from qHit along rdIn
-    float zGlass = qHit.z;
-    float invZ = 1.0 / min(rdIn.z, -0.08);
-
-    // Layer depths inside the vacuum envelope
-    vec2 pWire  = qHit.xy + rdIn.xy * ((0.056 - zGlass) * invZ); // Cathode heater wires
-    vec2 pGrid  = qHit.xy + rdIn.xy * ((0.024 - zGlass) * invZ); // Hexagonal control grid
-    vec2 pAnode = qHit.xy + rdIn.xy * ((-0.024 - zGlass) * invZ); // Ceramic anode & phosphor
-
-    // Anti-aliasing footprint on anode plane (fwidth clamped against border jumps)
-    float fwAnode = clamp(length(fwidth(pAnode)) * 0.72, 0.0007, 0.014);
-
-    // --- 1. Ceramic Anode Substrate & Printed Silver-Paste Traces ---
-    vec3 subBase = vec3(0.036, 0.042, 0.048);
-    // Fine conductive traces running vertically down toward the bottom pins
-    float traceX = abs(fract((pAnode.x + 0.069) / 0.138) - 0.5) * 0.138;
-    float fwTrace = clamp(fwidth(pAnode.x), 0.0006, 0.012);
-    float traceLine = (1.0 - smoothstep(0.006 - fwTrace, 0.006 + fwTrace, traceX)) *
-                      smoothstep(0.22, -0.22, pAnode.y) *
-                      step(abs(pAnode.x), 1.12);
-    // Subtle ceramic grain
-    float cerGrain = valueNoise(pAnode * 140.0) * 0.012;
-    vec3 col = subBase + cerGrain + vec3(0.035, 0.040, 0.046) * traceLine;
-
-    // Subtle dark-gray rectangular grid-compartment borders on substrate
-    float bezelIn = sdBox2D(pAnode, vec2(1.14, 0.35));
-    float windowMask = 1.0 - smoothstep(-0.008, 0.008, bezelIn);
-
-    // --- 2. 7-Segment Digits ("12:48" -> "09:35" via uOpen) ---
-    float blendT = smoothstep(0.32, 0.68, uOpen);
-    float allSegCov = 0.0;
-    float litCyanCov = 0.0;
-    float litAmberCov = 0.0;
-    float unlitAmberCov = 0.0;
-
-    // Digit positions: left & center
-    vec2 d0 = evalDigit(pAnode - vec2(-0.88, -0.01), digitMask(1), digitMask(0), blendT, fwAnode);
-    vec2 d1 = evalDigit(pAnode - vec2(-0.56, -0.01), digitMask(2), digitMask(9), blendT, fwAnode);
-    vec2 d2 = evalDigit(pAnode - vec2(-0.14, -0.01), digitMask(4), digitMask(3), blendT, fwAnode);
-    vec2 d3 = evalDigit(pAnode - vec2( 0.18, -0.01), digitMask(8), digitMask(5), blendT, fwAnode);
-
-    allSegCov = max(max(d0.x, d1.x), max(d2.x, d3.x));
-    litCyanCov = max(max(d0.y, d1.y), max(d2.y, d3.y));
-
-    // Colon ":" between 12 and 48 (classic slanted square dots)
-    vec2 colUV = pAnode - vec2(-0.35, -0.01);
-    colUV.x -= colUV.y * 0.115;
-    float dColonTop = sdBox2D(colUV - vec2(0.0,  0.072), vec2(0.019, 0.021));
-    float dColonBot = sdBox2D(colUV - vec2(0.0, -0.072), vec2(0.019, 0.021));
-    float colonCov = 1.0 - smoothstep(-fwAnode, fwAnode, min(dColonTop, dColonBot));
-    // Gentle 1Hz-like pulse on colon, always strongly readable
-    float colonPulse = 0.82 + 0.18 * sin(uTime * 3.14159);
-    allSegCov = max(allSegCov, colonCov);
-    litCyanCov = max(litCyanCov, colonCov * colonPulse);
-
-    // Subtle top annunciator indicator pills (hi-fi VFD deck accents)
-    float annX0 = sdBox2D(pAnode - vec2(-0.88, 0.255), vec2(0.075, 0.014));
-    float annX1 = sdBox2D(pAnode - vec2(-0.56, 0.255), vec2(0.055, 0.014));
-    float annX2 = sdBox2D(pAnode - vec2(-0.14, 0.255), vec2(0.065, 0.014));
-    float annCov0 = 1.0 - smoothstep(-fwAnode, fwAnode, annX0);
-    float annCov1 = 1.0 - smoothstep(-fwAnode, fwAnode, annX1);
-    float annCov2 = 1.0 - smoothstep(-fwAnode, fwAnode, annX2);
-    allSegCov = max(allSegCov, max(annCov0, max(annCov1, annCov2)));
-    litCyanCov = max(litCyanCov, annCov0 * (1.0 - 0.55 * blendT) + annCov1 * (0.25 + 0.75 * blendT));
-
-    // --- 3. Stereo L/R Peak-Meter Bars (Right Side, x in [0.46, 1.04]) ---
-    // Two vertical columns of 9 horizontal phosphor bars each (bottom=0 .. top=8)
-    // Bars 0..5: Cyan-Aqua ZnO:Zn, Bars 6..8: Red-Amber Peak Zone
-    vec2 mUV = pAnode - vec2(0.74, -0.01);
-    float barPitchY = 0.044;
-    float barIdx = floor((mUV.y + 0.198) / barPitchY);
-    if (barIdx >= 0.0 && barIdx <= 8.0) {
-        float barCenterY = -0.198 + (barIdx + 0.5) * barPitchY;
-        float dBarL = sdBox2D(vec2(mUV.x + 0.135, mUV.y - barCenterY), vec2(0.095, 0.0135));
-        float dBarR = sdBox2D(vec2(mUV.x - 0.135, mUV.y - barCenterY), vec2(0.095, 0.0135));
-        float covL = 1.0 - smoothstep(-fwAnode, fwAnode, dBarL);
-        float covR = 1.0 - smoothstep(-fwAnode, fwAnode, dBarR);
-        float barCov = max(covL, covR);
-
-        // Animated audio-like micro-flutter + uOpen pushes peak bars higher!
-        float flutterL = 0.28 * sin(uTime * 4.2 + 0.5) + 0.14 * sin(uTime * 9.7);
-        float flutterR = 0.28 * sin(uTime * 3.8 + 1.9) + 0.14 * sin(uTime * 8.3);
-        // At uOpen=0: L lights through bar 6 (1 red-amber peak bar lit), R through bar 4
-        // At uOpen=1: L lights through bar 8 (all 3 red-amber peak bars), R through bar 7
-        float levelL = mix(6.15, 8.65, uOpen) + flutterL;
-        float levelR = mix(4.35, 7.55, uOpen) + flutterR;
-
-        float onL = smoothstep(barIdx - 0.25, barIdx + 0.15, levelL);
-        float onR = smoothstep(barIdx - 0.25, barIdx + 0.15, levelR);
-        float barLit = max(covL * onL, covR * onR);
-
-        bool isPeakZone = (barIdx >= 5.5);
-        if (isPeakZone) {
-            unlitAmberCov = max(unlitAmberCov, barCov);
-            litAmberCov = max(litAmberCov, barLit);
-        } else {
-            allSegCov = max(allSegCov, barCov);
-            litCyanCov = max(litCyanCov, barLit);
-        }
-    }
-
-    // Center dB scale tick marks between L and R meter columns
-    float tickY = abs(fract((mUV.y + 0.198) / barPitchY) - 0.5) * barPitchY;
-    float dTick = max(abs(mUV.x) - 0.012, tickY - 0.003);
-    float tickMask = step(abs(mUV.y), 0.195) * (1.0 - smoothstep(-fwAnode, fwAnode, dTick));
-    allSegCov = max(allSegCov, tickMask * 0.75);
-    litCyanCov = max(litCyanCov, tickMask * 0.55);
-
-    // --- 4. Phosphor Material Shading (Unlit Matte-Gray + Lit ZnO:Zn Cyan & Red-Amber) ---
-    // Granular phosphor powder micro-texture
-    float phosGrain = 0.90 + 0.18 * valueNoise(pAnode * 260.0);
-
-    // Studio key light diffuse illumination on interior substrate & unlit phosphor
-    float nDotL = clamp(dot(vec3(0.0, 0.0, 1.0), keyDirLocal), 0.15, 1.0);
-    float lightBoost = (uLightMode == 1) ? 1.55 : 0.85;
-
-    // Unlit matte-gray phosphor pads (clearly visible alongside lit segments!)
-    vec3 unlitCyanMat = vec3(0.19, 0.22, 0.21) * phosGrain * nDotL * lightBoost;
-    vec3 unlitAmberMat = vec3(0.22, 0.17, 0.16) * phosGrain * nDotL * lightBoost;
-    col = mix(col, unlitCyanMat, allSegCov * windowMask);
-    col = mix(col, unlitAmberMat, unlitAmberCov * windowMask);
-
-    // Phosphor emission (muted in uLightMode == 1 so structure/grid/glass/pins read cleanly)
-    float emitScale = (uLightMode == 1) ? 0.14 : ((uLightMode == 3) ? 1.15 : 1.0);
-    vec3 cyanGlow  = vec3(0.14, 0.98, 0.86) * 2.15 * phosGrain * emitScale;
-    vec3 amberGlow = vec3(1.00, 0.26, 0.06) * 2.35 * phosGrain * emitScale;
-
-    col += cyanGlow * litCyanCov * windowMask;
-    col += amberGlow * litAmberCov * windowMask;
-
-    // Subtle soft optical bloom/bleed on adjacent ceramic substrate around active phosphor zones
-    float digBloom = exp(-12.0 * length(max(abs(pAnode - vec2(-0.35, -0.01)) - vec2(0.62, 0.16), 0.0)));
-    float metBloom = exp(-18.0 * length(max(abs(pAnode - vec2(0.74, 0.06)) - vec2(0.22, 0.14), 0.0)));
-    col += vec3(0.04, 0.24, 0.21) * digBloom * 0.24 * emitScale * windowMask;
-    col += vec3(0.28, 0.08, 0.02) * metBloom * (0.14 + 0.18 * uOpen) * emitScale * windowMask;
-
-    // --- 5. Layer 2: Delicate Hexagonal Metallic Control-Grid Mesh ---
-    float hexCov = evalHexGrid(pGrid, 28.0, 0.068);
-    // Vertical grid frame dividers separating digit & meter sections
-    float fwGrid = clamp(fwidth(pGrid.x), 0.0006, 0.012);
-    float frameBar = 1.0 - smoothstep(0.005 - fwGrid, 0.005 + fwGrid, abs(pGrid.x - 0.39));
-    float gridMask = max(hexCov, frameBar * 0.85) * windowMask;
-
-    // Metallic photo-etched steel grid color: reflects studio light + catches phosphor rim glow
-    vec3 Hgrid = normalize(keyDirLocal - rdIn);
-    float gridSpec = pow(max(dot(vec3(0.0, 0.0, 1.0), Hgrid), 0.0), 28.0);
-    vec3 gridCol = vec3(0.16, 0.17, 0.18) * (0.45 + 0.75 * nDotL) + vec3(0.42, 0.44, 0.48) * gridSpec;
-    // Phosphor light scattering off underside of hex wires
-    gridCol += vec3(0.07, 0.36, 0.32) * digBloom * 0.45 * emitScale;
-    gridCol += vec3(0.32, 0.10, 0.03) * metBloom * (0.25 + 0.25 * uOpen) * emitScale;
-
-    col = mix(col, gridCol, gridMask * 0.74);
-
-    // --- 6. Layer 1: Fine Horizontal Cathode Heater Wires ---
-    float wireDist = min(abs(pWire.y - 0.155), min(abs(pWire.y), abs(pWire.y + 0.155)));
-    float fwWire = clamp(fwidth(pWire.y), 0.0004, 0.008);
-    float wireCov = (1.0 - smoothstep(0.0022 - fwWire, 0.0022 + fwWire, wireDist)) * windowMask;
-    // Ultra-subtle dull cherry heater glow near ends + dark tungsten specular
-    float endGlow = smoothstep(0.75, 1.12, abs(pWire.x)) * 0.22 * emitScale;
-    vec3 wireCol = vec3(0.14, 0.13, 0.13) + vec3(0.32, 0.30, 0.28) * gridSpec + vec3(0.55, 0.16, 0.05) * endGlow;
-    col = mix(col, wireCol, wireCov * 0.82);
-
-    // --- 7. Perimeter Black Ceramic Frit Mask & Silvery Barium Getter Flash ---
-    // Opaque dark frit border frame around the inner display window
-    float fritMask = smoothstep(-0.006, 0.012, bezelIn);
-    vec3 fritCol = vec3(0.028, 0.030, 0.033) * (0.6 + 0.6 * nDotL);
-    // Subtle metallic barium getter spot in upper-left corner inside glass
-    float getterD = length((qHit.xy - vec2(-1.12, 0.33)) * vec2(0.85, 1.15));
-    float getterSpot = smoothstep(0.16, 0.06, getterD);
-    vec3 getterCol = vec3(0.32, 0.35, 0.38) * (0.5 + 0.8 * gridSpec);
-    fritCol = mix(fritCol, getterCol, getterSpot * 0.72);
-
-    col = mix(col, fritCol, fritMask);
-
-    // Dark smoked glass optical tint transmission
-    vec3 smokeTint = (uLightMode == 1) ? vec3(0.76) : vec3(0.66, 0.74, 0.72);
-    col *= smokeTint;
-
-    emitInfo = vec2(litCyanCov, litAmberCov);
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping (calibrated for hero lum 10..246, 0% black/clipped)
-// -----------------------------------------------------------------------------
 vec3 acesToneMap(vec3 x) {
     x = max(x, vec3(0.0));
     const float a = 2.51;
@@ -562,234 +210,182 @@ vec3 acesToneMap(vec3 x) {
 }
 
 // -----------------------------------------------------------------------------
-// Main Raymarch & Shading
-// -----------------------------------------------------------------------------
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / uResolution.y;
-
-    // Camera setup: uCamMode 0 = Hero, 1 = ~2.5x Macro
-    vec3 ro, ta;
-    float fl;
-    if (uCamMode == 1) {
-        // ~2.5x Macro framed on "48" digits + red-amber peak bars + hex grid + heater wires + pins
-        ro = vec3(0.28, 0.78, 1.32);
-        ta = vec3(0.26, 0.67, 0.02);
-        fl = 2.75;
-    } else {
-        // Hero 3/4 establishing shot showing full VFD glass envelope, exhaust pip & all pins on bench
-        ro = vec3(-1.05, 1.48, 5.65);
-        ta = vec3(0.06, 0.58, 0.00);
-        fl = 1.75;
+// Four accumulators: printed pad, driven area, short and wide scatter.
+vec4 pad(float d,float drive){
+    float a=inside(d);
+    return vec4(a,drive*vec3(a,exp(-max(d,0.)*98.),exp(-max(d,0.)*22.)));
+}
+vec4 digit(vec2 p,int a,int b,float state){
+    p.x-=.085*p.y;
+    vec4 ink=vec4(0);
+    for(int i=0;i<7;++i){
+        float drive=mix(float((a>>i)&1),float((b>>i)&1),state);
+        bool h=i==0||i==3||i==6;
+        float y=i==0?.194:(i==3?-.194:0.);
+        vec2 uv=h?p-vec2(0,y):p.yx-vec2(i==1||i==5?.097:-.097,i<3?.096:-.096);
+        float d=sdHexSeg(uv,h?.090:.091,.022);
+        vec4 v=pad(d,drive);
+        ink.xy=max(ink.xy,v.xy);
+        ink.zw+=v.zw;
     }
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + fl * cw);
-
-    // Key light direction & color per uLightMode
-    vec3 keyDir, keyCol, fillDir, fillCol;
-    if (uLightMode == 1) {
-        keyDir  = normalize(vec3(-0.42, 0.78, 0.46));
-        keyCol  = vec3(1.25);
-        fillDir = normalize(vec3(0.65, 0.48, 0.58));
-        fillCol = vec3(0.45);
-    } else if (uLightMode == 2) {
-        keyDir  = normalize(vec3(0.92, 0.24, 0.30));
-        keyCol  = vec3(1.55, 1.44, 1.28);
-        fillDir = normalize(vec3(-0.55, 0.55, 0.62));
-        fillCol = vec3(0.24, 0.27, 0.32);
-    } else if (uLightMode == 3) {
-        keyDir  = normalize(vec3(-0.18, 0.42, -0.89));
-        keyCol  = vec3(1.65, 1.72, 1.88);
-        fillDir = normalize(vec3(0.35, 0.55, 0.75));
-        fillCol = vec3(0.30, 0.33, 0.38);
-    } else {
-        keyDir  = normalize(vec3(-0.42, 0.76, 0.49));
-        keyCol  = vec3(1.25, 1.20, 1.14);
-        fillDir = normalize(vec3(0.68, 0.46, -0.56));
-        fillCol = vec3(0.46, 0.52, 0.64);
+    return ink;
+}
+// Two correlated detector outputs. Integer harmonics share a three-second period.
+float level(float side){
+    float a=phase-.29*side;
+    float signal=4.85+1.65*sin(2.*a+2.4)+1.45*sin(5.*a+1.5)
+                 +.94*sin(7.*a+.7+side)+.86*cos(3.*a+side*2.);
+    return clamp(signal+2.35*uOpen,1.,9.);
+}
+vec3 phosphor(vec4 m,vec3 pigment,float powder){
+    float gain=uLightMode==1?.065:1.;
+    return pigment*gain*(m.y*powder+.092*m.z+.023*m.w);
+}
+vec3 chamber(vec3 q,vec3 rd){
+    // Parallel wall: ray resumes its incident direction after the cover.
+    vec3 r=refract(rd,vec3(0,0,1),1./1.52);
+    vec2 cover=q.xy+r.xy*(-.027/r.z);
+    vec2 slope=rd.xy/rd.z;
+    vec2 p=cover-.099*slope, g=cover-.051*slope, w=cover-.019*slope;
+    float state=smoothstep(.32,.68,uOpen);
+    float grain=valueNoise(p*397.);
+    float light=uLightMode==1?2.:(uLightMode==3?.57:1.);
+    vec3 c=vec3(.009,.013,.019)*(.8+.35*grain)*light;
+    float pin=clamp(round(p.x/.138),-8.,8.);
+    vec2 lead=p-vec2(pin*.138,-.337);
+    float lug=sdBox2D(lead+vec2(0,.016),vec2(.015,.025));
+    lead.x+=sign(pin)*.022*smoothstep(.012,.043,lead.y);
+    float trace=min(lug,sdBox2D(lead-vec2(0,.045),vec2(.004,.039)));
+    c+=vec3(.13,.104,.073)*inside(trace)*(.45+.55*grain)*light;
+    c+=vec3(.11)*inside(length(lead)-.008);
+    c+=vec3(.093,.087,.073)*inside(abs(length(lead-vec2(0,.084))-.006)-.003);
+    vec4 aqua=vec4(0),hot=vec4(0);
+    for(int i=0;i<4;i++){
+        float x=float(i)*.312-.89+step(1.5,float(i))*.094;
+        int a=i==0?1:i==1?2:i==2?4:8;
+        int b=i==0?0:i==1?9:i==2?3:5;
+        aqua+=digit(p-vec2(x,-.014),digitMask(a),digitMask(b),state);
+        if(i<3)aqua+=pad(sdBox2D(p-vec2(x,.261),vec2(.066,.010)),i==0?1.-state:i==1?state:0.);
     }
-
-    // Raymarch scene (bench y=0 + hero VFD)
-    float t = 0.0;
-    float tMax = 24.0;
-    bool hit = false;
-    for (int i = 0; i < 96; i++) {
-        vec3 p = ro + rd * t;
-        float d = mapScene(p);
-        if (d < 0.0006) {
-            hit = true;
-            break;
+    vec2 dotUV=p-vec2(-.375,-.014);
+    dotUV.x-=dotUV.y*.105;
+    aqua+=pad(length(vec2(dotUV.x,abs(dotUV.y)-.081))-.022,.015+.985*smoothstep(-.4,.45,cos(3.*phase)));
+    for(int i=0;i<9;i++){
+        float y=float(i)*.051-.216;
+        for(int j=0;j<2;j++){
+            vec2 uv=p-vec2(.588+.264*float(j),y);
+            float drive=smoothstep(-.49,.49,level(float(j))-float(i)-.5);
+            vec4 m=pad(sdBox2D(uv,vec2(.091,.014))-.002,drive);
+            if(i>5)hot+=m;else aqua+=m;
         }
-        t += d;
-        if (t > tMax) break;
+        aqua+=pad(sdBox2D(p-vec2(.72,y),vec2(i%3==0?.018:.009,.003)),.23);
     }
-
-    vec3 col = studioEnv(rd);
-
-    if (hit) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p);
-        // QA rule 2: exact bench classification
-        bool isBench = (p.y <= dHero + 0.001);
-
-        if (isBench) {
-            // Dark matte-anodized studio bench at y = 0.0
-            vec3 N = vec3(0.0, 1.0, 0.0);
-            float grain = valueNoise(p.xz * 42.0) * 0.015 + valueNoise(p.xz * 140.0) * 0.008;
-            vec3 albedo = (uLightMode == 1)
-                ? vec3(0.11 + grain)
-                : vec3(0.048, 0.052, 0.058) + grain;
-
-            // QA rule 3: hero-only soft shadow with bias p + N * 0.014
-            float sh = calcSoftShadow(p + N * 0.014, keyDir, 6.0, 11.0);
-            float ao = calcAO(p, N);
-
-            float ndl = max(dot(N, keyDir), 0.0);
-            float ndf = max(dot(N, fillDir), 0.0);
-
-            vec3 H = normalize(keyDir - rd);
-            float spec = pow(max(dot(N, H), 0.0), 34.0) * 0.22 * sh;
-            float fres = pow(1.0 - max(dot(N, -rd), 0.0), 5.0);
-
-            col = albedo * (keyCol * ndl * sh * 0.85 + fillCol * ndf * 0.35 + vec3(0.12) * ao);
-            col += keyCol * spec;
-            col += studioEnv(reflect(rd, N)) * mix(0.03, 0.24, fres) * ao;
-
-            // Soft cyan-aqua & red-amber VFD area-light bounce onto the studio bench in front of display
-            if (uLightMode != 1) {
-                vec3 toCyan = vec3(-0.30, 0.72, 0.22) - p;
-                float distC = length(toCyan);
-                float frontC = smoothstep(-0.15, 0.35, p.z);
-                float bounceC = frontC / (1.0 + 1.8 * distC * distC);
-
-                vec3 toAmber = vec3(0.76, 0.78, 0.22) - p;
-                float distA = length(toAmber);
-                float bounceA = frontC / (1.0 + 2.4 * distA * distA);
-
-                float benchGlowScale = (uLightMode == 3) ? 0.55 : 0.42;
-                col += vec3(0.06, 0.48, 0.42) * bounceC * benchGlowScale * (0.45 + 0.55 * fres);
-                col += vec3(0.42, 0.11, 0.03) * bounceA * (0.18 + 0.24 * uOpen) * benchGlowScale * (0.45 + 0.55 * fres);
-            }
-
-            // Distance studio vignette fade into cyclorama horizon (keep foreground bench crisp)
-            float fogT = max(t - 6.2, 0.0);
-            float fog = 1.0 - exp(-0.016 * fogT * fogT);
-            col = mix(col, studioEnv(rd), clamp(fog, 0.0, 0.85));
-        } else {
-            // Hero VFD geometry
-            vec2 hm = mapHeroMat(p);
-            int matId = int(hm.y + 0.5);
-            vec3 N = calcNormalHero(p);
-            vec3 V = -rd;
-            float ndv = max(dot(N, V), 0.0);
-            float sh = calcSoftShadow(p + N * 0.014, keyDir, 5.0, 12.0);
-            float ao = calcAO(p, N);
-
-            vec3 q = toVfdLocal(p);
-            vec3 nLocal = normalize(toVfdDir(N));
-            vec3 rdLocal = normalize(toVfdDir(rd));
-            vec3 keyLocal = normalize(toVfdDir(keyDir));
-
-            if (matId == 1) {
-                // Dark smoked reflective glass envelope
-                float fres = 0.045 + 0.955 * pow(1.0 - ndv, 5.0);
-                vec3 R = reflect(rd, N);
-                vec3 envRefl = studioEnv(R);
-
-                vec3 Hk = normalize(keyDir + V);
-                float specK = pow(max(dot(N, Hk), 0.0), 180.0) * sh;
-                vec3 Hf = normalize(fillDir + V);
-                float specF = pow(max(dot(N, Hf), 0.0), 96.0);
-
-                // Check if hit is on the front viewing face (vs glass side/bevel/exhaust pip)
-                bool isFrontFace = (nLocal.z > 0.55 && q.x < ENV_HALF.x - 0.01);
-
-                vec3 interiorCol;
-                vec2 emitInfo = vec2(0.0);
-                if (isFrontFace) {
-                    interiorCol = shadeVfdInterior(q, rdLocal, nLocal, keyLocal, emitInfo);
-                } else {
-                    // Beveled glass edge, perimeter seal, and vacuum exhaust pip:
-                    // Deep green-charcoal optical glass thickness + internal edge-lit phosphor bounce
-                    float edgeRim = pow(1.0 - ndv, 2.5);
-                    interiorCol = (uLightMode == 1)
-                        ? vec3(0.14 + 0.18 * edgeRim)
-                        : vec3(0.032, 0.056, 0.052) + vec3(0.05, 0.14, 0.12) * edgeRim;
-                    // Subtle cyan/amber internal light piping along the fused glass edges
-                    if (uLightMode != 1) {
-                        float pipingCyan = smoothstep(0.65, -0.4, q.x) * 0.16;
-                        float pipingAmber = smoothstep(0.35, 1.15, q.x) * (0.08 + 0.12 * uOpen);
-                        interiorCol += vec3(0.08, 0.45, 0.40) * pipingCyan * (0.4 + 0.6 * edgeRim);
-                        interiorCol += vec3(0.45, 0.12, 0.03) * pipingAmber * (0.4 + 0.6 * edgeRim);
-                    }
-                    // Exhaust pip bright glass catchlight
-                    if (q.x > ENV_HALF.x) {
-                        interiorCol += vec3(0.08, 0.10, 0.11) * (0.5 + 0.5 * sh);
-                    }
-                }
-
-                // Combine transmitted interior + Fresnel smoked glass reflection
-                float reflWeight = isFrontFace ? mix(0.16, 0.88, fres) : mix(0.28, 0.94, fres);
-                col = mix(interiorCol, envRefl, reflWeight);
-                col += keyCol * specK * 0.95 + fillCol * specF * 0.40;
-
-                // Subtle rim backlight highlight in backlit mode
-                if (uLightMode == 3) {
-                    col += vec3(0.38, 0.45, 0.52) * pow(1.0 - ndv, 3.0) * 0.75;
-                }
-            } else if (matId == 2) {
-                // Tinned-nickel metallic solder-pin legs
-                vec3 baseMetal = (uLightMode == 1)
-                    ? vec3(0.68)
-                    : vec3(0.74, 0.75, 0.77);
-                // Subtle brushed vertical grain along pins
-                float brush = 0.92 + 0.12 * valueNoise(vec2(q.x * 220.0, q.y * 24.0));
-                baseMetal *= brush;
-
-                vec3 R = reflect(rd, N);
-                vec3 envRefl = studioEnv(R);
-                float fres = 0.72 + 0.28 * pow(1.0 - ndv, 4.0);
-
-                float ndl = max(dot(N, keyDir), 0.0);
-                vec3 Hk = normalize(keyDir + V);
-                float specK = pow(max(dot(N, Hk), 0.0), 48.0) * sh;
-                vec3 Hf = normalize(fillDir + V);
-                float specF = pow(max(dot(N, Hf), 0.0), 32.0);
-
-                col = baseMetal * (envRefl * fres * 0.92 + keyCol * ndl * sh * 0.28) * ao;
-                col += baseMetal * (keyCol * specK * 0.85 + fillCol * specF * 0.35);
-
-                // Subtle cyan/amber downward reflection from glowing VFD onto upper pin shoulders
-                if (uLightMode != 1) {
-                    float nearGlass = smoothstep(-0.74, -0.48, q.y);
-                    float isRight = smoothstep(0.25, 0.85, q.x);
-                    vec3 pinGlow = mix(vec3(0.05, 0.32, 0.28), vec3(0.30, 0.09, 0.02) * (0.4 + 0.6 * uOpen), isRight);
-                    col += pinGlow * nearGlass * 0.35;
-                }
-            } else {
-                // Dark ceramic glass-frit seal strip at bottom of envelope
-                vec3 fritAlbedo = (uLightMode == 1) ? vec3(0.22) : vec3(0.09, 0.095, 0.105);
-                float ndl = max(dot(N, keyDir), 0.0);
-                float ndf = max(dot(N, fillDir), 0.0);
-                vec3 Hk = normalize(keyDir + V);
-                float specK = pow(max(dot(N, Hk), 0.0), 22.0) * sh;
-                col = fritAlbedo * (keyCol * ndl * sh * 0.9 + fillCol * ndf * 0.4 + vec3(0.18) * ao);
-                col += keyCol * specK * 0.18;
-            }
-        }
+    // L and R channel legends, etched from the same phosphor.
+    vec2 l=p-vec2(.588,.259),b=p-vec2(.852,.259);
+    float letter=min(sdBox2D(l+vec2(.014,0),vec2(.004,.022)),sdBox2D(l+vec2(0,.018),vec2(.018,.004)));
+    letter=min(letter,sdBox2D(b+vec2(.014,0),vec2(.004,.022)));
+    letter=min(letter,abs(sdBox2D(b-vec2(0,.009),vec2(.013,.010)))-.0038);
+    letter=min(letter,sdBox2D(vec2(b.x+.68*b.y-.003,b.y+.011),vec2(.004,.011)));
+    aqua+=pad(letter,.65);
+    float powder=.7+.56*grain;
+    c=mix(c,vec3(.054,.073,.075)*light*powder,clamp(aqua.x+hot.x,0.,1.));
+    vec3 emission=phosphor(aqua,vec3(.102,2.38,1.54),powder)+phosphor(hot,vec3(2.6,.39,.04),powder);
+    c+=emission;
+    // Fine etched control mesh with individual welded frames.
+    float gate=sdBox2D(g,vec2(1.058,.305));
+    float rail=min(abs(gate),min(abs(g.x-.38),min(abs(g.x+.734),min(abs(g.x+.015),abs(abs(g.x+.375)-.048)))));
+    float metal=.035+.105*sq(sin(4.*g.x+g.y))+.055*grain;
+    vec2 mesh=g/.013;
+    vec2 period=vec2(1,1.73205);
+    vec2 v=mod(mesh,period)-.5*period,t=mod(mesh+.5*period,period)-.5*period;
+    v=abs(dot(v,v)<dot(t,t)?v:t);
+    float d=.5-max(v.x,dot(v,vec2(.5,.866025)));
+    float wire=inside(d*.013-.00049)*min(1.,.00078/px);
+    c=mix(c,vec3(metal*.35)*light,wire*inside(gate)*.76);
+    c=mix(c,vec3(.87,.96,1.)*metal*light,inside(rail-.0034)*inside(gate-.004)*.82);
+    // Tensioned cathodes and folded end clamps.
+    float row=clamp(round(w.y/.121),-2.,2.);
+    vec2 end=vec2(abs(w.x)-1.102,w.y-row*.121);
+    float tab=sdBox2D(end,vec2(.035,.015));
+    float anchor=sdBox2D(vec2(end.x-.03,w.y),vec2(.012,.287));
+    c=mix(c,vec3(.28,.22,.153)*(.22+.63*exp(-sq((abs(end.y)-.011)*311.))+.33*exp(-sq((end.x-.034)*211.))+.13*grain),inside(min(tab,anchor)));
+    c=mix(c,vec3(.045,.029,.024),inside(max(abs(end.y)-.0008,end.x))*min(1.,.0011/px));
+    c+=vec3(.31,.26,.2)*inside(length(end)-.007);
+    c+=emission*.045;
+    float border=sdBox2D(cover,vec2(1.174,.375))-.017;
+    vec3 seal=vec3(.017,.021,.025)*(.58+.76*valueNoise(cover*165.));
+    seal+=vec3(.055,.084,.081)*exp(-abs(border-.026)*270.);
+    seal+=vec3(.023,.039,.036)*smoothstep(.032,.061,border);
+    // A second reflected image appears inside the front wall at the seal.
+    float edge=sdBox2D(q.xy,vec2(1.201,.405))-.021;
+    seal+=vec3(.094,.124,.116)*exp(-abs(edge)*370.);
+    seal+=vec3(.056,.067,.058)*exp(-abs(edge-.012)*580.);
+    c=mix(c,seal,inside(-border));
+    return c*exp(-vec3(.44,.25,.28)/abs(r.z));
+}
+vec3 studio(vec3 r,vec3 p){
+    vec3 c=vec3(.024,.031,.044);
+    float a=r.x+.34*p.x+.29*r.y+.13*p.y;
+    c+=vec3(.82,.93,1.1)*smoothstep(.59,.74,a)*smoothstep(.12,.44,r.z);
+    c+=vec3(.27,.34,.39)*exp(-sq((a-.53)/.009))*smoothstep(.15,.45,r.z);
+    c+=vec3(2.5,2.22,1.91)*smoothstep(.66,.76,-r.x-.22*r.y);
+    c+=vec3(2.1,2.39,2.7)*smoothstep(.68,.82,r.y+.25*r.x);
+    c+=vec3(1.4,1.24,.99)*exp(-sq((r.z-.09)*14.));
+    return c;
+}
+vec3 render(vec2 frag){
+    vec2 uv=(frag-.5*uResolution)/min(uResolution.y,uResolution.x*.75);
+    bool macro=uCamMode==1;
+    vec3 target=macro?vec3(.45,-.025,.0):vec3(.035,-.159,0);
+    vec3 ro=target+(macro?vec3(.58,-.85,1.95):vec3(-1.38,-2.64,4.68));
+    vec3 f=normalize(target-ro),x=normalize(cross(f,vec3(0,1,0))),y=cross(x,f);
+    uv=(macro?mat2(.998,-.063,.063,.998):mat2(.945,-.327,.327,.945))*uv;
+    vec3 rd=normalize(f*2.35+x*uv.x+y*uv.y);
+    float floorT=(-.102-ro.z)/rd.z;
+    float t=(.103-ro.z)/rd.z;
+    vec2 hit=vec2(0);
+    for(int i=0;i<96;i++){
+        hit=mapHeroMat(ro+t*rd);
+        if(hit.x<.00015||t>=floorT)break;
+        t+=hit.x;
     }
-
-    // Mode 1: enforce strict pure neutral grayscale
-    if (uLightMode == 1) {
-        float g = dot(col, vec3(0.299, 0.587, 0.114));
-        col = vec3(g);
+    vec3 key=normalize(uLightMode==2?vec3(.96,.15,.23):uLightMode==3?vec3(.16,1.,.39):vec3(-.68,.78,.94));
+    vec3 c;
+    px=t/(2.35*min(uResolution.y,uResolution.x*.75))*.64;
+    if(t>=floorT||hit.x>.00015){
+        vec3 p=ro+floorT*rd;
+        float shadow=calcSoftShadow(p+vec3(0,0,.003),key,1.8,7.);
+        float ao=1.-.85*exp(-max(0.,sdBox2D(p.xy,ENV_HALF.xy))*16.);
+        float grain=.75+.26*valueNoise(p.xy*361.)+.14*valueNoise(p.xy*72.)+.18*valueNoise(p.xy*7.);
+        c=vec3(.033,.046,.061)*grain*ao*(.24+shadow*.83)*exp(-.41*dot(p.xy,p.xy));
+        c+=vec3(.003,.004,.006);
+    }else{
+        vec3 p=ro+t*rd,n=calcNormalHero(p);
+        vec3 r=reflect(rd,n);
+        float fres=pow(clamp(1.+dot(n,rd),0.,1.),5.);
+        vec3 env=studio(r,p);
+        float light=max(0.,dot(n,key));
+        if(hit.y==1.){
+            vec3 side=vec3(.018,.046,.041)*(.28+light+.58*sq(cos(72.*p.z)));
+            side+=vec3(.048,.084,.073)*exp(-sq((abs(p.z)-.073)/.006));
+            if(p.x>1.28)side+=vec3(.06,.1,.09)*sq(sin(106.*p.y));
+            bool front=n.z>.94&&p.z>.098;
+            c=front?chamber(p,rd):side;
+            c=mix(c,env,(front?.043:.14)+.8*fres);
+            if(uLightMode==2)c+=vec3(.09,.07,.04)*exp(-sq((p.x-.24*p.y-1.)*6.));
+            if(uLightMode==3)c+=vec3(.12,.16,.21)*light*light+vec3(.04,.067,.088)*smoothstep(.17,.5,p.y);
+        }else if(hit.y==2.){
+            float brush=.75+.39*valueNoise(p.xy*vec2(514,46));
+            float shine=.5+.5*cos(26.*p.y+2.6*p.x);
+            c=vec3(.98,.92,.81)*brush*(env*.29+.014+.072*light+.58*shine*shine);
+            c*=smoothstep(.45,.59,-p.y)*.79+.21;
+        }else c=vec3(.032,.026,.024)*(.32+light)*(.65+.55*valueNoise(p.xz*182.))+env*.044;
     }
-
-    // Tone mapping & sRGB encode
-    col = acesToneMap(col);
-    col = pow(col, vec3(1.0 / 2.2));
-
-    fragColor = vec4(col, 1.0);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.299,.587,.114)));
+    return pow(acesToneMap(c),vec3(1./2.2));
+}
+void main(){
+    phase=2.*PI*fract(uTime/3.);
+    vec2 d=vec2(.23,.24);
+    fragColor=vec4(.5*(render(gl_FragCoord.xy+d)+render(gl_FragCoord.xy-d)),1.);
 }

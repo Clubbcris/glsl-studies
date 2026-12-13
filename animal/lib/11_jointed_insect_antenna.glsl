@@ -19,134 +19,174 @@ float noise2(vec2 p){
     return mix(mix(rand(i),rand(i+vec2(1,0)),f.x),mix(rand(i+vec2(0,1)),rand(i+1.),f.x),f.y);
 }
 float grain(vec2 p){return .52*noise2(p)+.30*noise2(3.7*p)+.18*noise2(12.6*p);}
-vec2 screen(){return (2.*gl_FragCoord.xy-uResolution)/min(uResolution.y,.95*uResolution.x);}
-float pixel(){return 2./min(uResolution.y,.95*uResolution.x);}
-float capsule(vec3 p,vec3 a,vec3 b,float ra,float rb){vec3 d=b-a;float t=sat(dot(p-a,d)/dot(d,d));return length(p-a-t*d)-mix(ra,rb,t);}
-float oval(vec3 p,vec3 r){float k=length(p/r);return (k-1.)*min(r.x,min(r.y,r.z));}
-vec3 softLight(vec3 paint,vec3 n,vec3 view,vec3 key,float spec,float polish,float shadow){
-    float lit=max(0.,dot(n,key));
-    vec3 halfVector=normalize(key+view);
-    vec3 ambient=mix(vec3(.22,.22,.24),vec3(.56,.59,.60),.5+.5*n.z);
-    vec3 light=ambient+vec3(.79,.72,.61)*lit*shadow;
-    float glint=pow(max(0.,dot(n,halfVector)),polish)*spec*shadow;
-    return paint*light+glint*vec3(1.,.93,.80);
+uniform int uCamMode,uLightMode;
+uniform float uOpen;
+float px;
+vec3 L;
+vec3 light(vec3 c,vec3 n,float gloss,float ao){
+    vec3 h=normalize(L+vec3(0,0,1));
+    float spec=sat(dot(n,h));
+    float rim=sat(dot(n,normalize(vec3(.74,.62,-.19))));
+    return ao*(c*(vec3(.135,.175,.19)+vec3(1.5,1.16,.79)*sat(dot(n,L)))+
+        gloss*(vec3(.80,.93,1.)*(.23*pow(spec,18.)+1.3*pow(spec,135.))
+        +vec3(1.,.65,.26)*pow(rim,5.))+c*vec3(3.,1.4,.43)*pow(rim,3.));
 }
-
-const vec3 KEY=vec3(-.53,-.40,.87);
-vec3 anchor(){return vec3(-.70,-.21,.21);}
-vec3 joint(float j){
-    float t=max(0.,(j-2.)/25.);
-    vec3 base=anchor()+vec3(.34,.19,.37);
-    if(j<.5)return anchor();
-    if(j<1.5)return anchor()+vec3(.24,.12,.31);
-    return base+vec3(1.53*t,.12*sin(2.8*t)+.21*t*t,
-                     .36*sin(PI*t)-.19*t*t+.34*sin(uTime*1.06+.23*t)*t*t);
+vec3 grove(vec2 p){
+    float f=.56*noise2(spin(.42)*p*1.6+2.)+.29*noise2(spin(-.78)*p*2.8+4.)+.24*p.y+.08*p.x;
+    vec3 c=mix(vec3(.006,.021,.022),vec3(.135,.235,.128),smoothstep(.22,.97,f));
+    for(int i=0;i<56;i++){
+        float s=float(i);
+        vec2 a=vec2(rand(vec2(s,1)),rand(vec2(s,3)))*vec2(3,2.5)-vec2(1.5,1.25);
+        float r=.04+.29*rand(vec2(s,4));
+        c+=vec3(.95,1.,.61)*(.008+.105*rand(vec2(s,7)))*smoothstep(-.7,.9,a.y)*
+           (1.-smoothstep(.66*r,1.23*r,length(p-a)));
+    }
+    return c;
 }
-vec2 field(vec3 p){
-    vec3 head=p-vec3(-1.08,.09,-.26);
-    float h=oval(head,vec3(.70,.68,.64));
-    vec2 hit=vec2(h,0.);
-    vec3 e=p-vec3(-1.14,-.33,-.06);e.xz=spin(-.28)*e.xz;
-    float eye=oval(e,vec3(.39,.25,.28));
-    if(eye<hit.x)hit=vec2(eye,1.);
-    vec3 offset=p-anchor();
-    vec3 socketAxis=normalize(vec3(.62,-.52,.71));
-    vec3 socketX=normalize(cross(vec3(0,0,1),socketAxis));
-    vec3 v=vec3(dot(offset,socketX),dot(offset,cross(socketAxis,socketX)),dot(offset,socketAxis));
-    float socket=length(vec2(length(v.xy/vec2(1.14,.93))-.094,v.z+.002))-.017;
-    if(socket<hit.x)hit=vec2(socket,2.);
-    // The monotone x component bounds the candidate flagellomeres per ray sample.
-    int center=int(clamp((p.x-joint(2.).x)/1.53*25.+2.,2.,26.));
-    for(int k=0;k<7;k++){
-        int i=k<2?k:clamp(center+k-4,2,26);
-        float j=float(i),t=j/27.;
-        vec3 a=joint(j),b=joint(j+1.),axis=b-a;
-        float u=sat(dot(p-a,axis)/dot(axis,axis));
-        float radius=i==0?.069:i==1?.071:mix(.045,.012,t);
-        float sheath=radius*(.65+.28*u+.18*gauss((u-.76)/.17));
-        float d=length(p-mix(a,b,u))-sheath;
-        if(d<hit.x)hit=vec2(d,3.+j);
-        if(i>1){
-            vec3 side=normalize(cross(axis,vec3(0,1,0)));
-            for(int f=0;f<5;f++){
-                float s=float(f);
-                float az=TAU*(s*.20+.28*rand(vec2(j,s)));
-                vec3 hairAxis=cos(az)*side+sin(az)*normalize(cross(axis,side));
-                vec3 root=mix(a,b,.27+.61*rand(vec2(j+11.,s)))+hairAxis*radius*.81;
-                vec3 end=root+normalize(axis)*(.021+.034*rand(vec2(j,s)))+hairAxis*(.014+.90*radius);
-                float hair=capsule(p,root,end,.0032,.0008);
-                if(hair<hit.x)hit=vec2(hair,32.);
+vec2 hex(vec2 p){
+    vec2 g=vec2(1.,1.73205);
+    vec2 a=mod(p+.5*g,g)-.5*g,b=mod(p,g)-.5*g;
+    return dot(a,a)<dot(b,b)?a:b;
+}
+const vec2 root=vec2(-.665,-.444);
+vec3 head(vec2 p,vec3 bg){
+    vec2 q=(p-vec2(-.98,-1.05))/.84;
+    float d=length(q);
+    if(d>1.+px*2.)return bg;
+    vec3 n=vec3(q,sqrt(max(0.,1.-dot(q,q))));
+    vec2 uv=p+.13*n.z;
+    float g=grain(uv*87.);
+    vec2 socket=spin(-1.04)*(p-root);socket.x*=1.38;
+    float r=length(socket);
+    float pit=length(hex(uv*34.+2.*vec2(noise2(uv*21.),noise2(uv*17.))));
+    vec3 tint=mix(vec3(.029,.007,.003),vec3(.29,.077,.015),sat(.56*g+.63*grain(uv*8.)-.38*gauss(pit/.17)));
+    n=normalize(n+vec3(.18*(g-.5),.17*(noise2(uv*188.)-.5),0));
+    vec2 e=spin(-.37)*(p-vec2(-1.055,-.815))/vec2(.405,.304);
+    float de=length(e);
+    float ao=(1.-.78*gauss((de-1.)/.08))*(1.-.85*gauss(r/.165));
+    vec3 c=light(tint,n,.42,ao);
+    if(de<1.){
+        float h=sqrt(max(0.,1.-dot(e,e)));
+        vec2 grid=e*vec2(22,16)*(1.23-.24*h);
+        vec2 v=hex(grid);
+        float facet=rand(floor((grid-v)*3.+.5));
+        float edge=max(abs(v.x),dot(abs(v),vec2(.5,.866)));
+        vec3 en=normalize(vec3(spin(.37)*(e*vec2(.72,.93)+.32*v),h));
+        c=light(mix(vec3(.011,.005,.008),vec3(.11,.038,.012),sat(facet*.54+.28*e.y)),en,.82,
+                (.98-.68*smoothstep(.39,.51,edge))*smoothstep(.0,.27,h));
+    }
+    if(r<.156){
+        float roll=(r-.114)/.024;
+        vec3 sn=normalize(vec3(.35,.51,.65)+vec3(spin(1.04)*socket*roll*10.,0));
+        vec3 lip=light(tint*.85,sn,.43,.26+.73*gauss(roll));
+        c=mix(c,lip,1.-smoothstep(.136,.156,r));
+    }
+    return mix(c,bg,smoothstep(1.-px,1.+px,d));
+}
+float radius(float j,float t){
+    if(j<.5)return .046+.028*smoothstep(.22,.87,t)+.022*gauss(t/.155)-.023*smoothstep(.94,1.,t)+.004*gauss((t-.92)/.035);
+    if(j<1.5)return .05+.028*pow(max(0.,sin(PI*t)),.65)-.016*t;
+    float r=(.976+.048*rand(vec2(j,43)))*mix(.048,.011,pow((j-2.)/25.,1.3));
+    return r*(.69+.31*smoothstep(.03,.69,t)+.02*gauss((t-.77)/.15)-.29*smoothstep(.8,.988,t));
+}
+// Short recumbent setae on the head, growing away from the eye margin.
+vec3 pile(vec2 p,vec3 c){
+    if(length(p-vec2(-.98,-1.05))>.916)return c;
+    const float spacing=.041;
+    vec2 cell=floor(p/spacing);
+    for(int k=0;k<25;k++){
+        vec2 id=cell+vec2(k%5-2,k/5-2);
+        vec2 a=spacing*(id+vec2(rand(id),rand(id+42.)));
+        vec2 q=(a-vec2(-.98,-1.05))/.84;
+        float r=length(q);
+        if(r>1.||length(a-root)<.138||length(spin(-.37)*(a-vec2(-1.055,-.815))/vec2(.405,.304))<1.015)continue;
+        vec2 v=spin(-.78+.94*rand(id+13.))*q*(.011+.057*rand(id+31.));
+        float w=sat(dot(p-a,v)/max(.000001,dot(v,v)));
+        float d=length(p-a-w*v);
+        c*=1.-.5*gauss(length(p-a)/.0034);
+        float width=.0016*(1.-.96*w);
+        float opacity=sat(width/px)*(1.-smoothstep(max(0.,width-px),width+px,d));
+        c=mix(c,mix(vec3(.04,.009,.002),vec3(.93,.54,.15),w*.86),opacity*.87);
+    }
+    return c;
+}
+// Orthographic depth composites. The next segment always starts at the
+// previous endpoint. Distal flexure lags the scape, with no axial stretch.
+vec3 sampleAt(vec2 p){
+    vec3 col=pile(p,head(p,grove(p)));
+    float phase=TAU*fract(uTime/3.);
+    vec2 a=root;
+    float z=-1.,hairZ=-1.,alpha=0.; vec3 hairColor=vec3(0);
+    for(int i=0;i<27;i++){
+        float j=float(i),f=max(0.,(j-2.)/24.);
+        float swing=.178*sin(phase-1.4*f)+.056*sin(phase*2.+.4-2.7*f);
+        float ang=i==0?1.15+.081*sin(phase):i==1?.994+swing*.7:
+            .94-1.66*f+.046*sin(7.*f)+swing+.108*f*f*sin(3.*phase-5.*f);
+        vec2 axis=vec2(cos(ang),sin(ang)),side=vec2(-axis.y,axis.x);
+        float len=i==0?.517:i==1?.172:.071-.006*f+.004*(rand(vec2(j,3))-.5);
+        vec2 b=a+axis*len;
+        vec2 q=vec2(dot(p-a,axis),dot(p-a,side));
+        if(abs(q.y)<.22 && q.x>-.1 && q.x<len+.19){
+            float t=sat(q.x/len),r=radius(j,t);
+            vec2 off=q-vec2(t*len,0);
+            float d=length(off);
+            float h=sqrt(max(0.,r*r-d*d));
+            if(d<r+px && h>=z){
+                float slope=(radius(j,sat(t-.01))-radius(j,sat(t+.01)))/(.02*len);
+                if(t==0.||t==1.)slope=0.;
+                float u=atan(q.y,h+.00001);
+                vec2 st=vec2(t*len*24.+j*14.,u*18.);
+                float freckles=grain(st*vec2(4.,.47));
+                float fibre=.48*grain(st+.29*freckles)+.52*freckles;
+                vec3 n=normalize(vec3(axis*(off.x/r+slope)+side*(off.y/r+.31*(fibre-.5)),h/r));
+                float fold=smoothstep(.83,.985,t);
+                float seam=gauss(t/.18)+.82*gauss((1.-t)/.1);
+                vec3 amber=mix(vec3(.063,.014,.006),vec3(.235,.057,.012),sat(fibre*.79+.34*t-.27*f));
+                amber+=vec3(.064,.028,.005)*gauss((t-.81+.085*(freckles-.5))/.098)*(.2+freckles)*smoothstep(.5,2.,j);
+                amber=mix(amber,vec3(.04,.012,.005)*(.55+freckles),fold);
+                vec3 shell=light(amber,n,.37,1.-.76*seam);
+                col=mix(col,shell,1.-smoothstep(r-px,r+px,d));
+                z=h;
+            }
+            for(int k=0;k<40;k++){
+                if(i>1&&k>=17)break;
+                vec2 seed=vec2(j,k);
+                float az=TAU*rand(seed),s=.14+.76*rand(seed+9.);
+                float R=radius(j,s);
+                vec3 radial=vec3(side*cos(az),sin(az));
+                vec3 base=vec3(a+axis*s*len,0)+radial*R*.985;
+                vec3 hair=(radial*(.38+.71*rand(seed+4.))+vec3(axis,0))*(.012+.056*rand(seed+23.));
+                float w=sat(dot(p-base.xy,hair.xy)/dot(hair.xy,hair.xy));
+                vec2 curve=.24*radial.xy*length(hair);
+                vec2 delta=p-base.xy-w*hair.xy-curve*w*(1.-w);
+                vec2 tangent=hair.xy+curve*(1.-2.*w);
+                w=sat(w+dot(delta,tangent)/max(1.e-8,dot(tangent,tangent)));
+                float distanceToHair=length(p-base.xy-w*hair.xy-curve*w*(1.-w));
+                float depth=base.z+w*hair.z;
+                if(depth>hairZ && distanceToHair<.003+px){
+                    float width=(.0011+.0009*rand(seed+2.))*(1.-.92*w);
+                    float cover=sat(width/px)*(1.-smoothstep(max(0.,width-px),width+px,distanceToHair));
+                    if(cover>.001){
+                        hairColor=mix(vec3(.028,.008,.003),vec3(.9,.5,.16),sat(.16+.51*radial.y+.39*w)*(.16+.84*smoothstep(.0,.45,w)));
+                        hairZ=depth;alpha=cover;
+                    }
+                }
             }
         }
+        a=b;
     }
-    return hit;
+    return mix(col,hairColor,alpha*smoothstep(-px,px,hairZ-z));
 }
-vec3 backdrop(vec2 uv){float fold=.5+.5*sin(.7*uv.x+1.2*uv.y+2.*noise2(uv));return mix(vec3(.19,.184,.113),vec3(.58,.57,.415),.22+.68*fold);}
-float headSuture(vec3 p){return p.z+.006-.18*sin(3.2*p.x)-.19*p.y;}
-vec3 colorHit(vec3 p,vec3 n,vec3 v,vec3 l,float sh,float id){
-    float gr=grain(p.xy*100.+p.z*35.);
-    if(id<.5){
-        float cuticle=grain(vec2(p.x*61.,(p.y+p.z*.31)*120.));
-        vec3 paint=mix(vec3(.27,.142,.073),vec3(.55,.332,.137),.55*gr+.45*cuticle);
-        float suture=abs(headSuture(p));
-        paint*=1.-.32*gauss(suture/.012);
-        return softLight(paint,n,v,l,.20,46.,sh);
-    }
-    if(id<1.5){
-        vec2 g=vec2(atan(n.x,n.y),n.z)*23.;g.x+=.5*mod(floor(g.y),2.);
-        float cell=smoothstep(.04,.28,.55-length(fract(g)-.5));
-        return softLight(mix(vec3(.095,.075,.057),vec3(.252,.176,.106),cell*.66),normalize(n+vec3((fract(g)-.5)*.16,0)),v,l,.20,55.,sh);
-    }
-    if(id<2.5)return softLight(vec3(.40,.249,.129),n,v,l,.12,39.,sh);
-    if(id>31.)return softLight(vec3(.36,.251,.132),n,v,l,.07,45.,sh);
-    float j=id-3.;vec3 a=joint(j),axis=joint(j+1.)-a;
-    float u=sat(dot(p-a,axis)/dot(axis,axis));
-    float fiber=noise2(vec2(atan(n.y,n.z)*81.,u*3.+j));
-    vec3 paint=mix(vec3(.15,.083,.053),vec3(.55,.325,.137),.16+.32*fiber+.26*gr+.16*u);
-    paint=mix(paint,vec3(.72,.52,.29),.76*gauss((u-.82)/.093));
-    paint*=.70+.30*smoothstep(.01,.19,u);
-    return softLight(paint,n,v,l,.16,48.,sh);
-}
-// visibility uses the clearance / travel penumbra estimate described by Inigo Quilez in his softshadow() article (archived at https://vodacek.zvb.cz/archiv/102.html).
-// Orthographic macro camera with a depth-tested surface and a finite contact shadow.
-vec3 surfaceNormal(vec3 p,float e){
-    vec3 a=vec3(e,0,0);
-    return normalize(vec3(field(p+a).x-field(p-a).x,field(p+a.yxy).x-field(p-a.yxy).x,field(p+a.yyx).x-field(p-a.yyx).x));
-}
-float visibility(vec3 p,vec3 light,float bias){
-    float travel=bias,illumination=1.;
-    for(int j=0;j<28;j++){
-        float clearance=field(p+light*travel).x;
-        illumination=min(illumination,13.*max(0.,clearance)/travel);
-        travel+=clamp(clearance*.83,.008,.20);
-        if(travel>1.65||illumination<.02)break;
-    }
-    return mix(.38,1.,sat(illumination));
-}
-vec3 traceScene(vec2 uv,vec3 eye,vec3 target,float zoom){
-    vec3 view=normalize(eye-target);
-    vec3 right=normalize(cross(vec3(0,0,1),view)),up=cross(view,right);
-    vec3 origin=target+view*2.85;
-    view=normalize(origin-target-zoom*(uv.x*right+uv.y*up));
-    float travel=0.; vec2 hit=vec2(1.,0.);
-    for(int i=0;i<210;i++){
-        hit=field(origin-view*travel);
-        if(hit.x<.0008||travel>13.)break;
-        travel+=clamp(hit.x*.74,.0006,.40);
-    }
-    vec3 p=origin-view*travel;
-    if(travel>13.)return backdrop(uv);
-    vec3 normal=surfaceNormal(p,.0018);
-    vec3 key=normalize(KEY);
-    float shadow=visibility(p+normal*.004,key,.013);
-    return colorHit(p,normal,view,key,shadow,hit.y);
-}
-
-vec3 sampleFrame(vec2 uvScreen){return traceScene(spin(-.21)*uvScreen,vec3(-1.32,-2.57,1.29),vec3(-.015,-.02,.37),.85);}
 void main(){
-    vec2 uv=screen();
-    const vec2 taps[4]=vec2[4](vec2(-.36,-.13),vec2(.13,-.36),vec2(.36,.13),vec2(-.13,.36));
-    vec3 sum=vec3(0.);
-    for(int i=0;i<4;i++)sum+=sampleFrame(uv+pixel()*taps[i]);
-    fragColor=vec4(.25*sum,1.);
+    float zoom=uCamMode==1?.405:1.;
+    px=zoom*max(2./uResolution.y,2.68/uResolution.x);
+    L=normalize(uLightMode==2?vec3(-1,.24,.085):uLightMode==3?vec3(.5,.74,-.45):vec3(-.49,.79,.61));
+    vec2 p=(gl_FragCoord.xy-.5*uResolution)*px+(uCamMode==1?vec2(-.335,.113):vec2(0));
+    vec3 c=.25*(sampleAt(p+px*vec2(-.36,-.13))+sampleAt(p+px*vec2(.13,-.36))+
+                  sampleAt(p+px*vec2(.36,.13))+sampleAt(p+px*vec2(-.13,.36)));
+    // Krzysztof Narkowicz ACES filmic fit.
+    c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);
+    c=pow(c,vec3(.45455));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1);
 }

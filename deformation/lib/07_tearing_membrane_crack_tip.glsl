@@ -1,4 +1,8 @@
 #version 300 es
+// Tearing membrane crack tip | cyclic tensile test
+// David Hoskins hash, Inigo Quilez distance formulations and tetrahedral normal,
+// Krzysztof Narkowicz filmic curve. See THIRD_PARTY_NOTICES.md and
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-deformation-lib-07-tearing-membrane-crack-tip
 precision highp float;
 precision highp int;
 
@@ -14,16 +18,6 @@ out vec4 fragColor;
 // Constants & Material IDs
 // -----------------------------------------------------------------------------
 const float PI = 3.14159265359;
-const float Y_SHEET = 0.72;
-const float X_HALF  = 1.42;
-const float Z_HALF  = 0.88;
-
-const float MAT_BENCH         = 0.0;
-const float MAT_MEMBRANE      = 1.0;
-const float MAT_DARK_ANODIZED = 2.0;
-const float MAT_BRUSHED_ALUM  = 3.0;
-
-// -----------------------------------------------------------------------------
 // Hash & Procedural Micro-Noise
 // -----------------------------------------------------------------------------
 float hash12(vec2 p) {
@@ -68,405 +62,150 @@ float sdCylinderY(vec3 p, float r, float h) {
     return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
 }
 
-float sdCylinderX(vec3 p, float r, float h) {
-    vec2 d = abs(vec2(length(p.yz), p.x)) - vec2(r, h);
-    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+float tension, jaw, tip, opening;
+float sq(float x){return x*x;}
+float sat(float x){return clamp(x,0.,1.);}
+float center(float z){return .021*sin(6.*z)+.007*sin(17.*z+.4)+.002*sin(51.*z);}
+float hexagon(vec2 q){
+    q=abs(q);
+    return max(q.x,dot(q,vec2(.5,.8660254)));
 }
-
-float sdCappedConeY(vec3 p, float h, float r1, float r2) {
-    vec2 q = vec2(length(p.xz), p.y);
-    vec2 k1 = vec2(r2, h);
-    vec2 k2 = vec2(r2 - r1, 2.0 * h);
-    vec2 ca = vec2(q.x - min(q.x, (q.y < 0.0) ? r1 : r2), abs(q.y) - h);
-    vec2 cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / dot(k2, k2), 0.0, 1.0);
-    float s = (cb.x < 0.0 && ca.y < 0.0) ? -1.0 : 1.0;
-    return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
+// A pre-slit coupon. The opening displacement approaches sqrt(distance)
+// outside the small rounded root. The lips twist in opposite directions.
+float widthAt(float s){
+    return opening*(.36+.64*smoothstep(-.1,.84,s));
 }
-
-// Exact, branch-cut-free 2D distance to a rolled circular lip arc.
-// Starts tangent to horizontal at (0,0) and curls toward (-x, dir*y) up to thetaMax < PI.
-float sdArcLip(vec2 p, float R, float thetaMax, float dir) {
-    if (R < 1e-4 || thetaMax < 1e-3) {
-        return length(p);
+float sheet(vec3 p){
+    float z=clamp(p.z,-.93,.93);
+    float x=p.x-center(z), a=abs(x);
+    float s=z-tip;
+    float free=1.-smoothstep(.35,jaw,abs(p.x));
+    float edge=.93-free*(.025+.08*tension);
+    float k=widthAt(s);
+    float d=k*sqrt(max(s,0.)+.0001);
+    float u=a-d;
+    float r=length(vec2(x,s));
+    float lift=smoothstep(0.,.54,s)*(.072+.112*tension);
+    float roll=lift*exp(-max(u,-.004)*7.)*clamp(x/max(.001,d),-1.,1.);
+    float fan=sqrt(x*x+.002);
+    float b=s+.012*sin(11.*x)-.018*x;
+    float fold=(.014+.028*tension)*exp(-1.32*fan)*(
+        exp(-sq((b-.56*fan)/(.044+.13*fan)))
+       -.55*exp(-sq((b-.93*fan)/(.05+.16*fan)))
+       +.46*exp(-sq((b-1.48*fan)/(.035+.14*fan)))
+       -.38*exp(-sq((b-.12*fan)/(.034+.095*fan))));
+    fold+=.008*sin(10.*z+3.*p.x)*smoothstep(.22,.78,a);
+    float y=p.y-.40-free*(roll+fold-.024*(1.-.65*tension));
+    float thin=free*exp(-r*5.2);
+    float h=.012*(1.-.48*tension*thin);
+    float slit=(sq(k)*s-x*x)/max(.001,length(vec2(2.*max(d,a),sq(k))));
+    float bound=max(abs(p.z)-edge,abs(p.x)-jaw-.095);
+    vec2 bevel=vec2(abs(y)-h,max(slit,bound))+.003;
+    return (length(max(bevel,0.))+min(0.,max(bevel.x,bevel.y))-.003)*.43;
+}
+vec2 rig(vec3 p){
+    vec3 q=vec3(abs(p.x)-jaw,p.y-.4,p.z);
+    float plate=sdRoundBox(vec3(q.x-.172,abs(q.y)-.071,q.z),vec3(.172,.059,.978),.009);
+    // Recessed shoulders on each grip flank.
+    plate=max(plate,.007-length(vec2(abs(q.x-.172)-.14,q.y-.13)));
+    float spine=sdRoundBox(q-vec3(.25,0,0),vec3(.085,.04,.966),.007);
+    float block=sdRoundBox(q-vec3(.205,-.2235,0),vec3(.131,.0935,.63),.012);
+    float rail=sdRoundBox(vec3(abs(p.x)-1.56,p.y-.035,p.z),vec3(.47,.035,.72),.009);
+    float dark=min(min(plate,spine),min(block,rail));
+    vec3 b=q-vec3(.213,.154,clamp(round(q.z/.411),-2.,2.)*.411);
+    float steel=max(sdCylinderY(b,.057,.024),length(b.xz)+abs(b.y)-.076);
+    steel=max(steel,min(b.y-.004,.026-hexagon(b.xz)));
+    float guide=sdRoundBox(vec3(abs(p.x)-1.56,p.y-.076,abs(p.z)-.46),vec3(.456,.007,.076),.003);
+    steel=min(steel,guide);
+    return dark<steel?vec2(dark,2):vec2(steel,3);
+}
+vec2 scene(vec3 p){
+    vec2 h=rig(p);
+    float m=sheet(p);
+    return m<h.x?vec2(m,1):h;
+}
+vec3 normalAt(vec3 p){
+    vec2 k=vec2(1,-1);
+    float e=.00065;
+    return normalize(k.xyy*scene(p+e*k.xyy).x+k.yyx*scene(p+e*k.yyx).x+
+                     k.yxy*scene(p+e*k.yxy).x+k.xxx*scene(p+e*k.xxx).x);
+}
+float shadow(vec3 p,vec3 l){
+    float t=.016,v=1.;
+    for(int i=0;i<55;i++){
+        float h=scene(p+t*l).x;
+        v=min(v,8.*h/t);
+        t+=max(.009,h);
+        if(v<.005||p.y+t*l.y>.69)break;
     }
-    vec2 c = vec2(0.0, dir * R);
-    vec2 v = p - c;
-    float a = atan(-v.x, -dir * v.y);
-    if (a >= 0.0 && a <= thetaMax) {
-        return abs(length(v) - R);
+    return smoothstep(.02,.91,v);
+}
+vec3 studio(vec3 r,vec3 p){
+    vec3 s=normalize(r+.24*p);
+    return vec3(.033,.044,.058)+vec3(.48,.59,.78)*smoothstep(-.2,.9,s.y)
+      +vec3(5.,5.,5.4)*exp(-sq((s.x+.55)/.17)-sq((s.y-.71)/.46))
+      +vec3(2.8,2.7,2.5)*exp(-sq((s.z+.82)/.075)-sq(s.x/.55))
+      +vec3(3.,2.8,2.45)*exp(-sq((s.x-.92)/.06));
+}
+vec3 shade(vec3 p,vec3 v,float id){
+    vec3 n=id==0.?vec3(0,1,0):normalAt(p);
+    vec3 l=normalize(uLightMode==2?vec3(-1,.24,.24):uLightMode==3?vec3(.12,.42,-1):vec3(-.62,.95,-.54));
+    float sh=shadow(p+.009*n,l);
+    if(id==0.){
+        vec3 dl=vec3(.08,0.,-.064);
+        sh=.4*sh+.3*(shadow(p+.009*n,l+dl)+shadow(p+.009*n,l-dl));
     }
-    vec2 p0 = vec2(0.0, 0.0);
-    vec2 p1 = vec2(-R * sin(thetaMax), dir * R * (1.0 - cos(thetaMax)));
-    return min(length(p - p0), length(p - p1));
-}
-
-// -----------------------------------------------------------------------------
-// Crack Kinematics & Membrane Parameters
-// -----------------------------------------------------------------------------
-float getOpen() {
-    float base = clamp(uOpen, 0.0, 1.0);
-    float tremor = 0.008 * sin(uTime * 1.45) * (0.4 + 0.6 * base);
-    return clamp(base + tremor, 0.0, 1.0);
-}
-
-float getCrackTipZ(float openVal) {
-    // Propagates from front (+0.42) across the sheet to (-0.56) as uOpen goes 0..1
-    return mix(0.42, -0.56, openVal);
-}
-
-float getCrackCenterX(float z, float zTip) {
-    float s = max(z - zTip, 0.0);
-    // Subtle organic micro-meander along the propagating tear path
-    return 0.016 * sin(z * 3.1 + 0.5) * smoothstep(0.0, 0.45, s);
-}
-
-// Half-gap opening between the two torn lips behind the tip
-float getCrackGap(float sp, float openVal) {
-    float wOpen = mix(0.24, 0.56, openVal);
-    // Crisp razor-sharp V-cusp right at sp=0 transitioning smoothly to wide separation
-    return wOpen * sp * (0.34 + 0.66 * smoothstep(0.0, 0.65, sp)) / (0.65 + 0.45 * sp);
-}
-
-// Out-of-plane curl radius for rolled lip trailing behind tip
-float getCurlRadius(float sp, float openVal, float scale) {
-    float rMax = mix(0.072, 0.132, openVal) * scale;
-    return rMax * smoothstep(0.0, 0.68, sp) * pow(clamp(sp * 1.25, 0.0, 1.0), 0.35);
-}
-
-// Stress-concentrated thinning & crazing field around the crack tip
-float getStressField(vec3 p, float openVal) {
-    vec3 q = p - vec3(0.0, Y_SHEET, 0.0);
-    float zTip = getCrackTipZ(openVal);
-    float xc = getCrackCenterX(q.z, zTip);
-    float dx = q.x - xc;
-    float s = q.z - zTip; // s < 0 is ahead of the crack tip
-
-    // Butterfly / kidney-shaped Mode-I stress halo ahead of the crack tip
-    float rAhead = length(vec2(dx * 0.92, (s + 0.075) * 1.15));
-    float ang = atan(abs(dx), max(-s, 0.001));
-    float lobe = 1.0 + 0.28 * sin(ang * 2.0);
-    float tipHalo = exp(-rAhead * rAhead * (9.5 / (lobe * lobe))) * smoothstep(0.18, -0.02, s);
-
-    // Tight intense core right at the razor-sharp crack tip
-    float rCore = length(vec2(dx * 1.15, s * 1.35));
-    float tipCore = exp(-rCore * rCore * 38.0);
-
-    // Subtle stretched edge rim along the torn curled lips
-    float sp = max(s, 0.0);
-    float gap = getCrackGap(sp, openVal);
-    float edgeDist = abs(abs(dx) - gap);
-    float lipStrain = exp(-edgeDist * edgeDist * 65.0) * smoothstep(0.0, 0.12, sp) * 0.42;
-
-    return clamp(tipHalo * 0.85 + tipCore * 0.95 + lipStrain, 0.0, 1.0);
-}
-
-// -----------------------------------------------------------------------------
-// Tearing Membrane SDF (Hero Elastomer Sheet)
-// -----------------------------------------------------------------------------
-float mapMembraneHalf(vec3 q, float side, float openVal, float zTip) {
-    float zClamped = clamp(q.z, -Z_HALF, Z_HALF);
-    float dz = abs(q.z) - Z_HALF;
-
-    float xc = getCrackCenterX(zClamped, zTip);
-    float s = zClamped - zTip;
-    float sp = max(s, 0.0);
-
-    // Right half (side = +1) curls UP (+1); Left half (side = -1) curls DOWN (-1)
-    // producing authentic mixed Mode-III / Mode-I out-of-plane rolled lips.
-    float dir = side;
-    float curlScale = (side > 0.0) ? 1.0 : 0.86;
-
-    float gap = getCrackGap(sp, openVal);
-    float R = getCurlRadius(sp, openVal, curlScale);
-    float thetaMax = mix(0.68, 0.91, openVal) * PI * smoothstep(0.0, 0.62, sp);
-
-    // Horizontal coordinate u = 0 at the tangent join between flat sheet and rolled lip
-    float xStart = gap + R;
-    float u = side * (q.x - xc) - xStart;
-    float uMax = (X_HALF + 0.04 - side * xc) - xStart;
-
-    // Smooth Mode-III anti-symmetric out-of-plane peel decaying cleanly toward fixed clamps
-    float distFromTear = clamp(side * (q.x - xc) / X_HALF, 0.0, 1.0);
-    float clampDecay = pow(1.0 - distFromTear, 1.85);
-    float mode3Y = side * mix(0.032, 0.072, openVal) * smoothstep(0.0, 0.55, sp) * clampDecay;
-
-    // Subtle elastic tension dimple & Poisson ripples near the crack tip
-    float rTip = length(vec2(q.x - xc, s));
-    float tensionWave = 0.0055 * sin(zClamped * 12.0 - side * q.x * 5.0)
-                      * exp(-rTip * 2.4) * smoothstep(-0.35, 0.25, s) * clampDecay;
-    float catenary = -0.014 * (1.0 - pow(clamp(q.x / X_HALF, -1.0, 1.0), 2.0));
-
-    float yl = q.y - mode3Y - tensionWave - catenary;
-
-    // Distance to flat tensioned sheet portion
-    float uClamped = clamp(u, 0.0, max(uMax, 0.0));
-    float dFlat = length(vec2(u - uClamped, yl));
-
-    // Distance to smoothly curled out-of-plane rolled lip
-    float dArc = sdArcLip(vec2(u, yl), R, thetaMax, dir);
-    float dCross = (sp > 1e-4) ? min(dFlat, dArc) : dFlat;
-
-    // Combine with finite Z extent
-    float d3 = length(vec2(dCross, max(dz, 0.0)));
-
-    // Local sheet half-thickness: thins sharply in the stress-concentrated halo ahead of tip
-    float rHalo = length(vec2((q.x - xc) * 0.95, s + 0.05));
-    float thinFactor = exp(-rHalo * rHalo * 12.0) * smoothstep(0.22, -0.05, s);
-    float halfT = 0.022 * (1.0 - 0.50 * thinFactor);
-
-    // Subtle rolled bead along the free lip edge for tactile specular catch
-    if (sp > 0.01) {
-        vec2 pEnd = vec2(-R * sin(thetaMax), dir * R * (1.0 - cos(thetaMax)));
-        float dTipLip = length(vec2(u, yl) - pEnd);
-        halfT += 0.0035 * exp(-dTipLip * dTipLip * 160.0);
+    float nl=max(dot(n,l),0.);
+    float ao=.4+.6*sat(scene(p+.085*n).x/.042);
+    if(id==0.){
+        float g=fbm2(p.xz*5.);
+        vec3 c=vec3(.043,.061,.079)*(.62+.65*g+.09*noise2D(p.xz*235.));
+        return c*(.32+1.26*sh*nl)*ao*exp(-.14*dot(p.xz,p.xz))+.004;
     }
-
-    return d3 - halfT;
-}
-
-float mapMembrane(vec3 p) {
-    vec3 q = p - vec3(0.0, Y_SHEET, 0.0);
-    // Cheap bounding box early-out for fast raymarching & shadows
-    float dBox = sdRoundBox(q, vec3(X_HALF + 0.14, 0.42, Z_HALF + 0.14), 0.02);
-    if (dBox > 0.25) return dBox;
-
-    float openVal = getOpen();
-    float zTip = getCrackTipZ(openVal);
-
-    float dRight = mapMembraneHalf(q,  1.0, openVal, zTip);
-    float dLeft  = mapMembraneHalf(q, -1.0, openVal, zTip);
-    // Conservative Lipschitz factor (0.72) accounts for smooth Z-gradient of gap/curl
-    return min(dRight, dLeft) * 0.72;
-}
-
-// -----------------------------------------------------------------------------
-// Opposing Laboratory Tensile Grips & Bench Stanchions
-// -----------------------------------------------------------------------------
-vec2 mapHardware(vec3 p) {
-    // Symmetric left & right laboratory grips
-    vec3 s = vec3(abs(p.x), p.y, p.z);
-
-    // 1. Dark anodized aluminum clamping jaw plates (upper & lower)
-    float dJawTop = sdRoundBox(s - vec3(1.56, Y_SHEET + 0.068, 0.0), vec3(0.18, 0.048, 0.94), 0.012);
-    float dJawBot = sdRoundBox(s - vec3(1.56, Y_SHEET - 0.068, 0.0), vec3(0.18, 0.048, 0.94), 0.012);
-    // Thin dark grip spacer bridging jaws behind the membrane
-    float dJawBack = sdRoundBox(s - vec3(1.66, Y_SHEET, 0.0), vec3(0.08, 0.065, 0.92), 0.010);
-    // Heavy chamfered base plate anchored on studio bench (y = 0)
-    float dBase = sdRoundBox(s - vec3(1.88, 0.036, 0.0), vec3(0.32, 0.036, 0.52), 0.010);
-    // Side stiffening gusset on pedestal
-    float dGusset = sdRoundBox(s - vec3(1.88, 0.16, 0.0), vec3(0.20, 0.12, 0.06), 0.012);
-
-    float dDark = min(min(dJawTop, dJawBot), min(dJawBack, min(dBase, dGusset)));
-
-    // 2. Brushed silver aluminum clevis, tension rod, stanchion column & clamping bolts
-    float dClevis = sdRoundBox(s - vec3(1.86, Y_SHEET, 0.0), vec3(0.14, 0.105, 0.34), 0.018);
-    float dRod = sdCylinderX(s - vec3(2.14, Y_SHEET, 0.0), 0.046, 0.22);
-    float dCollar = sdCylinderX(s - vec3(2.04, Y_SHEET, 0.0), 0.068, 0.04);
-    float dPost = sdCylinderY(s - vec3(1.88, Y_SHEET * 0.5, 0.0), 0.072, Y_SHEET * 0.5 - 0.02);
-    float dFlange = sdCappedConeY(s - vec3(1.88, 0.10, 0.0), 0.045, 0.13, 0.085);
-
-    // 4 socket-head stainless clamping bolts along the upper jaw
-    float bz = clamp(round((s.z + 0.225) / 0.45) * 0.45 - 0.225, -0.675, 0.675);
-    float dBolts = sdCylinderY(vec3(s.x - 1.56, s.y - (Y_SHEET + 0.124), s.z - bz), 0.034, 0.018);
-
-    // 2 base mounting bolts
-    float bmz = (s.z >= 0.0) ? 0.36 : -0.36;
-    float dBaseBolts = sdCylinderY(vec3(s.x - 1.88, s.y - 0.082, s.z - bmz), 0.032, 0.014);
-
-    float dAlum = min(min(dClevis, min(dRod, dCollar)), min(min(dPost, dFlange), min(dBolts, dBaseBolts)));
-
-    if (dDark < dAlum) {
-        return vec2(dDark, MAT_DARK_ANODIZED);
+    if(id==1.){
+        float x=p.x-center(p.z), s=p.z-tip;
+        float r=length(vec2(x,s));
+        float u=abs(x)-widthAt(s)*sqrt(max(s,0.));
+        float strain=exp(-r*6.)*(.5+.5*tension);
+        float lip=exp(-abs(u)*38.)*smoothstep(0.,.22,s);
+        float w=sat(1.45*strain+.45*lip);
+        // Approximate material coordinates. Strain gauge ink follows both lips.
+        float a=abs(x),k=widthAt(s);
+        float ahead=.5*(s+sqrt(s*s+.22*sq(max(u,0.))));
+        float shift=min(a,k*sqrt(ahead));
+        float distanceToLip=a-shift;
+        float stretch=.41*k/sqrt(.022+abs(s)+distanceToLip);
+        float dx=shift+distanceToLip*stretch/(1.+stretch);
+        float pull=1.-smoothstep(.22,jaw,abs(p.x));
+        vec2 uv=vec2((p.x-sign(x)*dx*pull)*1.25/jaw,p.z*.93/(.93-(.025+.08*tension)*(1.-smoothstep(.35,jaw,abs(p.x)))));
+        vec2 cell=abs(fract(uv/.126+vec2(0.,.5))-.5)*.126;
+        float ink=(1.-smoothstep(.004,.008,length(cell)))*(1.-smoothstep(.82,1.,abs(uv.x)));
+        float fuzz=fbm2(uv*vec2(36.,210.)+p.y*37.);
+        float scar=noise2D(vec2(p.z*375.,p.y*167.));
+        float exposed=1.-smoothstep(.23,.65,abs(n.y));
+        fuzz=mix(fuzz,scar,exposed);
+        ink*=1.-exposed;
+        w=sat(w*(.79+.47*fuzz)+lip*.21*fuzz+exposed*.16);
+        float g=noise2D(uv*146.)-.5;
+        n=normalize(n+.022*vec3(g,0,noise2D(uv*103.)-.5));
+        vec3 trans=exp(-vec3(.54,3.7,6.8)*(1.-.79*w));
+        vec3 rubber=mix(vec3(.34,.023,.005),vec3(.96,.72,.44),w*w);
+        vec3 c=rubber*(.21+.67*nl*sh)+trans*(uLightMode==3?1.15:.27)*(.42+.58*sh);
+        c*=1.-ink*.78;
+        c*=1.+(.08+.46*w)*(fuzz-.5);
+        vec3 refl=studio(reflect(-v,n),p);
+        float f=.021+.56*pow(1.-sat(dot(n,v)),5.);
+        return (c*(1.+.04*g)+refl*f*(.45+.55*sh))*ao;
     }
-    return vec2(dAlum, MAT_BRUSHED_ALUM);
+    vec3 r=reflect(-v,n);
+    float grain=noise2D(vec2((abs(p.x)-jaw)*312.+p.y*233.,p.z*9.));
+    vec3 metal=id==2.?vec3(.036,.046,.062):vec3(.38,.42,.47);
+    float socket=1.-smoothstep(.025,.029,hexagon(vec2(abs(p.x)-jaw-.213,p.z-clamp(round(p.z/.411),-2.,2.)*.411)));
+    float recess=1.-.96*socket*(1.-smoothstep(.565,.578,p.y))*smoothstep(.54,.55,p.y);
+    float seating=length(vec2(abs(p.x)-jaw-.213,p.z-clamp(round(p.z/.411),-2.,2.)*.411));
+    if(id==2.&&p.y>.52)recess*=.33+.67*smoothstep(.054,.082,seating);
+    return recess*(.048+studio(r,p)*(.78+.39*grain))*metal*ao*(.22+.78*sh);
 }
-
-// -----------------------------------------------------------------------------
-// Scene SDFs (Hero-only & Full Scene with Studio Bench)
-// -----------------------------------------------------------------------------
-vec2 mapHero(vec3 p) {
-    float dMem = mapMembrane(p);
-    vec2 hw = mapHardware(p);
-    if (dMem < hw.x) {
-        return vec2(dMem, MAT_MEMBRANE);
-    }
-    return hw;
-}
-
-vec2 mapScene(vec3 p) {
-    vec2 hero = mapHero(p);
-    if (p.y < hero.x) {
-        return vec2(p.y, MAT_BENCH);
-    }
-    return hero;
-}
-
-// Zero-bug rule (1): Unit-weight tetrahedral normals
-vec3 calcNormalHero(vec3 p) {
-    const float e = 0.0012;
-    const vec2 k = vec2(1.0, -1.0);
-    return normalize(
-        k.xyy * mapHero(p + k.xyy * e).x +
-        k.yyx * mapHero(p + k.yyx * e).x +
-        k.yxy * mapHero(p + k.yxy * e).x +
-        k.xxx * mapHero(p + k.xxx * e).x
-    );
-}
-
-// Zero-bug rule (3): Clean hero-only soft shadow (no ph!)
-float calcSoftShadow(vec3 ro, vec3 rd, float k) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 64; i++) {
-        float h = mapHero(ro + rd * t).x;
-        if (h < 0.0005) return 0.0;
-        res = min(res, k * h / t);
-        t += max(h, 0.015);
-        if (t > 9.0) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-// Translucent shadow transmission estimate for bench caustics under the elastomer
-float calcMembraneShadow(vec3 ro, vec3 rd) {
-    float res = 1.0;
-    float t = 0.025;
-    for (int i = 0; i < 40; i++) {
-        float h = mapMembrane(ro + rd * t);
-        if (h < 0.001) return 0.0;
-        res = min(res, 8.0 * h / t);
-        t += max(h, 0.02);
-        if (t > 5.0) break;
-    }
-    return clamp(res, 0.0, 1.0);
-}
-
-float calcAO(vec3 pos, vec3 nor) {
-    float occ = 0.0;
-    float sca = 1.0;
-    for (int i = 0; i < 5; i++) {
-        float h = 0.025 + 0.085 * float(i);
-        float d = mapScene(pos + h * nor).x;
-        occ += (h - d) * sca;
-        sca *= 0.72;
-    }
-    return clamp(1.0 - 2.4 * occ, 0.12, 1.0);
-}
-
-// 3-tap subsurface thickness probe inside the elastomer along direction dir
-float sampleThickness(vec3 p, vec3 dir) {
-    float accum = 0.0;
-    float d1 = mapMembrane(p + dir * 0.028);
-    float d2 = mapMembrane(p + dir * 0.068);
-    float d3 = mapMembrane(p + dir * 0.135);
-    accum += max(-d1, 0.0) * 1.4 + max(-d2, 0.0) * 1.1 + max(-d3, 0.0) * 0.8;
-    // Also factor proximity to opposite face
-    float openAir = clamp((d1 + d2) * 5.0, 0.0, 1.0);
-    return clamp(0.18 + accum * 9.0 - openAir * 0.12, 0.04, 1.4);
-}
-
-// -----------------------------------------------------------------------------
-// High-Contrast Studio Environment (Softboxes + Negative-Fill Flags)
-// -----------------------------------------------------------------------------
-vec3 sampleStudioEnv(vec3 rd) {
-    float up = clamp(rd.y, -1.0, 1.0);
-    // Clean studio cyclorama base (non-black floor so no crushed shadows)
-    vec3 col = mix(vec3(0.08, 0.085, 0.095), vec3(0.20, 0.21, 0.23), smoothstep(-0.2, 0.85, up));
-
-    // Mode-dependent softbox placement
-    vec3 keyBoxDir = normalize(vec3(-0.52, 0.76, 0.38));
-    vec3 rimBoxDir = normalize(vec3( 0.68, 0.56, -0.48));
-    vec3 backBoxDir = normalize(vec3(0.0, 0.28, -0.96));
-
-    if (uLightMode == 2) {
-        // Grazing raking softbox
-        keyBoxDir = normalize(vec3(-0.88, 0.26, 0.39));
-        rimBoxDir = normalize(vec3( 0.85, 0.34, -0.40));
-    } else if (uLightMode == 3) {
-        // Strong backlit softbox
-        keyBoxDir = normalize(vec3(-0.35, 0.60, 0.72));
-        backBoxDir = normalize(vec3(0.08, 0.32, -0.94));
-    }
-
-    // Rectangular overhead/key softbox
-    float kDot = dot(rd, keyBoxDir);
-    float keyBox = smoothstep(0.84, 0.93, kDot);
-    // Rim softbox
-    float rDot = dot(rd, rimBoxDir);
-    float rimBox = smoothstep(0.86, 0.94, rDot);
-    // Rear backlit strip softbox
-    float bDot = dot(rd, backBoxDir);
-    float backBox = smoothstep(0.76, 0.89, bDot);
-
-    // Negative-fill studio flags (dark sculptural contrast strips on sides)
-    float negFlagL = smoothstep(0.68, 0.86, dot(rd, normalize(vec3(-0.92, 0.12, -0.35))));
-    float negFlagR = smoothstep(0.72, 0.88, dot(rd, normalize(vec3( 0.90, 0.08,  0.42))));
-    col *= (1.0 - 0.58 * max(negFlagL, negFlagR));
-
-    vec3 keyTint  = (uLightMode == 1) ? vec3(1.0) : vec3(1.02, 0.98, 0.93);
-    vec3 rimTint  = (uLightMode == 1) ? vec3(1.0) : vec3(0.90, 0.95, 1.04);
-    vec3 backTint = (uLightMode == 1) ? vec3(1.0) : vec3(1.05, 0.94, 0.82);
-
-    float keyPower  = (uLightMode == 3) ? 1.1 : 2.35;
-    float rimPower  = (uLightMode == 2) ? 2.1 : 1.55;
-    float backPower = (uLightMode == 3) ? 3.8 : 0.75;
-
-    col += keyTint  * keyBox  * keyPower;
-    col += rimTint  * rimBox  * rimPower;
-    col += backTint * backBox * backPower;
-
-    // Subtle overhead studio ceiling strip
-    float strip = smoothstep(0.90, 0.97, rd.y) * smoothstep(0.65, 0.15, abs(rd.x));
-    col += vec3(0.95) * strip * 1.1;
-
-    if (uLightMode == 1) {
-        float g = dot(col, vec3(0.299, 0.587, 0.114));
-        col = vec3(g);
-    }
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// PBR GGX Helpers
-// -----------------------------------------------------------------------------
-float D_GGX(float NoH, float a) {
-    float a2 = a * a;
-    float d = (NoH * a2 - NoH) * NoH + 1.0;
-    return a2 / (PI * d * d + 1e-6);
-}
-
-float V_SmithGGX(float NoV, float NoL, float a) {
-    float a2 = a * a;
-    float ggxV = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
-    float ggxL = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
-    return 0.5 / (ggxV + ggxL + 1e-5);
-}
-
-vec3 F_Schlick(float u, vec3 f0) {
-    return f0 + (1.0 - f0) * pow(clamp(1.0 - u, 0.0, 1.0), 5.0);
-}
-
-vec3 evalDirectPBR(vec3 N, vec3 V, vec3 L, vec3 lightCol, vec3 albedo, float rough, float metal, vec3 f0) {
-    vec3 H = normalize(V + L);
-    float NoL = max(dot(N, L), 0.0);
-    float NoV = max(dot(N, V), 0.001);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-
-    float a = max(rough * rough, 0.012);
-    float D = D_GGX(NoH, a);
-    float Vis = V_SmithGGX(NoV, NoL, a);
-    vec3 F = F_Schlick(VoH, f0);
-
-    vec3 spec = D * Vis * F;
-    vec3 kD = (1.0 - F) * (1.0 - metal);
-    vec3 diff = kD * albedo / PI;
-    return (diff + spec) * lightCol * NoL;
-}
-
-// -----------------------------------------------------------------------------
-// ACES Filmic Tone Mapping
-// -----------------------------------------------------------------------------
 vec3 acesToneMap(vec3 x) {
     const float a = 2.51;
     const float b = 0.03;
@@ -475,313 +214,37 @@ vec3 acesToneMap(vec3 x) {
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
-
-// -----------------------------------------------------------------------------
-// Lighting Setup by uLightMode
-// -----------------------------------------------------------------------------
-void getLightRig(out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 backDir, out vec3 backCol) {
-    if (uLightMode == 1) {
-        // Pure neutral grayscale studio lighting
-        keyDir  = normalize(vec3(-0.50, 0.78, 0.38));
-        keyCol  = vec3(2.85);
-        fillDir = normalize(vec3( 0.68, 0.52, 0.52));
-        fillCol = vec3(0.85);
-        backDir = normalize(vec3( 0.12, 0.42, -0.90));
-        backCol = vec3(1.55);
-    } else if (uLightMode == 2) {
-        // Grazing raking light skimming membrane & curled lips
-        keyDir  = normalize(vec3(-0.88, 0.28, 0.38));
-        keyCol  = vec3(3.40, 3.15, 2.85);
-        fillDir = normalize(vec3( 0.78, 0.44, 0.44));
-        fillCol = vec3(0.65, 0.72, 0.85);
-        backDir = normalize(vec3( 0.35, 0.32, -0.88));
-        backCol = vec3(1.90, 1.65, 1.35);
-    } else if (uLightMode == 3) {
-        // Dramatic warm backlit transmission
-        keyDir  = normalize(vec3(-0.35, 0.64, 0.68));
-        keyCol  = vec3(1.35, 1.32, 1.28);
-        fillDir = normalize(vec3( 0.65, 0.48, 0.58));
-        fillCol = vec3(0.55, 0.62, 0.75);
-        backDir = normalize(vec3( 0.05, 0.36, -0.93));
-        backCol = vec3(4.80, 3.90, 2.90);
-    } else {
-        // Mode 0: Hero museum studio rig
-        keyDir  = normalize(vec3(-0.50, 0.78, 0.38));
-        keyCol  = vec3(2.95, 2.84, 2.68);
-        fillDir = normalize(vec3( 0.68, 0.52, 0.52));
-        fillCol = vec3(0.76, 0.84, 0.96);
-        backDir = normalize(vec3( 0.12, 0.42, -0.90));
-        backCol = vec3(2.10, 1.80, 1.48);
+vec3 render(vec2 pixel){
+    bool macro=uCamMode==1;
+    vec3 target=macro?vec3(0,.415,tip+.15):vec3(0,.30,.04);
+    vec3 ro=target+(macro?vec3(-.34,1.45,1.01):vec3(1.28,4.96,4.32));
+    vec3 f=normalize(target-ro),right=normalize(cross(f,vec3(0,1,0)));
+    vec2 uv=(pixel-.5*uResolution)/uResolution.y;
+    vec3 rd=normalize(f*(macro?1.86:1.91)+uv.x*right+uv.y*cross(right,f));
+    float floorT=-ro.y/rd.y;
+    float t=(.69-ro.y)/rd.y;
+    vec2 hit=vec2(0);
+    for(int i=0;i<260;i++){
+        hit=scene(ro+t*rd);
+        if(hit.x<.00023||t>=floorT)break;
+        t+=hit.x;
     }
+    if(t>=floorT||hit.x>=.00023){t=floorT;hit.y=0.;}
+    vec3 c=shade(ro+t*rd,-rd,hit.y);
+    if(uLightMode==1)c=vec3(dot(c,vec3(.299,.587,.114)));
+    return pow(acesToneMap(max(c,vec3(.003))),vec3(.454545));
 }
-
-// -----------------------------------------------------------------------------
-// Main Shading
-// -----------------------------------------------------------------------------
-vec3 shade(vec3 p, vec3 ro, vec3 rd, float dHero, float matID) {
-    // Zero-bug rule (2): Bench hit detection
-    bool isBench = (p.y <= dHero + 0.001);
-    vec3 N = isBench ? vec3(0.0, 1.0, 0.0) : calcNormalHero(p);
-    vec3 V = -rd;
-
-    vec3 keyDir, keyCol, fillDir, fillCol, backDir, backCol;
-    getLightRig(keyDir, keyCol, fillDir, fillCol, backDir, backCol);
-
-    // Zero-bug rule (3): Clean hero-only soft shadow with bias p + N * 0.014
-    float shKey  = calcSoftShadow(p + N * 0.014, keyDir, 10.0);
-    float shBack = calcSoftShadow(p + N * 0.014, backDir, 8.0);
-    float ao = calcAO(p, N);
-
-    vec3 col = vec3(0.0);
-
-    if (isBench) {
-        // Studio laboratory bench surface (matte-satin architectural stone/slate)
-        float grain = fbm2(p.xz * 4.5);
-        float fine  = noise2D(p.xz * 28.0);
-        // Subtle laboratory calibration grid lines etched very faintly on bench
-        vec2 gridUV = abs(fract(p.xz * 2.0 + 0.5) - 0.5);
-        float gridLine = 1.0 - smoothstep(0.004, 0.014, min(gridUV.x, gridUV.y));
-        float gridFade = exp(-dot(p.xz, p.xz) * 0.14);
-
-        vec3 benchAlbedo = mix(vec3(0.25, 0.255, 0.265), vec3(0.31, 0.315, 0.325), grain);
-        benchAlbedo *= (0.97 + 0.06 * fine);
-        benchAlbedo = mix(benchAlbedo, benchAlbedo * 0.88, gridLine * gridFade * 0.45);
-        if (uLightMode == 1) {
-            float g = dot(benchAlbedo, vec3(0.299, 0.587, 0.114));
-            benchAlbedo = vec3(g);
-        }
-
-        float rough = mix(0.46, 0.62, grain);
-        vec3 f0 = vec3(0.04);
-
-        // Colored amber-red translucent shadow transmission under the elastomer!
-        float shMemKey = calcMembraneShadow(p + N * 0.014, keyDir);
-        vec3 shadowTintKey = vec3(shKey);
-        if (uLightMode != 1) {
-            // Where membrane casts shadow (shMemKey < 1) and hardware doesn't fully block
-            float memMask = (1.0 - shMemKey) * smoothstep(1.52, 1.28, abs(p.x));
-            vec3 amberTransmit = vec3(0.56, 0.14, 0.05) * (uLightMode == 3 ? 0.55 : 0.42);
-            shadowTintKey = mix(vec3(shKey), max(vec3(shKey), amberTransmit), memMask);
-        } else {
-            float memMask = (1.0 - shMemKey) * smoothstep(1.52, 1.28, abs(p.x));
-            shadowTintKey = mix(vec3(shKey), max(vec3(shKey), vec3(0.24)), memMask);
-        }
-
-        col += evalDirectPBR(N, V, keyDir, keyCol, benchAlbedo, rough, 0.0, f0) * shadowTintKey;
-        col += evalDirectPBR(N, V, fillDir, fillCol, benchAlbedo, rough, 0.0, f0) * (0.45 + 0.55 * ao);
-        col += evalDirectPBR(N, V, backDir, backCol, benchAlbedo, rough, 0.0, f0) * (0.35 + 0.65 * shBack);
-
-        // Ambient & softbox bench reflection
-        vec3 R = reflect(-V, N);
-        vec3 envRefl = sampleStudioEnv(R);
-        vec3 envDiff = sampleStudioEnv(N);
-        vec3 F = F_Schlick(max(dot(N, V), 0.0), f0);
-        col += benchAlbedo * envDiff * 0.36 * ao;
-        col += envRefl * F * mix(0.32, 0.12, rough) * ao;
-
-        // Subtle studio radial vignette on far bench
-        float distFade = exp(-dot(p.xz, p.xz) * 0.032);
-        vec3 bgCol = sampleStudioEnv(rd);
-        col = mix(bgCol, col, clamp(distFade, 0.0, 1.0));
-    } else if (matID < 1.5) {
-        // -----------------------------------------------------------------
-        // MAT_MEMBRANE: Translucent Amber-Red Latex / Silicone Elastomer
-        // -----------------------------------------------------------------
-        float openVal = getOpen();
-        float stress = getStressField(p, openVal);
-
-        // Subtle micro-molded elastomer surface grain perturbation
-        float g1 = noise2D(p.xz * 42.0 + p.y * 15.0);
-        float g2 = noise2D(p.xz * 85.0 - p.y * 22.0);
-        vec3 microN = normalize(vec3(g1 - 0.5, 0.0, g2 - 0.5));
-        N = normalize(N + microN * mix(0.016, 0.038, stress));
-
-        // Rich amber-red base shifting to pale stretched thinning halo at crack tip
-        vec3 deepAmberRed = vec3(0.46, 0.055, 0.022);
-        vec3 warmAmber    = vec3(0.84, 0.24, 0.055);
-        vec3 paleHalo     = vec3(0.96, 0.68, 0.50);
-
-        float thickness = sampleThickness(p, -keyDir);
-        float thickBack = sampleThickness(p, -backDir);
-
-        vec3 albedo = mix(deepAmberRed, warmAmber, clamp(0.45 - thickness * 0.35, 0.0, 1.0));
-        // Pale stretched stress-whitening halo ahead of crack tip & along torn lip
-        albedo = mix(albedo, paleHalo, smoothstep(0.12, 0.92, stress) * 0.86);
-
-        if (uLightMode == 1) {
-            // Pure neutral grayscale preserving thinning-halo contrast
-            float luma = mix(0.24, 0.78, smoothstep(0.12, 0.92, stress));
-            albedo = vec3(luma);
-        }
-
-        // Glossy elastomer surface (slightly micro-crazed in peak stress halo)
-        float roughPrimary = mix(0.14, 0.27, stress);
-        float roughSheen   = 0.42;
-        vec3 f0 = vec3(0.044); // Silicone/latex IOR ~1.52
-
-        // Direct PBR lighting (dual-lobe specular: crisp primary + soft elastomer sheen)
-        col += evalDirectPBR(N, V, keyDir,  keyCol,  albedo, roughPrimary, 0.0, f0) * (0.28 + 0.72 * shKey);
-        col += evalDirectPBR(N, V, fillDir, fillCol, albedo, roughPrimary, 0.0, f0) * ao;
-        col += evalDirectPBR(N, V, backDir, backCol, albedo, roughPrimary, 0.0, f0) * (0.35 + 0.65 * shBack);
-
-        // Secondary broader specular sheen for wet elastomer depth
-        vec3 Hk = normalize(V + keyDir);
-        float specSheen = D_GGX(max(dot(N, Hk), 0.0), roughSheen * roughSheen) * 0.06 * max(dot(N, keyDir), 0.0);
-        col += keyCol * specSheen * (0.35 + 0.65 * shKey);
-
-        // Warm Subsurface Scattering & Beer-Lambert Transmission
-        vec3 sigmaT = (uLightMode == 1) ? vec3(2.4) : vec3(1.15, 4.10, 8.20);
-        // Thinning halo transmits dramatically more light!
-        float effThickKey  = thickness * mix(1.0, 0.34, stress);
-        float effThickBack = thickBack * mix(1.0, 0.30, stress);
-
-        vec3 transKey  = exp(-effThickKey  * sigmaT);
-        vec3 transBack = exp(-effThickBack * sigmaT);
-
-        // Forward-scattered backlit glow (strongest along curled lips & thin crack-tip halo)
-        float fwdBack = pow(clamp(dot(V, normalize(-backDir + N * 0.42)), 0.0, 1.0), 3.0);
-        float fwdKey  = pow(clamp(dot(V, normalize(-keyDir  + N * 0.42)), 0.0, 1.0), 3.0);
-        float wrapBack = clamp((dot(-N, backDir) + 0.55) / 1.55, 0.0, 1.0);
-        float wrapKey  = clamp((dot( N, keyDir)  + 0.45) / 1.45, 0.0, 1.0);
-
-        float sssBoost = (uLightMode == 3) ? 1.55 : 0.85;
-        vec3 sssTint = (uLightMode == 1) ? vec3(0.68) : mix(vec3(1.0, 0.36, 0.09), vec3(1.0, 0.72, 0.48), stress);
-
-        vec3 sss = vec3(0.0);
-        sss += backCol * transBack * (0.28 * wrapBack + 0.85 * fwdBack) * sssTint * sssBoost;
-        sss += keyCol  * transKey  * (0.16 * wrapKey  + 0.42 * fwdKey)  * sssTint * 0.65;
-        // Internal scatter glow from the studio bench bounce below
-        sss += vec3(0.28, 0.14, 0.07) * (uLightMode == 1 ? vec3(0.22) / vec3(0.28, 0.14, 0.07) : vec3(1.0))
-             * transKey * clamp(-N.y * 0.5 + 0.5, 0.0, 1.0) * 0.45;
-        col += sss * (0.45 + 0.55 * ao);
-
-        // Crisp studio softbox reflections & Fresnel rim on curled rolled lips
-        vec3 R = reflect(-V, N);
-        vec3 envRefl = sampleStudioEnv(R);
-        vec3 envDiff = sampleStudioEnv(N);
-        float NoV = max(dot(N, V), 0.0);
-        vec3 F = F_Schlick(NoV, f0);
-
-        col += albedo * envDiff * 0.22 * ao;
-        col += envRefl * F * mix(1.05, 0.65, roughPrimary) * (0.5 + 0.5 * ao);
-    } else if (matID < 2.5) {
-        // -----------------------------------------------------------------
-        // MAT_DARK_ANODIZED: Satin Dark-Anodized Laboratory Jaw & Base
-        // -----------------------------------------------------------------
-        float micro = fbm2(p.xz * 26.0 + p.y * 18.0);
-        vec3 albedo = mix(vec3(0.09, 0.095, 0.105), vec3(0.12, 0.125, 0.135), micro);
-        if (uLightMode == 1) {
-            albedo = vec3(dot(albedo, vec3(0.299, 0.587, 0.114)));
-        }
-        float rough = mix(0.28, 0.38, micro);
-        float metal = 0.78;
-        vec3 f0 = mix(vec3(0.04), albedo, metal);
-
-        col += evalDirectPBR(N, V, keyDir,  keyCol,  albedo, rough, metal, f0) * shKey;
-        col += evalDirectPBR(N, V, fillDir, fillCol, albedo, rough, metal, f0) * ao;
-        col += evalDirectPBR(N, V, backDir, backCol, albedo, rough, metal, f0) * (0.3 + 0.7 * shBack);
-
-        vec3 R = reflect(-V, N);
-        vec3 F = F_Schlick(max(dot(N, V), 0.0), f0);
-        col += sampleStudioEnv(R) * F * 0.65 * ao;
-        col += albedo * sampleStudioEnv(N) * 0.25 * ao;
-    } else {
-        // -----------------------------------------------------------------
-        // MAT_BRUSHED_ALUM: Brushed Silver Aluminum Clevis, Post & Bolts
-        // -----------------------------------------------------------------
-        float brush = noise2D(vec2(p.z * 95.0, p.x * 12.0 + p.y * 12.0));
-        vec3 albedo = mix(vec3(0.68, 0.70, 0.73), vec3(0.78, 0.80, 0.83), brush);
-        if (uLightMode == 1) {
-            albedo = vec3(dot(albedo, vec3(0.299, 0.587, 0.114)));
-        }
-        float rough = mix(0.20, 0.30, brush);
-        float metal = 0.92;
-        vec3 f0 = mix(vec3(0.04), albedo, metal);
-
-        col += evalDirectPBR(N, V, keyDir,  keyCol,  albedo, rough, metal, f0) * shKey;
-        col += evalDirectPBR(N, V, fillDir, fillCol, albedo, rough, metal, f0) * ao;
-        col += evalDirectPBR(N, V, backDir, backCol, albedo, rough, metal, f0) * (0.35 + 0.65 * shBack);
-
-        vec3 R = reflect(-V, N);
-        vec3 F = F_Schlick(max(dot(N, V), 0.0), f0);
-        col += sampleStudioEnv(R) * F * 0.78 * ao;
-        col += albedo * sampleStudioEnv(N) * 0.12 * ao;
+void main(){
+    tension=.5-.5*cos(2.*PI*fract(uTime/3.));
+    jaw=1.21+.215*tension;
+    tip=mix(.082,-.56,sat(uOpen));
+    opening=(.112+.336*tension)*(1.+.12*sat(uOpen));
+    vec2 p=gl_FragCoord.xy;
+    vec3 color=vec3(0);
+    for(int i=0;i<4;i++){
+        vec2 offset=vec2(.125,.375);
+        if(i>=2)offset=vec2(-offset.y,offset.x);
+        color+=render(p+(i%2==0?offset:-offset));
     }
-
-    return col;
-}
-
-// -----------------------------------------------------------------------------
-// Camera Setup (uCamMode: 0 = Hero, 1 = ~2.5x Macro on Crack Tip)
-// -----------------------------------------------------------------------------
-void getCamera(out vec3 ro, out vec3 ta, out float fov) {
-    float openVal = getOpen();
-    float zTip = getCrackTipZ(openVal);
-
-    if (uCamMode == 1) {
-        // ~2.5x macro close-up focused directly on the propagating crack tip & curled lips
-        ta = vec3(0.02, Y_SHEET + 0.02, zTip + 0.14);
-        ro = ta + vec3(0.58, 0.78, 1.02);
-        fov = 1.85;
-    } else {
-        // Hero 3/4 studio view framing both lab grips, membrane, tear & bench shadow
-        ta = vec3(0.0, 0.58, 0.04);
-        ro = vec3(1.18, 2.02, 2.86);
-        fov = 1.65;
-    }
-}
-
-void main() {
-    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution.xy) / uResolution.y;
-
-    vec3 ro, ta;
-    float fov;
-    getCamera(ro, ta, fov);
-
-    vec3 cw = normalize(ta - ro);
-    vec3 cu = normalize(cross(cw, vec3(0.0, 1.0, 0.0)));
-    vec3 cv = cross(cu, cw);
-    vec3 rd = normalize(uv.x * cu + uv.y * cv + fov * cw);
-
-    // Raymarch scene
-    float t = 0.0;
-    float tMax = 14.0;
-    float matID = -1.0;
-    bool hit = false;
-
-    for (int i = 0; i < 128; i++) {
-        vec3 p = ro + rd * t;
-        vec2 res = mapScene(p);
-        if (res.x < 0.0006) {
-            matID = res.y;
-            hit = true;
-            break;
-        }
-        t += res.x;
-        if (t > tMax) break;
-    }
-
-    vec3 col;
-    if (hit) {
-        vec3 p = ro + rd * t;
-        float dHero = mapHero(p).x;
-        col = shade(p, ro, rd, dHero, matID);
-    } else {
-        col = sampleStudioEnv(rd);
-    }
-
-    // Subtle photographic vignette (never crushes hero or edges to black)
-    vec2 qv = gl_FragCoord.xy / uResolution.xy;
-    float vig = 0.88 + 0.12 * pow(16.0 * qv.x * qv.y * (1.0 - qv.x) * (1.0 - qv.y), 0.18);
-    col *= vig;
-
-    // ACES Filmic Tone Mapping + sRGB Gamma
-    col = acesToneMap(col * 0.92);
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
-
-    // Subtle 8-bit dither to prevent studio backdrop banding
-    float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
-    col = clamp(col + dither, 0.0, 1.0);
-
-    fragColor = vec4(col, 1.0);
+    fragColor=vec4(color*.25,1.);
 }

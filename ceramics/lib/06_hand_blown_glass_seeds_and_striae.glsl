@@ -1,4 +1,6 @@
 #version 300 es
+// Hoskins hash, Quilez distance blends and normals, Narkowicz filmic curve.
+// https://github.com/gokayfem/glsl-studies/blob/main/credit.md#shader-ceramics-lib-06-hand-blown-glass-seeds-and-striae
 // Hand-blown glass seeds and striae: 3D thick hand-blown soda-lime glass
 // paperweight/block with gently slumped fire-polished edges grounded on a
 // studio bench; clear pale-greenish-aqua refractive glass (IOR 1.52) enclosing
@@ -82,30 +84,11 @@ float vnoise2(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float vnoise3(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = p - i;
-    f = f * f * (3.0 - 2.0 * f);
-    float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
-    float nx00 = mix(n000, n100, f.x);
-    float nx10 = mix(n010, n110, f.x);
-    float nx01 = mix(n001, n101, f.x);
-    float nx11 = mix(n011, n111, f.x);
-    float nxy0 = mix(nx00, nx10, f.y);
-    float nxy1 = mix(nx01, nx11, f.y);
-    return mix(nxy0, nxy1, f.z);
-}
-
 float sdRoundBox(vec3 p, vec3 b, float r) {
     vec3 q = abs(p) - b + r;
-    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+    // Smooth curvature transition out of the hot shoulder into the face.
+    vec3 h=.5*(q+sqrt(q*q+.0034));
+    return length(h)-r-.00465;
 }
 
 float sdRoundBox2(vec2 p, vec2 b, float r) {
@@ -137,18 +120,19 @@ float glassSDF(vec3 p) {
 
     // Gently domed fire-polished crown
     float r2 = dot(qs.xz, qs.xz);
-    float crownDome = 0.045 * exp(-2.2 * r2);
+    float crownDome = 0.067 * exp(-2.2 * r2);
     // Subtle hand-gathered molten surface undulation
     float gatherWave = 0.0085 * sin(qs.x * 4.2 + 0.4) * cos(qs.z * 4.6 - 0.3)
                      + 0.0045 * sin(qs.x * 7.5 - qs.z * 6.2 + p.y * 5.0);
 
     vec3 boxHalf = vec3(0.55, 0.31, 0.445);
-    float dBox = sdRoundBox(qs - vec3(0.0, crownDome * 0.5, 0.0), boxHalf, 0.145);
-    dBox -= (crownDome * 0.45 + gatherWave);
+    float dBox = sdRoundBox(qs - vec3(0.0, crownDome * 0.5 - .016, 0.0), boxHalf, 0.177);
+    dBox -= .00145*sin(14.*q.x+9.*q.y)*sin(19.*q.z+7.*q.y)+.00038*cos(31.*q.y-14.*q.x+24.*q.z);
+    dBox -= (crownDome * 0.5 + .018 + gatherWave);
 
     // Crisp ground-and-polished flat base resting on studio bench y = 0.0
     float dBot = -p.y;
-    float dGlass = smax(dBox, dBot, 0.022);
+    float dGlass = smax(dBox, dBot, 0.009);
 
     // Subtle concave ground pontil recess in the underside center (catches internal TIR)
     float pontilR = length(q.xz);
@@ -166,131 +150,12 @@ float map(vec3 p) {
 // -----------------------------------------------------------------------------
 // Gather-Twist Coordinate Space, Swirling Striae Cords & Stretched Seed Bubbles
 // -----------------------------------------------------------------------------
-float gatherTwistPhase() {
-    // uOpen (0..1) rotates and winds the internal gather striae & stretched seeds
-    return sat(uOpen) * PI + 0.10 * sin(uTime * 0.45);
-}
-
-// Maps world point p inside the glass into helical gather-twisted coordinates
-vec3 gatherCoords(vec3 p) {
-    vec3 q = p - GLASS_CENTER;
-    q.xz = rot2(-0.14) * q.xz;
-
-    float r = length(q.xz);
-    float openTwist = gatherTwistPhase();
-    // Helical twist winds with height and radial distance like a molten punty gather
-    float ang = openTwist + q.y * (3.8 + 2.4 * sat(uOpen)) + 1.45 * exp(-2.8 * r * r);
-    q.xz = rot2(ang) * q.xz;
-    // Gentle convective S-fold inside the molten gather
-    q.y += 0.055 * sin(q.x * 4.8 + openTwist * 0.5) * cos(q.z * 4.4);
-    return q;
-}
-
-// Swirling refractive-index cords (striae): smooth ribbon-like 3D scalar field
-float striaeField(vec3 p) {
-    vec3 q = gatherCoords(p);
-    // Layered thin swirling glass cords stretched along the gather spiral
-    float r = length(q.xz);
-    float phi = safeAtan(q.z, q.x);
-    float s1 = sin(r * 19.0 - phi * 2.0 + q.y * 14.0 + 1.8 * vnoise3(q * 4.5));
-    float s2 = sin(r * 31.0 + phi * 3.0 - q.y * 22.0 + 1.5 * vnoise3(q * 8.2 + 3.1));
-    // Sharpen into delicate silky cords separated by clear glass
-    float cord1 = exp(-sq(s1 * 2.6));
-    float cord2 = exp(-sq(s2 * 3.2)) * 0.58;
-    // Fade cords smoothly near outer fire-polished walls so exterior stays glassy clean
-    float env = 1.0 - smoothstep(0.28, 0.54, length(q * vec3(1.0, 1.55, 1.15)));
-    return (cord1 + cord2) * env;
-}
-
-// Approximate gradient of striae field for continuous internal ray bending & schlieren sheen
-vec3 striaeGrad(vec3 p) {
-    const float e = 0.008;
-    float c = striaeField(p);
-    return vec3(
-        striaeField(p + vec3(e, 0.0, 0.0)) - c,
-        striaeField(p + vec3(0.0, e, 0.0)) - c,
-        striaeField(p + vec3(0.0, 0.0, e)) - c
-    ) / e;
-}
-
-// Stretched ellipsoidal seed bubble SDF along a tangent vector
-float stretchedSeedSDF(vec3 q, vec3 c, vec3 axis, float rad, float stretch) {
-    vec3 d = q - c;
-    float along = dot(d, axis);
-    vec3 perp = d - axis * along;
-    // Subtle teardrop taper along the gather stretch direction
-    float taper = 1.0 - 0.18 * clamp(along / max(rad * stretch, 1e-4), -1.0, 1.0);
-    vec3 e = vec3(length(perp) / max(rad * taper, 1e-4), along / max(rad * stretch, 1e-4), 0.0);
-    return (length(e.xy) - 1.0) * rad * 0.85;
-}
-
-// True 3D internal stretched micro-bubbles (seeds) SDF in gather-twisted space
-float seedsSDF(vec3 p) {
-    // Keep all seeds strictly inside the glass interior
-    vec3 q = gatherCoords(p);
-    float envDist = length(q * vec3(1.0, 1.65, 1.18)) - 0.42;
-    if (envDist > 0.08) return envDist + 0.02;
-
-    float dMin = 1e4;
-
-    // 1. Hero elongated stretched seeds swirling along the central gather vortex
-    for (int i = 0; i < 8; i++) {
-        float fi = float(i);
-        float a = fi * 0.82 + 0.35;
-        float radOrbit = 0.075 + 0.24 * fract(fi * 0.618 + 0.17);
-        float yOff = -0.14 + 0.28 * (fi / 7.0) + 0.03 * sin(fi * 2.3);
-        vec3 c = vec3(cos(a) * radOrbit, yOff, sin(a) * radOrbit * 0.85);
-        // Local helical tangent direction along which the bubble was stretched in the gather
-        vec3 axis = safeNorm(vec3(-sin(a), 0.42 + 0.22 * sin(fi * 1.9), cos(a) * 0.85));
-        float r = mix(0.013, 0.026, fract(fi * 0.731 + 0.29));
-        float stretch = mix(2.1, 3.6, fract(fi * 0.419 + 0.51));
-        dMin = min(dMin, stretchedSeedSDF(q, c, axis, r, stretch));
-    }
-
-    // 2. Swarm of fine stretched micro-seeds in a jittered 3D lattice (cell = 0.135)
-    const float cell = 0.135;
-    vec3 g = q / cell;
-    vec3 ic = floor(g);
-    vec3 fc = g - ic;
-
-    for (int oz = -1; oz <= 1; oz++) {
-        for (int oy = -1; oy <= 1; oy++) {
-            for (int ox = -1; ox <= 1; ox++) {
-                vec3 off = vec3(float(ox), float(oy), float(oz));
-                vec3 id = ic + off;
-                float occ = hash31(id + vec3(13.7, 47.2, 29.5));
-                if (occ < 0.58) continue;
-
-                vec3 rnd = hash33(id + vec3(61.4, 19.8, 83.1));
-                vec3 center = (id + 0.22 + 0.56 * rnd) * cell;
-                // Keep micro-seeds safely inside the paperweight volume
-                if (length(center * vec3(1.0, 1.65, 1.18)) > 0.39) continue;
-
-                vec3 dCell = (off + 0.22 + 0.56 * rnd) - fc;
-                if (dot(dCell, dCell) > 0.45) continue;
-
-                // Stretch micro-seeds along local helical gather tangent
-                vec3 axis = safeNorm(vec3(-center.z, 0.36 * length(center.xz) + 0.08, center.x));
-                float r = mix(0.0042, 0.0115, safePow(rnd.x, 1.6));
-                float stretch = mix(1.5, 2.9, rnd.y);
-                dMin = min(dMin, stretchedSeedSDF(q, center, axis, r, stretch));
-            }
-        }
-    }
-
-    // Conservative Lipschitz factor for twisted coordinates
-    return max(dMin, envDist) * 0.72;
-}
-
-// -----------------------------------------------------------------------------
-// Raymarching & Normals
-// -----------------------------------------------------------------------------
 float traceGlass(vec3 ro, vec3 rd, float maxT) {
     float t = 0.002;
     for (int i = 0; i < 140; i++) {
         float d = glassSDF(ro + rd * t);
-        if (d < 0.00032) return t;
-        t += max(0.00028, d * 0.85);
+        if (d < 0.00008) return t;
+        t += max(0.00003, d * 0.85);
         if (t > maxT) break;
     }
     return -1.0;
@@ -306,228 +171,6 @@ vec3 calcGlassNormal(vec3 p, float eps) {
     );
 }
 
-vec3 calcSeedNormal(vec3 p, float eps) {
-    const vec2 k = vec2(1.0, -1.0);
-    return safeNorm(
-        k.xyy * seedsSDF(p + k.xyy * eps) +
-        k.yyx * seedsSDF(p + k.yyx * eps) +
-        k.yxy * seedsSDF(p + k.yxy * eps) +
-        k.xxx * seedsSDF(p + k.xxx * eps)
-    );
-}
-
-// -----------------------------------------------------------------------------
-// Studio Sky (Softboxes + Negative-Fill Flags) & Lighting Rig
-// -----------------------------------------------------------------------------
-vec3 studioSky(vec3 d, vec3 p, float rough) {
-    vec3 c = mix(vec3(0.032, 0.038, 0.046), vec3(0.22, 0.25, 0.29), smoothstep(-0.22, 0.85, d.y));
-    vec3 a = safeNorm(d + vec3(0.06 * p.x, 0.025 * p.y, 0.07 * p.z));
-    vec2 uv = a.xz / max(0.14, a.y);
-    float blur = 0.045 + rough * 0.85;
-
-    // Large overhead main softbox for crisp architectural glass highlights
-    float keyPanel  = 1.0 - smoothstep(-blur, blur, max(abs(uv.x + 0.56) - 0.64, abs(uv.y - 0.18) - 0.78));
-    // Tall right-side rim strip softbox (creates luminous vertical glass edge catchlight)
-    float fillStrip = 1.0 - smoothstep(-blur, blur, max(abs(uv.x - 1.32) - 0.20, abs(uv.y + 0.10) - 1.48));
-    // High-contrast black negative-fill flag (gives glass its crisp dark studio edge definition!)
-    float negFlag   = 1.0 - smoothstep(-blur, blur, max(abs(uv.y + 1.42) - 0.36, abs(uv.x) - 1.75));
-    float negSide   = 1.0 - smoothstep(-blur, blur, max(abs(uv.x + 1.75) - 0.28, abs(uv.y) - 1.60));
-    float above     = smoothstep(0.03, 0.20, a.y);
-
-    float az = safeAtan(a.z, a.x);
-    float sideWin = exp(-sq((az + 1.05) / (0.11 + rough * 0.45))) *
-                    smoothstep(-0.25, 0.02, a.y) * (1.0 - smoothstep(0.42, 0.80, a.y));
-    float leftWin = exp(-sq((az - 2.35) / (0.15 + rough * 0.50))) *
-                    smoothstep(-0.22, 0.05, a.y) * (1.0 - smoothstep(0.45, 0.82, a.y));
-
-    vec3 keyCol  = (uLightMode == 1) ? vec3(2.3) : vec3(2.45, 2.38, 2.28);
-    vec3 fillCol = (uLightMode == 1) ? vec3(1.5) : vec3(1.45, 1.72, 2.05);
-    vec3 winCol  = (uLightMode == 1) ? vec3(1.4) : vec3(1.65, 1.56, 1.45);
-
-    c += winCol * (sideWin + 0.72 * leftWin);
-    float flagMask = max(negFlag, negSide * 0.85);
-    c = c * (1.0 - 0.88 * flagMask * above) + above * (keyCol * keyPanel + fillCol * fillStrip);
-
-    if (uLightMode == 3) {
-        // Strong studio backlit diffusion panel behind the glass block
-        float backPanel = exp(-sq((az + 1.55) / (0.34 + rough * 0.40))) * smoothstep(-0.18, 0.35, a.y);
-        c = c * 0.35 + vec3(2.45, 2.30, 2.08) * backPanel;
-    }
-    return c;
-}
-
-void getLights(vec3 p, out vec3 keyDir, out vec3 keyCol, out vec3 fillDir, out vec3 fillCol, out vec3 rimDir, out vec3 rimCol) {
-    if (uLightMode == 1) {
-        keyDir  = safeNorm(vec3(-2.0, 3.1, 1.9) - p * 0.20);
-        keyCol  = vec3(1.10);
-        fillDir = safeNorm(vec3(2.6, 1.8, 0.9) - p * 0.20);
-        fillCol = vec3(0.32);
-        rimDir  = safeNorm(vec3(0.3, 2.0, -2.8) - p * 0.20);
-        rimCol  = vec3(0.45);
-    } else if (uLightMode == 2) {
-        // Grazing raking light: long dramatic bench caustics & fire-polished crown wave highlights
-        keyDir  = safeNorm(vec3(-3.6, 1.05, 1.0) - p * 0.18);
-        keyCol  = vec3(1.55, 1.46, 1.32);
-        fillDir = safeNorm(vec3(2.3, 1.5, 1.4) - p * 0.18);
-        fillCol = vec3(0.20, 0.26, 0.35);
-        rimDir  = safeNorm(vec3(1.0, 1.4, -2.5) - p * 0.18);
-        rimCol  = vec3(0.42, 0.46, 0.52);
-    } else if (uLightMode == 3) {
-        // Backlit / rim light: luminous soda-lime aqua transmission, glowing striae & silver seeds
-        keyDir  = safeNorm(vec3(-0.2, 1.45, -3.2) - p * 0.18);
-        keyCol  = vec3(1.52, 1.42, 1.24);
-        fillDir = safeNorm(vec3(-2.1, 2.0, 2.2) - p * 0.18);
-        fillCol = vec3(0.22, 0.28, 0.36);
-        rimDir  = safeNorm(vec3(2.3, 1.2, -1.7) - p * 0.18);
-        rimCol  = vec3(0.82, 0.78, 0.72);
-    } else {
-        // Studio hero lighting
-        keyDir  = safeNorm(vec3(-2.0, 3.05, 1.95) - p * 0.20);
-        keyCol  = vec3(1.26, 1.20, 1.12);
-        fillDir = safeNorm(vec3(2.6, 1.85, 0.95) - p * 0.20);
-        fillCol = vec3(0.28, 0.36, 0.48);
-        rimDir  = safeNorm(vec3(0.4, 2.05, -2.7) - p * 0.20);
-        rimCol  = vec3(0.56, 0.54, 0.50);
-    }
-}
-
-float ggxSpec(vec3 n, vec3 v, vec3 l, float rough) {
-    vec3 h = safeNorm(v + l);
-    float ndl = max(dot(n, l), 0.0);
-    float ndv = max(dot(n, v), 0.02);
-    float ndh = max(dot(n, h), 0.0);
-    float a2 = max(0.0012, safePow(rough, 4.0));
-    float denom = PI * sq(ndh * ndh * (a2 - 1.0) + 1.0);
-    return min(6.5, a2 * ndl / max(denom * 4.0 * (ndl + 0.10) * (ndv + 0.10), 1e-5));
-}
-
-// -----------------------------------------------------------------------------
-// Studio Bench & Bright Refracted Soda-Lime Caustics
-// -----------------------------------------------------------------------------
-vec3 benchColor(vec3 p) {
-    float grain = vnoise2(p.xz * 85.0) * 0.55 + vnoise2(p.xz * 210.0) * 0.45;
-    vec3 base = (uLightMode == 1) ? vec3(0.24) : vec3(0.195, 0.202, 0.210);
-    return base * (0.94 + 0.10 * grain);
-}
-
-// Evaluates both the glass refractive shadow envelope and bright refracted caustics on y = 0
-// Returns vec4(shadowFactor, causticR, causticG, causticB)
-vec4 evalGlassBenchCaustics(vec2 xz, vec3 keyDir) {
-    vec2 lightXZ = keyDir.xz / max(keyDir.y, 0.30);
-    float shiftAmt = clamp(length(lightXZ), 0.18, 1.35);
-    vec2 shiftDir = (length(lightXZ) > 1e-4) ? (-lightXZ / length(lightXZ)) : vec2(0.7, -0.7);
-
-    // Shadow footprint shifted away from key light
-    vec2 pSh = xz - shiftDir * (0.28 * shiftAmt);
-    float fpSh = glassFootprint(pSh);
-    // Transparent glass casts a soft dark perimeter rim shadow with a luminous refracted interior
-    float rimShadow = 1.0 - 0.58 * exp(-sq((fpSh + 0.04) / 0.13)) * (1.0 - smoothstep(0.04, 0.26, fpSh));
-    float bodyShadow = 1.0 - 0.34 * (1.0 - smoothstep(-0.08, 0.16, fpSh));
-    float sh = clamp(rimShadow * bodyShadow, 0.28, 1.0);
-
-    // Refracted caustic focal projection shifted further along light projection
-    vec2 pC = xz - shiftDir * (0.36 * shiftAmt);
-    float fpC = glassFootprint(pC);
-    float inCaustic = 1.0 - smoothstep(-0.02, 0.22, fpC);
-
-    // Compute subtle chromatic dispersion offsets (R refracts slightly less than B)
-    vec2 pR = pC - shiftDir * 0.014;
-    vec2 pG = pC;
-    vec2 pB = pC + shiftDir * 0.014;
-
-    float twist = gatherTwistPhase();
-
-    // Bright curved fire-polished rim lens caustic arc + swirling striae caustic ripples
-    float arcR = exp(-sq((glassFootprint(pR) + 0.11) / 0.085));
-    float arcG = exp(-sq((glassFootprint(pG) + 0.11) / 0.085));
-    float arcB = exp(-sq((glassFootprint(pB) + 0.11) / 0.085));
-
-    // Swirling striae cords project delicate bright caustic filaments onto the bench
-    vec2 qR = rot2(twist * 0.85) * pR;
-    vec2 qG = rot2(twist * 0.85) * pG;
-    vec2 qB = rot2(twist * 0.85) * pB;
-
-    float swR = 0.5 + 0.5 * sin(length(qR) * 20.0 - safeAtan(qR.y, qR.x) * 2.0 + 1.8 * vnoise2(qR * 4.2));
-    float swG = 0.5 + 0.5 * sin(length(qG) * 20.0 - safeAtan(qG.y, qG.x) * 2.0 + 1.8 * vnoise2(qG * 4.2));
-    float swB = 0.5 + 0.5 * sin(length(qB) * 20.0 - safeAtan(qB.y, qB.x) * 2.0 + 1.8 * vnoise2(qB * 4.2));
-
-    float filR = safePow(swR, 3.2);
-    float filG = safePow(swG, 3.2);
-    float filB = safePow(swB, 3.2);
-
-    // Soft central lens focus glow
-    float core = exp(-2.8 * dot(pC, pC)) * 0.55;
-
-    // Soda-lime aqua transmission tint on the focused caustic light
-    vec3 sodaTint = (uLightMode == 1) ? vec3(1.0) : vec3(0.76, 1.06, 0.98);
-    float cR = (1.35 * arcR + 0.95 * filR * inCaustic + core) * sodaTint.r * inCaustic;
-    float cG = (1.35 * arcG + 0.95 * filG * inCaustic + core) * sodaTint.g * inCaustic;
-    float cB = (1.35 * arcB + 0.95 * filB * inCaustic + core) * sodaTint.b * inCaustic;
-
-    // Boost caustics subtly when strongly backlit or raking
-    float modeBoost = (uLightMode == 3) ? 1.35 : ((uLightMode == 2) ? 1.18 : 1.0);
-    return vec4(sh, cR * modeBoost, cG * modeBoost, cB * modeBoost);
-}
-
-vec3 shadeBenchPoint(vec3 fp, vec3 rd, float distT) {
-    vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
-    getLights(fp, keyDir, keyCol, fillDir, fillCol, rimDir, rimCol);
-
-    vec4 sc = evalGlassBenchCaustics(fp.xz, keyDir);
-    float sh = sc.x;
-    vec3 caust = sc.yzw;
-
-    // Grounded contact AO immediately under the slumped glass perimeter
-    float fpDist = glassFootprint(fp.xz);
-    float contactAO = mix(0.42, 1.0, smoothstep(-0.02, 0.16, abs(fpDist)));
-    // Slightly brighter interior directly beneath the clear glass block
-    float underGlass = 1.0 - smoothstep(-0.04, 0.04, fpDist);
-    contactAO = mix(contactAO, 0.82, underGlass * 0.55);
-
-    float vig = 0.44 + 0.62 * exp(-0.14 * dot(fp.xz, fp.xz));
-    vec3 bCol = benchColor(fp);
-    vec3 nFloor = vec3(0.0, 1.0, 0.0);
-
-    vec3 floorLit = bCol * vig * (
-        0.26 * contactAO +
-        0.74 * max(keyDir.y, 0.0) * keyCol * sh * (0.48 + 0.52 * contactAO) +
-        0.24 * max(fillDir.y, 0.0) * fillCol * contactAO
-    );
-
-    // Add bright refracted caustics on the bench
-    floorLit += bCol * keyCol * caust * 1.45 * vig;
-
-    float ndv = sat(-rd.y);
-    float F = 0.022 + 0.16 * safePow(1.0 - ndv, 4.0);
-    floorLit += F * studioSky(reflect(rd, nFloor), fp, 0.65) * 0.18 * sh * contactAO * vig;
-
-    float fog = smoothstep(3.8, 13.5, distT);
-    vec3 bgCol = (uLightMode == 1) ? vec3(0.115) : vec3(0.082, 0.088, 0.095);
-    return mix(max(vec3(0.0), floorLit), bgCol, fog);
-}
-
-// Trace an exiting ray from glass back wall into the bench or studio sky
-vec3 traceExternalExit(vec3 ro, vec3 rd) {
-    if (rd.y < -0.002) {
-        float tFloor = -ro.y / rd.y;
-        if (tFloor > 0.0 && tFloor < FAR) {
-            vec3 fp = ro + rd * tFloor;
-            return shadeBenchPoint(fp, rd, tFloor + 1.8);
-        }
-    }
-    return studioSky(rd, ro, 0.04);
-}
-
-// -----------------------------------------------------------------------------
-// Multi-Bounce Snell Glass Refraction, Internal Striae & TIR Seed Bubbles
-// -----------------------------------------------------------------------------
-vec3 beerLambert(float pathLen) {
-    // Authentic soda-lime iron-II pale greenish-aqua glass absorption
-    vec3 sigma = (uLightMode == 1) ? vec3(0.22) : vec3(0.46, 0.105, 0.145);
-    return exp(-sigma * max(pathLen, 0.0));
-}
-
-// Exact unpolarized Fresnel reflectance for n1 -> n2 (returns 1.0 on Total Internal Reflection)
 float fresnelDielectric(float cosI, float eta) {
     float sin2I = max(0.0, 1.0 - cosI * cosI);
     float sin2T = eta * eta * sin2I;
@@ -538,221 +181,6 @@ float fresnelDielectric(float cosI, float eta) {
     return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
 }
 
-// Trace a ray INSIDE the glass volume (handles striae bending, seed bubble TIR, and 2nd internal bounce)
-vec3 traceGlassInterior(vec3 pStart, vec3 rdStart, vec3 keyDir, vec3 keyCol, vec3 rimDir, vec3 rimCol) {
-    vec3 p = pStart;
-    vec3 rd = rdStart;
-    float pathLen = 0.0;
-    vec3 accumGlow = vec3(0.0);
-    vec3 throughput = vec3(1.0);
-
-    // Up to 2 internal segments (initial refraction + 1 internal TIR bounce off back/bottom walls)
-    for (int bounce = 0; bounce < 2; bounce++) {
-        bool hitSeed = false;
-        bool hitExit = false;
-        vec3 prevP = p;
-
-        for (int i = 0; i < 96; i++) {
-            float dGlass = glassSDF(p);
-            // Positive dGlass means we reached/crossed the outer boundary from inside
-            if (dGlass > -0.00025 && i > 1) {
-                hitExit = true;
-                break;
-            }
-
-            float dSeed = seedsSDF(p);
-            if (dSeed < 0.00025) {
-                hitSeed = true;
-                break;
-            }
-
-            // Conservative step toward nearest wall or seed bubble, capped so striae bending stays silky smooth
-            float stepD = min(abs(dGlass), dSeed);
-            stepD = clamp(stepD * 0.68, 0.0004, 0.026);
-
-            // Swirling refractive-index cords (striae): continuously bend internal ray & add silky schlieren sheen
-            vec3 gradS = striaeGrad(p);
-            float gMag = length(gradS);
-            if (gMag > 0.05) {
-                // Continuous Snell ray bending along refractive-index gradient
-                rd = safeNorm(rd + gradS * (0.0022 * stepD));
-                // Grazing schlieren luminescence where ray skims a swirling glass cord
-                vec3 gDir = gradS / gMag;
-                float graze = 1.0 - abs(dot(rd, gDir));
-                float sheen = safePow(graze, 4.0) * min(gMag * 0.06, 1.0);
-                vec3 cordTint = (uLightMode == 1) ? vec3(0.85) : vec3(0.76, 0.96, 0.94);
-                float lightBoost = 0.45 + 0.55 * sat(dot(rd, -keyDir) * 0.5 + 0.5) + ((uLightMode == 3) ? 0.60 : 0.0);
-                accumGlow += throughput * beerLambert(pathLen) * cordTint * sheen * lightBoost * stepD * 2.1;
-            }
-
-            prevP = p;
-            p += rd * stepD;
-            pathLen += stepD;
-            if (pathLen > 2.6) break;
-        }
-
-        if (hitSeed) {
-            // 4-step bisection refinement only when ray stepped inside the bubble (valid sign bracket)
-            if (seedsSDF(p) < 0.0) {
-                vec3 lo = prevP;
-                vec3 hi = p;
-                for (int b = 0; b < 4; b++) {
-                    vec3 mid = 0.5 * (lo + hi);
-                    if (seedsSDF(mid) < 0.0) hi = mid;
-                    else lo = mid;
-                }
-                p = 0.5 * (lo + hi);
-            }
-
-            // Hit a trapped air micro-bubble (seed) inside the soda-lime glass!
-            // Glass (1.52) -> Air (1.0): critical angle = 41.1 deg -> blazing TIR silver rim!
-            vec3 nSeed = calcSeedNormal(p, 0.0006);
-            // Ensure normal faces the incoming internal ray
-            if (dot(nSeed, rd) > 0.0) nSeed = -nSeed;
-            float cosI = sat(dot(-rd, nSeed));
-            float F_tir = fresnelDielectric(cosI, IOR);
-
-            vec3 reflDir = reflect(rd, nSeed);
-            vec3 envSeed = studioSky(reflDir, p, 0.022);
-            // Crisp metallic-silver studio catchlight on the bubble's curved TIR rim
-            float specSeed = ggxSpec(nSeed, -rd, keyDir, 0.028) * 1.45
-                           + ggxSpec(nSeed, -rd, rimDir, 0.034) * 1.15;
-            // Curved silver rim boost right across the TIR zone (cosI < 0.76)
-            float tirRim = smoothstep(0.84, 0.55, cosI);
-            vec3 silverTint = mix(vec3(0.92, 1.0, 0.98), vec3(1.0), (uLightMode == 1) ? 1.0 : 0.30);
-            vec3 silverRim = (envSeed * (1.10 + 0.45 * tirRim) + keyCol * specSeed + rimCol * 0.35 * tirRim) * silverTint;
-
-            // Diverging-lens Snell refraction through the air pocket (glass 1.52 -> air 1.0)
-            vec3 refrAir = refract(rd, nSeed, IOR);
-            vec3 refrDir = (dot(refrAir, refrAir) > 1e-6) ? safeNorm(refrAir) : reflDir;
-            // Real glass seeds show a dark refractive meniscus ring just inside the silver TIR rim
-            float coreWindow = smoothstep(0.74, 0.96, cosI);
-            vec3 transCol = traceExternalExit(p + refrDir * 0.04, refrDir) * (0.18 + 0.52 * coreWindow);
-            // Pinpoint convex internal catchlight on the bubble face
-            transCol += keyCol * ggxSpec(nSeed, -rd, keyDir, 0.045) * 0.55;
-
-            vec3 bubbleCol = mix(transCol, silverRim, clamp(F_tir * 0.95 + 0.18 * tirRim, 0.08, 1.0));
-            return accumGlow + throughput * beerLambert(pathLen) * bubbleCol;
-        }
-
-        if (hitExit) {
-            // 4-step bisection refinement only when ray crossed outside the glass wall
-            if (glassSDF(p) > 0.0) {
-                vec3 lo = prevP;
-                vec3 hi = p;
-                for (int b = 0; b < 4; b++) {
-                    vec3 mid = 0.5 * (lo + hi);
-                    if (glassSDF(mid) > 0.0) hi = mid;
-                    else lo = mid;
-                }
-                p = 0.5 * (lo + hi);
-            }
-
-            // Reached the back, side, or bottom wall of the glass block
-            vec3 nOut = calcGlassNormal(p, 0.0008);
-            // Normal pointing inward toward the glass interior for refract(rd, nIn, IOR)
-            vec3 nIn = -nOut;
-            if (dot(nIn, rd) > 0.0) nIn = -nIn;
-
-            float cosI = sat(dot(-rd, nIn));
-            float F_exit = fresnelDielectric(cosI, IOR);
-
-            if (F_exit >= 0.995 || (bounce == 0 && F_exit > 0.65)) {
-                // Total Internal Reflection off the slumped wall or ground base!
-                vec3 reflIn = reflect(rd, nIn);
-                // If partial reflection, blend a touch of exit transmission
-                if (F_exit < 0.995) {
-                    vec3 refrOut = refract(rd, nIn, IOR);
-                    if (dot(refrOut, refrOut) > 1e-6) {
-                        vec3 exitCol = traceExternalExit(p + nOut * 0.004, safeNorm(refrOut));
-                        accumGlow += throughput * beerLambert(pathLen) * exitCol * (1.0 - F_exit);
-                    }
-                }
-                throughput *= F_exit;
-                rd = safeNorm(reflIn);
-                p += nIn * 0.0035;
-                continue;
-            } else {
-                // Clean exit refraction from glass -> air with subtle RGB chromatic dispersion
-                vec3 refrR = refract(rd, nIn, IOR - 0.012);
-                vec3 refrG = refract(rd, nIn, IOR);
-                vec3 refrB = refract(rd, nIn, IOR + 0.012);
-                if (dot(refrG, refrG) < 1e-6) {
-                    vec3 tirSky = studioSky(reflect(rd, nIn), p, 0.03);
-                    return accumGlow + throughput * beerLambert(pathLen) * tirSky;
-                }
-                vec3 dR = (dot(refrR, refrR) > 1e-6) ? safeNorm(refrR) : safeNorm(refrG);
-                vec3 dG = safeNorm(refrG);
-                vec3 dB = (dot(refrB, refrB) > 1e-6) ? safeNorm(refrB) : safeNorm(refrG);
-
-                vec3 colG = traceExternalExit(p + nOut * 0.004, dG);
-                vec3 exitCol = colG;
-                if (uLightMode != 1) {
-                    float cR = traceExternalExit(p + nOut * 0.004, dR).r;
-                    float cB = traceExternalExit(p + nOut * 0.004, dB).b;
-                    exitCol = vec3(cR, colG.g, cB);
-                }
-
-                // Subtle internal Fresnel reflection off the exit face
-                vec3 intRefl = studioSky(reflect(rd, nIn), p, 0.04) * 0.55;
-                vec3 finalCol = mix(exitCol, intRefl, F_exit);
-                return accumGlow + throughput * beerLambert(pathLen) * finalCol;
-            }
-        }
-        break;
-    }
-
-    // Fallback after 2nd internal bounce
-    return accumGlow + throughput * beerLambert(pathLen) * traceExternalExit(p, rd);
-}
-
-// -----------------------------------------------------------------------------
-// Outer Glass Surface Shading (Fire-Polished Reflection + Interior Refraction)
-// -----------------------------------------------------------------------------
-vec3 shadeGlass(vec3 p, vec3 nBase, vec3 rd, float pxSize, float fwHint) {
-    float aaScale = clamp(fwHint, pxSize * 0.6, pxSize * 3.5);
-    float microAA = 1.0 - smoothstep(0.0012, 0.0075, aaScale);
-
-    // Subtle fwidth-filtered fire-polished molten micro-wave on the outer glass surface
-    float epsM = max(0.0022, pxSize * 1.1);
-    float wC = vnoise3(p * 11.0);
-    float wX = vnoise3(p * 11.0 + vec3(epsM * 11.0, 0.0, 0.0));
-    float wY = vnoise3(p * 11.0 + vec3(0.0, epsM * 11.0, 0.0));
-    float wZ = vnoise3(p * 11.0 + vec3(0.0, 0.0, epsM * 11.0));
-    vec3 gradW = vec3(wX - wC, wY - wC, wZ - wC) / max(epsM, 1e-4);
-    gradW -= nBase * dot(gradW, nBase);
-    vec3 n = safeNorm(nBase - gradW * (0.0016 * microAA));
-
-    vec3 keyDir, keyCol, fillDir, fillCol, rimDir, rimCol;
-    getLights(p, keyDir, keyCol, fillDir, fillCol, rimDir, rimCol);
-
-    vec3 v = -rd;
-    float cosI = sat(dot(n, v));
-    // Air (1.0) -> Soda-Lime Glass (1.52) Fresnel
-    float F = fresnelDielectric(cosI, 1.0 / IOR);
-
-    // 1. Crisp fire-polished studio reflection (softboxes + negative-fill flags)
-    vec3 refl = reflect(rd, n);
-    vec3 envRefl = studioSky(refl, p, 0.018);
-    vec3 spec = keyCol  * ggxSpec(n, v, keyDir,  0.022) * 1.30
-              + fillCol * ggxSpec(n, v, fillDir, 0.030) * 0.85
-              + rimCol  * ggxSpec(n, v, rimDir,  0.026) * 1.15;
-    vec3 reflectedCol = envRefl * 0.94 + spec;
-
-    // 2. Snell refraction into the glass interior (striae + stretched seeds + Beer-Lambert + 2nd bounce)
-    vec3 refrDir = refract(rd, n, 1.0 / IOR);
-    if (dot(refrDir, refrDir) < 1e-6) refrDir = rd;
-    refrDir = safeNorm(refrDir);
-
-    vec3 refractedCol = traceGlassInterior(p - nBase * 0.005, refrDir, keyDir, keyCol, rimDir, rimCol);
-
-    // Combine reflected & refracted energy cleanly
-    return max(vec3(0.0), mix(refractedCol, reflectedCol, clamp(F, 0.04, 0.98)) + spec * 0.22);
-}
-
-// -----------------------------------------------------------------------------
-// ACES Tone Mapping, Camera & Render
-// -----------------------------------------------------------------------------
 vec3 acesFilm(vec3 x) {
     // Soft highlight rolloff + normalized ACES curve (asymptote < 0.995 -> zero hard clip)
     vec3 y = x / (1.0 + 0.035 * x);
@@ -764,62 +192,266 @@ vec3 acesFilm(vec3 x) {
     return clamp(((y * (a * y + b)) / max(y * (c * y + d) + e, vec3(1e-5))) * 0.96, 0.0, 0.995);
 }
 
-void getCamera(out vec3 ro, out vec3 ta, out float focal) {
-    float sway = 0.04 * sin(uTime * 0.5);
-    if (uCamMode == 1) {
-        // ~2.5x macro close-up peering directly into the stretched TIR silver-rimmed seeds & swirling striae
-        ro = vec3(0.24 + sway * 0.25, 0.64, 0.96);
-        ta = vec3(-0.02, 0.30, 0.0);
-        focal = 4.45;
-    } else {
-        // Hero 3/4 view of slumped fire-polished glass paperweight & refracted bench caustics
-        ro = vec3(0.62 + sway, 1.16, 2.04);
-        ta = vec3(0.03, 0.26, 0.02);
-        focal = 2.58;
-    }
+// Fixed gather inclusions. xyz center, w transverse radius.
+const vec4 seeds[105]=vec4[105](
+vec4(0.198169,0.435775,0.251258,0.016173),
+vec4(0.065414,0.253923,-0.038836,0.015744),
+vec4(0.086411,0.208901,-0.173776,0.012754),
+vec4(0.029395,0.407002,0.013602,0.016083),
+vec4(-0.344334,0.267397,-0.043775,0.009102),
+vec4(-0.068054,0.145998,0.091510,0.016441),
+vec4(0.274278,0.190118,0.150031,0.014746),
+vec4(-0.211259,0.258005,-0.071012,0.013007),
+vec4(-0.098193,0.421730,0.077302,0.008248),
+vec4(-0.237092,0.414958,-0.085846,0.014069),
+vec4(-0.172078,0.246580,0.048795,0.012838),
+vec4(0.200279,0.470449,-0.167926,0.010989),
+vec4(0.091157,0.342628,-0.046366,0.007861),
+vec4(-0.109499,0.463664,0.106614,0.003805),
+vec4(0.021227,0.406206,-0.158857,0.008173),
+vec4(-0.175804,0.420356,0.165888,0.002697),
+vec4(-0.005602,0.240349,-0.088491,0.007093),
+vec4(0.095251,0.410750,-0.194789,0.004969),
+vec4(-0.033931,0.265394,-0.103623,0.008502),
+vec4(-0.103000,0.378260,0.262391,0.008240),
+vec4(-0.235463,0.290976,-0.150491,0.003528),
+vec4(0.268978,0.176116,0.075963,0.003240),
+vec4(0.022873,0.355157,-0.260056,0.002833),
+vec4(-0.089044,0.335913,0.224784,0.005112),
+vec4(-0.003488,0.332559,0.106339,0.005998),
+vec4(0.084324,0.459703,-0.104344,0.005329),
+vec4(0.078828,0.316444,0.207718,0.008305),
+vec4(-0.101964,0.177034,-0.065451,0.002227),
+vec4(-0.239440,0.420216,0.249043,0.002814),
+vec4(0.272530,0.236270,0.136458,0.002992),
+vec4(0.011784,0.168191,-0.135882,0.005096),
+vec4(0.127651,0.302083,-0.267212,0.007702),
+vec4(0.152560,0.477985,-0.233161,0.006297),
+vec4(0.213823,0.194537,-0.001849,0.006363),
+vec4(0.141855,0.240727,0.156275,0.006336),
+vec4(0.313055,0.531142,-0.048019,0.002649),
+vec4(-0.025875,0.317152,-0.049301,0.008849),
+vec4(-0.259658,0.178398,-0.160749,0.008826),
+vec4(0.046061,0.503468,0.179626,0.005285),
+vec4(-0.348627,0.402650,-0.017761,0.006311),
+vec4(-0.095592,0.138257,-0.100351,0.002048),
+vec4(0.008169,0.190791,-0.190973,0.003753),
+vec4(-0.289987,0.195458,-0.084356,0.004653),
+vec4(0.054577,0.252099,-0.177888,0.007119),
+vec4(-0.027655,0.113566,-0.169307,0.003488),
+vec4(0.246898,0.329534,0.185424,0.001844),
+vec4(0.332887,0.218185,0.026481,0.001518),
+vec4(0.036121,0.354120,0.129238,0.002483),
+vec4(-0.366131,0.238445,-0.061651,0.001606),
+vec4(0.126341,0.412100,-0.165402,0.001904),
+vec4(-0.019895,0.512762,0.103964,0.002960),
+vec4(-0.185427,0.135495,-0.053520,0.001944),
+vec4(0.036305,0.389489,0.129026,0.001849),
+vec4(0.109716,0.418140,0.171576,0.002017),
+vec4(-0.241944,0.385401,-0.202691,0.001621),
+vec4(-0.102130,0.293565,0.163703,0.002041),
+vec4(-0.173984,0.331301,0.157517,0.002151),
+vec4(0.112303,0.296236,-0.192128,0.001426),
+vec4(0.352137,0.223468,0.110989,0.002866),
+vec4(0.157873,0.248655,-0.053942,0.001346),
+vec4(-0.040143,0.426982,-0.236753,0.001999),
+vec4(-0.045758,0.099630,-0.183303,0.002733),
+vec4(-0.167450,0.167191,-0.154893,0.002140),
+vec4(0.177567,0.344532,-0.088241,0.001364),
+vec4(0.145274,0.507030,-0.085800,0.001200),
+vec4(0.225894,0.257187,-0.081604,0.002041),
+vec4(-0.062098,0.391175,-0.104063,0.001911),
+vec4(0.009975,0.384691,0.277263,0.001224),
+vec4(-0.245716,0.179586,-0.266675,0.002345),
+vec4(-0.254876,0.427023,0.179814,0.001702),
+vec4(-0.180103,0.229540,-0.164575,0.002600),
+vec4(-0.352391,0.456889,-0.055377,0.002737),
+vec4(0.310596,0.256482,0.027570,0.002375),
+vec4(0.300055,0.524416,-0.215978,0.002393),
+vec4(0.073134,0.324145,0.026581,0.002237),
+vec4(-0.279209,0.148044,0.137272,0.001958),
+vec4(-0.032753,0.432126,0.246064,0.001630),
+vec4(-0.071400,0.412906,0.200807,0.002196),
+vec4(0.071520,0.323456,-0.259933,0.002966),
+vec4(-0.097780,0.402078,0.054562,0.002544),
+vec4(-0.103481,0.211261,0.064607,0.001726),
+vec4(-0.172950,0.282675,0.005777,0.001224),
+vec4(-0.147297,0.236022,0.281268,0.001965),
+vec4(0.003276,0.434294,-0.068950,0.002986),
+vec4(-0.274066,0.308397,0.160365,0.002635),
+vec4(-0.189018,0.190136,0.221871,0.002102),
+vec4(-0.173748,0.102512,0.075708,0.002617),
+vec4(-0.252217,0.376049,-0.254726,0.001888),
+vec4(0.166125,0.181573,0.251712,0.001239),
+vec4(0.145020,0.235367,-0.284876,0.001198),
+vec4(0.238256,0.242997,0.049143,0.002186),
+vec4(-0.248441,0.315448,0.004348,0.002397),
+vec4(0.224801,0.225372,-0.226621,0.001808),
+vec4(-0.322484,0.347562,-0.121376,0.002159),
+vec4(-0.114589,0.240328,0.284238,0.001972),
+vec4(0.093808,0.469031,-0.279869,0.002686),
+vec4(0.333646,0.470744,0.076290,0.002534),
+vec4(0.172159,0.450837,0.033735,0.002695),
+vec4(0.282850,0.475828,-0.105845,0.001773),
+vec4(-0.236225,0.422451,-0.138410,0.001947),
+vec4(0.271777,0.281400,0.029510,0.002003),
+vec4(0.267094,0.265219,0.014154,0.002707),
+vec4(-0.357228,0.199208,0.073508,0.002590),
+vec4(0.104085,0.278700,0.038276,0.002840),
+vec4(-0.281932,0.275978,0.048574,0.002915));
+const float elong[105]=float[105](1.4042,1.8454,2.0366,3.1384,2.6763,2.0098,2.6162,2.7138,2.2396,2.7626,2.6979,2.5581,3.0469,2.7045,3.1033,2.4369,1.5552,1.3156,1.4819,1.7754,1.2990,2.4762,2.6149,2.8001,3.1242,1.8163,2.4542,2.7808,2.7846,2.7335,1.3386,1.3353,1.6677,2.9642,1.3096,1.7512,1.4177,2.0952,1.1898,2.7549,2.2853,3.0328,3.1681,3.1099,1.8658,3.0152,2.9587,1.9556,2.6303,1.6515,2.5051,2.1207,1.5207,1.3950,3.0917,1.8110,2.0530,1.2338,2.0975,2.6984,2.2398,1.3257,3.0913,2.5383,2.1270,1.7157,2.0836,1.6486,3.1881,2.2295,2.1277,1.9166,1.8232,1.9794,2.8729,1.8279,1.8463,2.8330,2.6768,1.4356,2.2566,1.2959,1.8151,1.2006,3.0458,2.8210,1.3846,2.3423,2.9022,2.7731,1.8073,2.0631,2.9784,2.4907,1.5007,2.0418,1.2070,2.7454,1.6228,2.1582,2.3179,1.4722,2.1517,1.6598,2.7620);
+float phase;
+float bell(float x){return exp(-x*x);}
+float strip(float x,float w,float b){return 1.-smoothstep(w-b,w+b,abs(x));}
+vec3 studio(vec3 d,vec3 p){
+    d=safeNorm(d+.18*p);
+    float sweep=.86*sin(phase);
+    float x=d.x+.42*d.z+sweep;
+    vec3 c=vec3(.012,.019,.026)+vec3(.13,.155,.18)*bell((d.y-.21)*3.);
+    float key=strip(x,.2,.075)*smoothstep(.21,.38,d.y)*smoothstep(.02,.2,-d.z);
+    float slit=strip(x-.285,.034,.03)*smoothstep(.25,.4,d.y)*smoothstep(.02,.2,-d.z);
+    float edge=strip(d.z-.16,.123,.044)*smoothstep(-.12,.12,d.y)*smoothstep(.43,.65,-d.x);
+    float warm=strip(d.z+.28,.25,.09)*smoothstep(-.15,.26,d.y)*smoothstep(.52,.74,d.x);
+    c+=vec3(.89,.96,1.)*(key*1.35+slit*2.9+edge*8.)+vec3(3.,2.1,1.35)*warm;
+    c+=vec3(1.3,1.48,1.6)*bell((d.y-.1)*5.)*smoothstep(.45,.92,-d.z);
+    if(uLightMode==2)c=.42*c+vec3(8.,6.,4.)*bell(9.*(d.y-.14))*smoothstep(.6,.97,-d.x);
+    if(uLightMode==3)c=.45*c+vec3(3.,2.9,2.6)*smoothstep(.66,.95,-d.z);
+    return c;
 }
-
-vec3 renderSample(vec2 offset, float fwHint) {
-    vec3 ro, ta;
-    float focal;
-    getCamera(ro, ta, focal);
-
-    vec3 fwd = safeNorm(ta - ro);
-    vec3 right = safeNorm(cross(fwd, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(right, fwd);
-
-    float minRes = max(1.0, min(uResolution.y, uResolution.x * 0.75));
-    vec2 uv = (2.0 * (gl_FragCoord.xy + offset) - uResolution) / minRes;
-    vec3 rd = safeNorm(focal * fwd + uv.x * right + uv.y * up);
-
-    float floorT = (rd.y < -0.001) ? min(FAR, -ro.y / rd.y) : FAR;
-    float t = traceGlass(ro, rd, floorT);
-
-    if (t > 0.0) {
-        vec3 p = ro + rd * t;
-        float pxSize = t / (focal * 0.5 * minRes);
-        vec3 n = calcGlassNormal(p, clamp(pxSize * 0.70, 0.00038, 0.0016));
-        return shadeGlass(p, n, rd, pxSize, fwHint);
-    }
-
-    if (floorT >= FAR) {
-        return studioSky(rd, vec3(0.0), 0.76) * 0.24;
-    }
-
-    vec3 fp = ro + rd * floorT;
-    return shadeBenchPoint(fp, rd, floorT);
+vec3 bench(vec2 p){
+    vec2 q=rot2(-.14)*p;
+    float contact=sdRoundBox2(q,vec2(.519,.409),.137);
+    vec2 v=q-vec2(.29,-.025)*(uLightMode==2?1.6:1.);
+    float shadow=sdRoundBox2(v,vec2(.635,.535),.25);
+    float light=.046+.34*bell(.95*(q.x-.5*q.y+.45))*bell(.81*(q.y-.22));
+    light*=.24+.76*smoothstep(-.11,.16,shadow);
+    light*=.031+.969*smoothstep(-.011,.113,contact-.034);
+    float grain=.55*vnoise2(q*82.)+.45*hash21(floor(q*540.));
+    vec3 c=vec3(.68,.64,.58)*light;
+    float lens=sdRoundBox2(v-vec2(.03,-.025),vec2(.49,.39),.24);
+    lens+=.024*sin(14.*v.x+3.*v.y)+.018*sin(18.*v.y);
+    float caust=.42*bell(lens/.084)+.92*bell(lens/.009)+.42*bell((lens+.05+.044*sin(v.x*12.))/.012);
+    c+=vec3(.53,.88,.77)*caust*(.36+.41*bell((v.y-.18)*8.)+.7*bell((v.x-.28)*12.))*smoothstep(.06,.74,v.x+.26*v.y);
+    c+=vec3(.09,.25,.2)*bell((contact+.16)/.084);
+    return c*(.89+.22*grain);
 }
-
-void main() {
-    vec2 screenUV = gl_FragCoord.xy / max(uResolution, vec2(1.0));
-    float fwHint = length(fwidth(screenUV)) * 1.4;
-
-    // 2-tap rotated grid supersampling for razor-sharp glass catchlights & silver seed rims
-    vec3 c0 = renderSample(vec2(-0.24,  0.18), fwHint);
-    vec3 c1 = renderSample(vec2( 0.24, -0.18), fwHint);
-    vec3 linear = max(vec3(0.0), 0.5 * (c0 + c1));
-
-    vec3 mapped = acesFilm(linear * 0.94);
-    vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
-    fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
+vec3 outside(vec3 p,vec3 d){
+    if(d.y>=0.)return studio(d,p);
+    return mix(studio(d,p),bench(p.xz-d.xz*max(0.,p.y)/min(-.001,d.y)),smoothstep(0.,.13,-d.y));
+}
+// Compress the axis of each ellipsoid before intersecting the equivalent sphere.
+float inclusion(vec3 p,vec3 d,float farT,out vec3 n,out vec3 through){
+    float best=farT;
+    n=vec3(0.); through=d;
+    for(int i=0;i<105;i++){
+        vec4 s=seeds[i];
+        mat2 m=rot2(uOpen*PI);
+        vec3 c=s.xyz;
+        c.xz=m*c.xz;
+        vec3 rel=p-c;
+        vec3 off=rel-d*dot(rel,d);
+        if(dot(off,off)>sq(s.w*elong[i]))continue;
+        vec3 axis=normalize(vec3(1.,.41*cos(8.*s.x+4.*s.z),.34*sin(s.y*11.)-.65*s.x));
+        axis.xz=m*axis.xz;
+        float k=1./elong[i]-1.;
+        vec3 v=d+axis*(k*dot(axis,d)), b=rel+axis*(k*dot(axis,rel));
+        float t=-dot(b,v)/dot(v,v);
+        vec3 h=b+t*v;
+        float w=s.w*s.w-dot(h,h);
+        if(w<=0.)continue;
+        t-=sqrt(w/dot(v,v));
+        if(t>0. && t<best){
+            best=t; h=b+t*v;
+            n=normalize(h+axis*(k*dot(axis,h)));
+            vec3 air=refract(d,n,IOR);
+            if(dot(air,air)>.1){
+                vec3 av=air+axis*(k*dot(axis,air));
+                vec3 h2=h-2.*dot(av,h)*av/dot(av,av);
+                vec3 n2=-normalize(h2+axis*(k*dot(axis,h2)));
+                through=refract(air,n2,1./IOR);
+            }
+        }
+    }
+    return best;
+}
+// Oblique sections through folded cords, each resolved on the internal ray.
+vec2 cords(vec3 p,vec3 d,float farT){
+    mat2 m=rot2(-PI*uOpen);
+    p.xz=m*p.xz; d.xz=m*d.xz;
+    vec2 res=vec2(0.);
+    for(int i=0;i<7;i++){
+        float f=float(i);
+        float den=d.z+.25*d.x;
+        if(abs(den)<.035)break;
+        float t=(.28-.087*f-p.z-.25*p.x)/den;
+        if(t<=0.||t>=farT)continue;
+        vec3 q=p+t*d;
+        float y=q.y-.32-.07*sin(q.x*7.+q.z*5.+uOpen*f*.36)-.032*cos(11.*q.x-1.7*f);
+        float a=(y-.125*cos(f*2.6))*(277.+18.*f);
+        float mask=(1.-smoothstep(.24,.426,length(vec3(q.x,q.z,y*1.55))))*smoothstep(.035,.3,abs(den));
+        res+=mask*vec2(bell(a)+.58*bell(2.6*a-3.9)+.45*bell(3.*a+7.+sin(21.*q.x))+.25*bell(.32*a),bell(a-1.35));
+    }
+    return res;
+}
+vec3 glass(vec3 p,vec3 d){
+    vec3 n=calcGlassNormal(p,.00055);
+    float F=fresnelDielectric(sat(-dot(d,n)),1./IOR);
+    vec3 col=F*outside(p,reflect(d,n));
+    vec3 tr=vec3(1.-F);
+    d=refract(d,n,1./IOR);
+    p-=n*.001;
+    for(int j=0;j<6;j++){
+        float t=.001;
+        for(int i=0;i<76;i++){
+            float h=-glassSDF(p+t*d);
+            if(h<.000075)break;
+            t+=h*.91;
+        }
+        vec3 bn,through;
+        float b=j<2?inclusion(p,d,t,bn,through):t;
+        vec2 cord=j<2?cords(p,d,b):vec2(0.);
+        tr*=exp(-vec3(1.14,.38,.48)*b-.22*cord.y);
+        col+=tr*vec3(.65,.94,1.)*.146*cord.x;
+        if(b<t){
+            vec3 r=reflect(d,bn);
+            float fr=fresnelDielectric(sat(-dot(d,bn)),IOR);
+            vec3 bubble=studio(r,p+b*d)+vec3(.1,.16,.16)*smoothstep(.5,.95,-r.y);
+            col+=tr*fr*bubble;
+            col+=tr*(1.-fr)*(.38*studio(through,p+b*d)+.022);
+            tr*=(1.-fr)*.36;
+            if(fr>.998)break;
+        }
+        p+=d*t;
+        n=-calcGlassNormal(p,.0005);
+        F=fresnelDielectric(sat(-dot(n,d)),IOR);
+        if(F<1.)col+=tr*(1.-F)*outside(p,refract(d,n,IOR));
+        tr*=F;
+        if(max(tr.g,tr.b)<.018)break;
+        d=reflect(d,n);
+        p+=.001*n;
+    }
+    return col;
+}
+vec3 sampleScene(vec2 pixel){
+    vec3 ta=vec3(.018,.292,.0);
+    vec3 ro=vec3(.99,1.27,2.3);
+    float focal=3.42;
+    if(uCamMode==1){ro=vec3(.2,.66,1.65);ta=vec3(0.,.31,.0);focal=5.6;}
+    vec3 f=normalize(ta-ro),r=normalize(cross(f,vec3(0.,1.,0.)));
+    vec2 uv=(2.*pixel-uResolution)/min(uResolution.y,.75*uResolution.x);
+    vec3 d=normalize(f*focal+r*uv.x+cross(r,f)*uv.y);
+    float floorT=-ro.y/min(-.001,d.y);
+    float t=traceGlass(ro,d,floorT);
+    return t>0.?glass(ro+d*t,d):bench(ro.xz+d.xz*floorT);
+}
+void main(){
+    phase=2.*PI*fract(uTime/3.);
+    vec3 c=vec3(0.);
+    for(int i=0;i<4;i++){
+        vec2 o=rot2(float(i)*PI*.5)*vec2(.125,.375);
+        c+=.25*sampleScene(gl_FragCoord.xy+o);
+    }
+    c=pow(acesFilm(c+.003),vec3(1./2.2));
+    if(uLightMode==1)c=vec3(dot(c,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(c,1.);
 }

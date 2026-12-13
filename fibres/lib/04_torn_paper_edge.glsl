@@ -9,10 +9,7 @@ precision highp float;
 // 04 · tornPaperEdge — Handmade cotton-rag paper torn into cellulose fibrils
 // =============================================================================
 // Physical & literature grounding:
-//   - Architecture: a slightly curled, compressed handmade cotton-rag sheet
-//     cleaved along an irregular diagonal deckled tear bevel (delaminated upper
-//     and lower felt plies) with 64 explicit kinked, curled cellulose fibrils
-//     rooted directly inside the torn bevel edge.
+//   - Split rag stock, exposed pulp and clustered cellulose pullouts.
 //   - Primary references:
 //     * Kubelka & Munk (1931), "Ein Beitrag zur Optik der Farbanstriche",
 //       Z. Tech. Phys. 12 — turbid-medium diffuse reflectance & transmittance
@@ -27,24 +24,9 @@ precision highp float;
 //     analytic local thickness estimate (thinning smoothly from full sheet
 //     thickness to zero at the frayed margin) driving Beer-Lambert warm-cream
 //     transmission rather than multi-dipole integration.
-//   - Protruding cellulose fibrils use analytic 4-segment kinked curves with
-//     energy-preserving sub-pixel coverage and high-roughness cellulose
-//     scattering (strong grazing/backlit translucency, matte front appearance).
-//
-// Documented entry points:
-//   float tearLineX(float y, float seed)
-//   float paperSheetY(vec2 xz)
-//   float paperSDF(vec3 p, out float bevelMask, out float localThick)
-//   vec3  paperNormal(vec3 p)
-//   vec3  evalFibril(int id, float s, float seed, out vec3 tanDir, out float rad)
-//
-// Supported uniform controls:
-//   uResolution, uTime, uCamPos, uCamTarget, uCamFov,
-//   uLightPreset (0=Hero, 1=Front/Key, 2=Grazing, 3=Backlit, 4=Custom),
-//   uLightDir, uInternalLight (translucency accent), uExposure, uLightMask,
-//   uSeed, uDebugMode (0=Beauty, 1=Tangent/Normal, 2=Component ID, 3=Thickness/Coverage)
-// =============================================================================
-
+//   - Curled fibres are segmented, coverage filtered and depth tested.
+precision highp int;
+uniform int uCamMode, uLightMode;
 uniform vec2  uResolution;
 uniform float uTime;
 uniform vec3  uCamPos;
@@ -62,7 +44,7 @@ out vec4 fragColor;
 
 const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
-const int   NUM_FIBRILS = 64;
+const int   NUM_FIBRILS = 768;
 
 float hash11(float p) {
     p = fract(p * 0.1031);
@@ -100,102 +82,65 @@ float fbm2(vec2 p) {
     return s;
 }
 
-// Irregular deckled tear boundary x_tear(y) running across the sheet
-float tearLineX(float y, float seed) {
-    float macro = 0.08 * sin(y * 2.6 + seed * 1.7) + 0.05 * cos(y * 5.8 - seed);
-    float jagged = (fbm2(vec2(y * 6.5 + seed * 3.1, 1.7)) - 0.5) * 0.16;
-    return 0.10 + macro + jagged - y * 0.14;
+// Pull-out front. Larger steps represent bundles failing together.
+float front(float y,float seed,int octaves){
+    float q=y+seed*3.1;
+    float x=.057-.44*y+.17*(vnoise2(vec2(q*4.,7.))-.5);
+    float amp=.093;
+    for(int i=0;i<octaves;i++){
+        float h=vnoise2(vec2(q*12.,float(i)+.27));
+        x+=amp*(mix(h,smoothstep(.37,.62,h),.54)-.5);
+        q=q*2.13+1.27;
+        amp*=.61;
+    }
+    return x;
 }
-
-// Gentle 3D paper curl z(x, y)
-float sheetZ(vec2 xy) {
-    float curl = 0.16 * xy.x * xy.x - 0.06 * xy.y * xy.y;
-    float edgeLift = 0.05 * smoothstep(-0.2, 0.35, xy.x) * sin(xy.y * 2.4 + 0.5);
-    return curl + edgeLift;
+float tearLineX(float y,float seed){return front(y,seed,7);}
+float sheetZ(vec2 p){
+    return .056*sin(p.y*4.+p.x*2.)*smoothstep(-.9,.3,p.x)+.042*p.x*p.x;
 }
-
-// Paper sheet SDF (occupies x <= tearLineX(y), y in [-0.78, 0.78], x >= -1.05)
-float paperSDF(vec3 p, out float bevelMask, out float localThick) {
-    float zMid = sheetZ(p.xy);
-    float dz = p.z - zMid;
-
-    float tx = tearLineX(p.y, uSeed);
-    // Delaminated step: upper ply tears ~0.075 back from lower fibrous deckle lip
-    float bevelWidth = 0.11 + 0.05 * fbm2(vec2(p.y * 9.0 + uSeed, 4.2));
-    float dEdge = p.x - tx; // < 0 inside sheet, > 0 past tear
-
-    // Local half-thickness tapers down across the feathered bevel zone
-    float bevelT = clamp(-dEdge / bevelWidth, 0.0, 1.0); // 0 at ragged tip, 1 in full sheet
-    float fullHalfT = 0.022;
-    float microFelt = (fbm2(p.xy * 36.0 + vec2(uSeed * 2.1)) - 0.5) * 0.0045;
-    float fineFloc  = (vnoise2(p.xy * 110.0) - 0.5) * 0.0018;
-    // Asymmetric stepped delamination: top surface drops earlier than bottom ply
-    float topH = fullHalfT * smoothstep(0.18, 0.95, bevelT) + microFelt + fineFloc;
-    float botH = fullHalfT * smoothstep(0.0, 0.45, bevelT) + microFelt * 0.8;
-
-    float dZ = max(dz - topH, -dz - botH);
-
-    // Outer clean bounds (top, bottom, left margins)
-    float dBounds = max(max(abs(p.y) - 0.78, -p.x - 1.05), dEdge);
-    float d = max(dZ, dBounds);
-
-    // Soft bevel rounding so raymarching is Lipschitz-clean
-    if (dEdge > 0.0 && dZ > 0.0) d = length(vec2(dEdge, dZ));
-
-    bevelMask = 1.0 - smoothstep(0.0, 0.92, bevelT);
-    localThick = clamp((topH + botH) / (2.0 * fullHalfT), 0.02, 1.0);
-    return d * 0.85;
+float paperSheetY(vec2 p){return sheetZ(p);}
+float widthAt(float y){
+    return .045+.23*fbm2(vec2(y*5.6+uSeed,3.1));
 }
-
-float paperSDFOnly(vec3 p) {
-    float bm, lt;
-    return paperSDF(p, bm, lt);
+// The split under the face follows the broad crack with independent
+// variation from pulp density, filtering out the last few edge scales.
+float ply(vec2 p){
+    float y=p.y+.031*(fbm2(p*12.)-.5);
+    float h=(front(y,uSeed,3)-p.x)/widthAt(y)+.75*(fbm2(p*19.)-.5);
+    return .31*smoothstep(-.16,.42,h)+.69*smoothstep(.39,.88,h);
 }
-
-vec3 paperNormal(vec3 p) {
-    vec2 e = vec2(0.0018, -0.0018);
-    return normalize(
-        e.xyy * paperSDFOnly(p + e.xyy) +
-        e.yyx * paperSDFOnly(p + e.yyx) +
-        e.yxy * paperSDFOnly(p + e.yxy) +
-        e.xxx * paperSDFOnly(p + e.xxx)
-    );
+float paperSDF(vec3 p,out float bevel,out float thick){
+    float d=tearLineX(p.y,uSeed)-p.x;
+    float t=ply(p.xy);
+    thick=.21+.79*t;
+    bevel=1.-t;
+    return max(max(-d,max(abs(p.y)-1.23,-1.6-p.x)),abs(p.z-sheetZ(p.xy)+.004)-.009*thick);
 }
+float paperSDFOnly(vec3 p){float a,b;return paperSDF(p,a,b);}
+vec3 paperNormal(vec3 p){
+    vec2 e=vec2(.001,0);
+    return normalize(vec3(paperSDFOnly(p+e.xyy)-paperSDFOnly(p-e.xyy),
+        paperSDFOnly(p+e.yxy)-paperSDFOnly(p-e.yxy),paperSDFOnly(p+e.yyx)-paperSDFOnly(p-e.yyx)));
+}
+// Four strands share a pull direction but separate as their free ends untwist.
+vec3 evalFibril(int id,float s,float seed,out vec3 tanDir,out float rad){
+    float group=floor(float(id)*.25);
+    vec3 a=hash31(group+seed+3.46), b=hash31(float(id)*1.83+seed+.37);
+    float y=(group+a.x-96.)*.012+b.x*.009;
+    float inset=.003+.016*b.z;
+    float x=tearLineX(y,seed)-inset;
 
-// Explicit short irregular cellulose fibrils rooted inside the torn bevel edge
-vec3 evalFibril(int id, float s, float seed, out vec3 tanDir, out float rad) {
-    float fid = float(id);
-    vec3 r1 = hash31(fid * 2.13 + seed * 17.3 + 1.5);
-    vec3 r2 = hash31(fid * 4.71 + seed * 9.1  + 5.2);
-
-    // Distribute along the tear edge y in [-0.74, 0.74]
-    float y0 = mix(-0.74, 0.74, (fid + 0.5 + (r1.x - 0.5) * 0.7) / float(NUM_FIBRILS));
-    float tx = tearLineX(y0, seed);
-    // Root firmly INSIDE the torn bevel (-0.055 .. -0.012 behind the ragged tip) -> zero floating roots
-    float x0 = tx - mix(0.012, 0.055, r1.y);
-    float z0 = sheetZ(vec2(x0, y0)) + (r1.z - 0.5) * 0.014;
-    vec3 p0 = vec3(x0, y0, z0);
-
-    // Short irregular pull-out length (0.07 .. 0.22)
-    float len = mix(0.075, 0.23, pow(r2.x, 1.35));
-    // Direction generally outward (+X) with strong organic splay & curl
-    float angY = (r2.y - 0.5) * 1.15;
-    float angZ = (r2.z - 0.5) * 0.65;
-    vec3 dir = normalize(vec3(cos(angY), sin(angY), angZ));
-
-    // Kinked quadratic-like curl
-    vec3 p1 = p0 + dir * (len * 0.52) + vec3(0.0, (r1.z - 0.5) * 0.045, (r2.y - 0.5) * 0.03);
-    vec3 p2 = p0 + dir * len + vec3(0.0, (r1.x - 0.5) * 0.09, (r1.y - 0.5) * 0.06);
-
-    float om = 1.0 - s;
-    vec3 pos = om * om * p0 + 2.0 * om * s * p1 + s * s * p2;
-    vec3 dpos = 2.0 * om * (p1 - p0) + 2.0 * s * (p2 - p1);
-    tanDir = normalize(dpos + vec3(1e-6));
-
-    // Irregular cotton cellulose ribbon radius with slight tip taper
-    float rBase = mix(0.0018, 0.0042, r1.y);
-    rad = rBase * mix(1.0, 0.28, pow(s, 0.75));
-    return pos;
+    float z=sheetZ(vec2(x,y))-.004;
+    float span=(.021+.137*a.y*a.y*a.y)*(.43+.65*b.y);
+    if(id%4==0) span*=.46;
+    float phase=5.*a.z+2.*b.x;
+    float k=phase+s*(4.+5.*b.z);
+    float slope=1.5*(a.z-.5)+.72*(b.z-.5);
+    float curl=.115*(sin(k)-sin(phase));
+    tanDir=normalize(vec3(1.,slope+.115*(4.+5.*b.z)*cos(k),.2+.026*(4.+5.*b.z)*cos(k)));
+    rad=(.00028+.00093*b.x)*(1.-.84*s)*(.84+.16*cos(2.*k));
+    return vec3(x,y,z)+span*vec3(s,s*slope+curl,.2*s+.026*(sin(k)-sin(phase)));
 }
 
 vec3 raySegClosest(vec3 ro, vec3 rd, vec3 a, vec3 b) {
@@ -220,12 +165,14 @@ struct LightRig {
 
 LightRig getLightRig() {
     LightRig rig;
-    float mKey  = ((uLightMask & 1) != 0) ? 1.0 : 0.0;
-    float mFill = ((uLightMask & 2) != 0) ? 1.0 : 0.0;
-    float mRim  = ((uLightMask & 4) != 0) ? 1.0 : 0.0;
+    int mask=length(uCamPos)<.001 && uLightMask==0?7:uLightMask;
+    int preset=uLightMode>0?uLightMode:uLightPreset;
+    float mKey  = ((mask & 1) != 0) ? 1.0 : 0.0;
+    float mFill = ((mask & 2) != 0) ? 1.0 : 0.0;
+    float mRim  = ((mask & 4) != 0) ? 1.0 : 0.0;
     float transBoost = clamp(uInternalLight, 0.0, 2.0);
 
-    if (uLightPreset == 1) {
+    if (preset == 1) {
         // Front / Key (reveals matte cotton paper surface & subtle bevel shadow)
         rig.keyDir  = normalize(vec3(-0.35, 0.45, 0.82));
         rig.keyCol  = vec3(1.00, 0.96, 0.90) * 3.1 * mKey;
@@ -233,7 +180,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.58, 0.66, 0.82) * 0.45 * mFill;
         rig.rimDir  = normalize(vec3(0.0, 0.1, -1.0));
         rig.rimCol  = vec3(0.0);
-    } else if (uLightPreset == 2) {
+    } else if (preset == 2) {
         // Grazing / Raking (carves dramatic paper flocculation relief & fibril shadows)
         rig.keyDir  = normalize(vec3(0.96, 0.18, 0.20));
         rig.keyCol  = vec3(1.00, 0.91, 0.78) * 3.6 * mKey;
@@ -241,7 +188,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.45, 0.56, 0.76) * 0.25 * mFill;
         rig.rimDir  = normalize(vec3(0.45, -0.15, -0.88));
         rig.rimCol  = vec3(1.00, 0.88, 0.70) * 0.75 * mRim;
-    } else if (uLightPreset == 3) {
+    } else if (preset == 3) {
         // Backlit (strong warm-cream translucency through thinned deckle bevel & fibrils!)
         rig.keyDir  = normalize(vec3(0.18, 0.20, -0.96));
         rig.keyCol  = vec3(1.00, 0.92, 0.76) * (3.4 + 1.2 * transBoost) * mKey;
@@ -249,7 +196,7 @@ LightRig getLightRig() {
         rig.fillCol = vec3(0.44, 0.54, 0.72) * 0.24 * mFill;
         rig.rimDir  = normalize(vec3(0.52, 0.15, -0.84));
         rig.rimCol  = vec3(1.00, 0.88, 0.66) * (1.4 + 0.8 * transBoost) * mRim;
-    } else if (uLightPreset == 4) {
+    } else if (preset == 4) {
         vec3 ld = length(uLightDir) > 0.01 ? normalize(uLightDir) : normalize(vec3(0.5, 0.4, 0.7));
         rig.keyDir  = ld;
         rig.keyCol  = vec3(1.00, 0.95, 0.88) * 3.3 * mKey;
@@ -266,80 +213,42 @@ LightRig getLightRig() {
         rig.rimDir  = normalize(vec3(0.32, 0.18, -0.93));
         rig.rimCol  = vec3(1.00, 0.88, 0.68) * (2.2 + 1.1 * transBoost) * mRim;
     }
+    float a=TAU*fract(uTime/3.)-2.51;
+    if(preset!=4){
+        float angle=1.32*sin(a);
+        rig.keyDir.xy=mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*rig.keyDir.xy;
+        rig.keyDir.z*=.95+.53*cos(a);
+        rig.keyDir=normalize(rig.keyDir);
+    }
     return rig;
 }
 
-float paperShadow(vec3 p, vec3 L) {
-    float t = 0.008;
-    float res = 1.0;
-    for (int i = 0; i < 18; i++) {
-        float d = paperSDFOnly(p + L * t);
-        if (d < 0.0006) return 0.08;
-        res = min(res, 12.0 * d / t);
-        t += clamp(d, 0.008, 0.08);
-        if (t > 0.65) break;
+// Compressed mat with crossed fibres, loosening towards the rupture.
+float pulp(vec2 p){
+    vec2 q=p+vec2(.015*fbm2(p*32.),.016*fbm2(p*31.+12.));
+    float r=0.;
+    for(int i=0;i<7;i++){
+        r+=vnoise2(q*vec2(86.,429.))-.5;
+        q=mat2(.747,.665,-.665,.747)*q+.43;
     }
-    return clamp(res, 0.08, 1.0);
+    return .53*r+fbm2(p*139.)-.5;
 }
-
-vec3 shadePaper(vec3 p, vec3 N, vec3 V, float bevelMask, float localThick, LightRig rig) {
-    // Warm unbleached cotton-rag diffuse albedo (no baked specular)
-    float floc = fbm2(p.xy * 18.0 + vec2(uSeed));
-    float fine = vnoise2(p.xy * 95.0);
-    vec3 sheetAlb = mix(vec3(0.76, 0.72, 0.64), vec3(0.85, 0.81, 0.73), floc * 0.7 + fine * 0.3);
-    // Torn bevel exposes slightly brighter, fluffier raw cellulose fibres
-    vec3 albedo = mix(sheetAlb, vec3(0.89, 0.85, 0.77), bevelMask * 0.55);
-
-    // Subtle crevice AO along the stepped delamination ledge
-    float ao = mix(0.74, 1.0, smoothstep(0.0, 0.35, localThick));
-
-    vec3 col = vec3(0.0);
-    for (int i = 0; i < 3; i++) {
-        vec3 L = (i == 0) ? rig.keyDir : (i == 1 ? rig.fillDir : rig.rimDir);
-        vec3 lc = (i == 0) ? rig.keyCol : (i == 1 ? rig.fillCol : rig.rimCol);
-        if (dot(lc, lc) < 1e-6) continue;
-
-        float sh = (i == 0) ? paperShadow(p + N * 0.004, L) : 1.0;
-        float nl = max(dot(N, L), 0.0);
-        // Oren-Nayar-like matte paper diffuse (slightly flat near grazing)
-        float wrapNL = clamp((dot(N, L) + 0.08) / 1.08, 0.0, 1.0);
-        vec3 diff = albedo * (mix(nl, wrapNL, 0.25) / PI) * sh * ao;
-
-        // Very broad matte cellulose sheen (high roughness ~0.78)
-        vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), 10.0) * 0.035 * nl * sh;
-
-        // Kubelka-Munk / subsurface transmission through thinned deckle bevel
-        float backNL = max(dot(-N, L), 0.0);
-        float fwd = pow(max(dot(-V, L), 0.0), 2.2) * 0.75 + 0.25;
-        vec3 transAtten = exp(-vec3(1.1, 1.55, 2.35) * (localThick * 2.4));
-        vec3 trans = transAtten * (0.25 + 0.75 * backNL) * fwd * (0.45 + 0.95 * bevelMask) * 0.65;
-
-        col += (diff + vec3(spec) + trans) * lc;
-    }
-    return col;
+vec3 stock(vec2 p){
+    float f=pulp(p);
+    float t=ply(p);
+    float body=fbm2(p*34.);
+    return vec3(sheetZ(p)+ .00711*t+.008*body+(.00079+.0011*(1.-t))*f,t,f);
 }
-
-vec3 shadeFibril(vec3 T, vec3 V, LightRig rig, float s) {
-    vec3 col = vec3(0.0);
-    vec3 celAlb = vec3(0.90, 0.86, 0.78);
-    // Root AO where fibril emerges from torn paper mat
-    float rootAO = mix(0.55, 1.0, smoothstep(0.0, 0.28, s));
-    for (int i = 0; i < 3; i++) {
-        vec3 L = (i == 0) ? rig.keyDir : (i == 1 ? rig.fillDir : rig.rimDir);
-        vec3 lc = (i == 0) ? rig.keyCol : (i == 1 ? rig.fillCol : rig.rimCol);
-        if (dot(lc, lc) < 1e-6) continue;
-        float sI = clamp(dot(L, T), -1.0, 1.0);
-        float cI = sqrt(max(1.0 - sI * sI, 0.0));
-        vec3 H = normalize(L + V);
-        float sinTH = sqrt(max(1.0 - dot(T, H) * dot(T, H), 0.0));
-        // Coarse matte cellulose cylinder diffuse + warm forward translucency
-        float diff = cI * 0.28 * rootAO;
-        float spec = pow(sinTH, 18.0) * 0.12 * cI;
-        float trans = pow(max(dot(-V, L), 0.0), 2.5) * 0.52 * cI;
-        col += (celAlb * (diff + trans) + vec3(spec)) * lc;
-    }
-    return col;
+vec3 shade(vec2 p,vec3 mat,vec3 n,LightRig r){
+    float t=mat.y;
+    float ao=.67+.33*t+.095*mat.z;
+    vec3 base=mix(vec3(.95,.87,.72),vec3(.8,.735,.61),t);
+    vec2 offset=p-.55*r.keyDir.xy;
+    float nl=max(0.,dot(n,r.keyDir))*(1.37-.94*smoothstep(.15,1.55,length(offset)));
+    vec3 light=.31*r.keyCol*nl+r.fillCol*.27+.025;
+    float depth=.15+t*(.74+.52*fbm2(p*8.))+.13*mat.z;
+    vec3 through=exp(-vec3(2.6,3.3,4.6)*depth)*(.22+.17*uInternalLight);
+    return base*light*ao+through*(r.rimCol+r.keyCol*max(-r.keyDir.z,0.));
 }
 
 vec3 acesToneMap(vec3 x) {
@@ -349,125 +258,63 @@ vec3 acesToneMap(vec3 x) {
 
 void main() {
     vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / max(uResolution.y, 1.0);
-    vec3 ro = uCamPos;
-    vec3 fw = normalize(uCamTarget - ro);
-    vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
-    vec3 up = cross(rt, fw);
-    float fovRad = radians(uCamFov > 1.0 ? uCamFov : 34.0);
-    float fLen = 0.5 / tan(0.5 * fovRad);
-    vec3 rd = normalize(fw * fLen + rt * uv.x + up * uv.y);
-    float pxScale = (2.0 * tan(0.5 * fovRad)) / max(uResolution.y, 1.0);
-
-    LightRig rig = getLightRig();
-    vec3 V = -rd;
-
-    // Dark warm-charcoal workbench backdrop so bright cotton fibres pop cleanly
-    vec3 bg = mix(vec3(0.018, 0.019, 0.023), vec3(0.034, 0.036, 0.042), clamp(uv.y + 0.5, 0.0, 1.0));
-
-    // 1. Raymarch torn paper sheet SDF
-    float tPaper = 1e5;
-    vec3 paperCol = bg;
-    vec3 paperN = vec3(0.0);
-    float paperThick = 0.0;
-    float paperBevel = 0.0;
-    bool hitPaper = false;
-    {
-        vec3 bc = vec3(-0.35, 0.0, 0.05);
-        vec3 oc = ro - bc;
-        float b = dot(oc, rd);
-        float c = dot(oc, oc) - 1.25 * 1.25;
-        float disc = b * b - c;
-        if (disc > 0.0) {
-            float t = max(0.05, -b - sqrt(disc));
-            float tMax = -b + sqrt(disc);
-            for (int i = 0; i < 84; i++) {
-                vec3 p = ro + rd * t;
-                float d = paperSDFOnly(p);
-                if (d < 0.0005) {
-                    tPaper = t;
-                    hitPaper = true;
-                    break;
-                }
-                t += clamp(d, 0.001, 0.08);
-                if (t > tMax) break;
+    vec3 ro=length(uCamPos)<.001?vec3(.1,.42,2.25):uCamPos;
+    vec3 fw=normalize(uCamTarget-ro);
+    vec3 rt=normalize(cross(fw,abs(fw.y)>.999?vec3(0,0,1):vec3(0,1,0)));
+    float scale=2.*tan(.5*radians(uCamFov>1.?uCamFov:34.))/(uCamMode==1?2.5:1.);
+    vec3 rd=normalize(fw+scale*(rt*uv.x+cross(rt,fw)*uv.y));
+    float dz=abs(rd.z)<.0001?.0001:rd.z;
+    float t=-ro.z/dz;
+    for(int i=0;i<5;i++) t=(sheetZ((ro+t*rd).xy)-ro.z)/dz;
+    vec2 p=(ro+t*rd).xy;
+    float px=max(.00001,abs(t)*scale/uResolution.y);
+    LightRig r=getLightRig();
+    vec2 g=(ro+rd*((-.083-ro.z)/dz)).xy;
+    vec2 projected=g+.097*r.keyDir.xy/max(.46,abs(r.keyDir.z));
+    float shadow=smoothstep(-.065,.095,projected.x+.44*projected.y-.057-.1*(vnoise2(vec2(projected.y*4.+4.*uSeed,7.))-.5));
+    vec3 col=vec3(.018,.03,.043)*(.19+1.18*shadow)*(.6+.65*fbm2(g*4.)+.1*vnoise2(g*280.));
+    float d=min(tearLineX(p.y,uSeed)-p.x,min(1.23-abs(p.y),p.x+1.6));
+    float cov=t>0.?smoothstep(-px,px,d):0.;
+    vec3 N=vec3(0);
+    float thick=0.,alpha=0.,id=0.;
+    float hit=1e5;
+    if(cov>0.){
+        vec3 m=stock(p);
+        vec2 e=vec2(max(.00073,px*.64),0);
+        N=normalize(vec3(stock(p-e).x-stock(p+e).x,stock(p-e.yx).x-stock(p+e.yx).x,2.*e.x));
+        if(rd.z>0.)N=-N;
+        col=mix(col,shade(p,m,N,r),cov);
+        thick=.21+.79*m.y;
+        hit=(sheetZ(p)-.004-sign(dz)*.009*thick-ro.z)/dz;
+        id=.42-.24*m.y;
+    }
+    if(abs(p.x+.44*p.y)<.49){
+        int mid=int(floor(p.y/.012))+96;
+        for(int i=max(0,mid-28)*4;i<min(192,mid+29)*4;i++){
+            vec3 tang;float radius;
+            vec3 a=evalFibril(i,0.,uSeed,tang,radius);
+            if(distance(p,a.xy)>.34)continue;
+            float best=1e4,s=0.,depth=0.;
+            for(int j=1;j<=13;j++){
+                vec3 b=evalFibril(i,float(j)/13.,uSeed,tang,radius);
+                vec3 res=raySegClosest(ro,rd,a,b);
+                if(res.x<best){best=res.x;depth=res.y;s=(float(j-1)+res.z)/13.;}
+                a=b;
             }
+            if(best>px+.002||depth>hit)continue;
+            evalFibril(i,s,uSeed,tang,radius);
+            float c=(1.-smoothstep(radius-.71*px,radius+.71*px,best))*min(1.,2.*radius/px);
+            float scatter=sqrt(max(0.,1.-dot(tang,r.keyDir)*dot(tang,r.keyDir)));
+            vec3 fc=vec3(.97,.86,.69)*(.21*scatter*r.keyCol+.12*r.rimCol+.23*r.fillCol+.03)*(.57+.43*s);
+            col=mix(col,fc,c);
+            alpha+=c*(1.-alpha);
+            if(c>.35){N=tang;id=.71+.26*hash11(float(i));}
         }
     }
-    if (hitPaper) {
-        vec3 pHit = ro + rd * tPaper;
-        paperSDF(pHit, paperBevel, paperThick);
-        paperN = paperNormal(pHit);
-        paperCol = shadePaper(pHit, paperN, V, paperBevel, paperThick, rig);
-    }
-
-    // 2. Analytic protruding cellulose fibrils along the torn bevel edge
-    vec3 fibAccum = vec3(0.0);
-    float fibAlpha = 0.0;
-    float bestT = tPaper;
-    vec3 bestTan = paperN;
-    float bestId = hitPaper ? mix(0.18, 0.42, paperBevel) : 0.0;
-
-    // Bounding cylinder/sphere check around the tear zone
-    vec3 tearCenter = vec3(0.12, 0.0, 0.02);
-    vec3 ocF = ro - tearCenter;
-    float bF = dot(ocF, rd);
-    float cF = dot(ocF, ocF) - 0.92 * 0.92;
-    if (bF * bF - cF > 0.0) {
-        for (int i = 0; i < NUM_FIBRILS; i++) {
-            vec3 tPrev; float rPrev;
-            vec3 pPrev = evalFibril(i, 0.0, uSeed, tPrev, rPrev);
-            float bestD = 1e5, bestTS = 1e5, bestS = 0.0, bestR = rPrev;
-            vec3 bestTD = tPrev;
-            for (int seg = 1; seg <= 4; seg++) {
-                float s1 = float(seg) * 0.25;
-                vec3 tCur; float rCur;
-                vec3 pCur = evalFibril(i, s1, uSeed, tCur, rCur);
-                vec3 res = raySegClosest(ro, rd, pPrev, pCur);
-                if (res.x < bestD) {
-                    bestD = res.x;
-                    bestTS = res.y;
-                    bestS = mix(s1 - 0.25, s1, res.z);
-                    bestTD = normalize(mix(tPrev, tCur, res.z));
-                    bestR = mix(rPrev, rCur, res.z);
-                }
-                pPrev = pCur; tPrev = tCur; rPrev = rCur;
-            }
-            if (bestTS < tPaper + 0.008) {
-                float pxW = bestTS * pxScale;
-                float halfW = max(bestR, 0.55 * pxW);
-                float cov = smoothstep(halfW + 0.65 * pxW, halfW - 0.65 * pxW, bestD)
-                          * pow(clamp(2.0 * bestR / max(pxW, 1e-5), 0.0, 1.0), 0.78);
-                if (cov > 0.005) {
-                    vec3 fc = shadeFibril(bestTD, V, rig, bestS);
-                    float w = cov * (1.0 - fibAlpha);
-                    fibAccum += fc * w;
-                    fibAlpha = clamp(fibAlpha + w, 0.0, 1.0);
-                    if (bestTS < bestT && cov > 0.18) {
-                        bestT = bestTS;
-                        bestTan = bestTD;
-                        bestId = 0.65 + 0.30 * hash11(float(i) * 2.71);
-                    }
-                }
-            }
-        }
-    }
-
-    vec3 col = paperCol * (1.0 - fibAlpha) + fibAccum;
-
-    if (uDebugMode == 1) {
-        fragColor = vec4(bestT < 1e4 ? bestTan * 0.5 + 0.5 : vec3(0.04), 1.0);
-        return;
-    } else if (uDebugMode == 2) {
-        vec3 idCol = bestId > 0.0 ? 0.5 + 0.45 * cos(TAU * (bestId + vec3(0.0, 0.33, 0.67))) : vec3(0.04);
-        fragColor = vec4(idCol, 1.0);
-        return;
-    } else if (uDebugMode == 3) {
-        fragColor = vec4(hitPaper || fibAlpha > 0.05 ? vec3(paperThick, paperBevel, fibAlpha) : vec3(0.04), 1.0);
-        return;
-    }
-
-    float expScale = uExposure > 0.05 ? uExposure : 1.0;
-    col = acesToneMap(max(col * expScale, 0.0));
-    col = pow(col, vec3(1.0 / 2.2));
-    fragColor = vec4(col, 1.0);
+    if(uDebugMode==1)col=.5+.5*N;
+    else if(uDebugMode==2)col=id>0.?.5+.45*cos(TAU*(id+vec3(0,.33,.67))):vec3(.04);
+    else if(uDebugMode==3)col=vec3(thick,cov*(1.-thick),alpha);
+    else col=pow(acesToneMap(max(vec3(0),col*(uExposure>.05?uExposure:1.))),vec3(1./2.2));
+    if(uLightMode==1)col=vec3(dot(col,vec3(.2126,.7152,.0722)));
+    fragColor=vec4(col,1);
 }
