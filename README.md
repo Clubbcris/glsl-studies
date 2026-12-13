@@ -1,12 +1,12 @@
 # GLSL Studies
 
-547 procedural graphics studies in 34 collections and [347 Shader Skills showcases](#shader-skills-showcases) make **894 animated studies** for GLSL ES 3.00 and WebGL2. Click a preview to open the shader. The original collections also offer [640 × 480 playback](#full-size-galleries).
+653 procedural graphics studies in 44 collections and [347 Shader Skills showcases](#shader-skills-showcases) make **1,000 animated studies** for GLSL ES 3.00 and WebGL2. Click a preview to open the shader. The original collections also offer [640 × 480 playback](#full-size-galleries).
 
 [Full-size galleries](#full-size-galleries) · [Offline gallery](#offline-gallery) · [Running a study](#running-a-study) · [Validation](#validation) · [Credits](credit.md) · [MIT license](LICENSE)
 
 ## Collections
 
-[Mechanical](#mechanical-parts) · [Sculpt](#sculpt) · [Materials](#materials) · [Fur](#fur) · [Fibres](#fibres) · [Leaves](#leaves) · [Terrain](#terrain) · [Volumes](#volumes) · [Interfaces](#interfaces) · [Construction](#construction-joinery-and-masonry) · [Textiles](#textiles) · [Wear](#wear-deposits-and-ageing) · [Liquids](#liquid-behavior-and-water-surfaces) · [Ice](#snow-and-ice-formations) · [Plants](#plant-structures) · [Animals](#animal-surface-structures) · [Minerals](#minerals-and-crystals) · [Print](#paper-pigment-and-print) · [Optics](#optical-components) · [Deformation](#local-deformation) · [Skin](#biological-skin-and-soft-tissue) · [Ceramics](#fired-ceramics-glazes-and-glass) · [Food](#food-and-culinary-microstructures) · [Granular](#granular-media-powders-and-soils) · [Thermal](#combustion-plasma-and-thermal-phenomena) · [Metals](#metallurgy-and-industrial-finishes) · [Foams](#foams-emulsions-and-porous-solids) · [Electronics](#electronics-microfabrication-and-displays) · [Marine](#fungi-mosses-marine-life-and-biofilms) · [Urban](#urban-paving-and-architectural-finishes) · [Palette](#consistent-palette-game-vfx) · [Stylized](#stylized-multi-color-game-vfx) · [Realistic](#realistic-physically-based-vfx) · [Animated](#choreographed-animated-game-vfx) · [Shader Skills](#shader-skills-showcases)
+[Mechanical](#mechanical-parts) · [Sculpt](#sculpt) · [Materials](#materials) · [Fur](#fur) · [Fibres](#fibres) · [Leaves](#leaves) · [Terrain](#terrain) · [Volumes](#volumes) · [Interfaces](#interfaces) · [Construction](#construction-joinery-and-masonry) · [Textiles](#textiles) · [Wear](#wear-deposits-and-ageing) · [Liquids](#liquid-behavior-and-water-surfaces) · [Ice](#snow-and-ice-formations) · [Plants](#plant-structures) · [Animals](#animal-surface-structures) · [Minerals](#minerals-and-crystals) · [Print](#paper-pigment-and-print) · [Optics](#optical-components) · [Deformation](#local-deformation) · [Skin](#biological-skin-and-soft-tissue) · [Ceramics](#fired-ceramics-glazes-and-glass) · [Food](#food-and-culinary-microstructures) · [Granular](#granular-media-powders-and-soils) · [Thermal](#combustion-plasma-and-thermal-phenomena) · [Metals](#metallurgy-and-industrial-finishes) · [Foams](#foams-emulsions-and-porous-solids) · [Electronics](#electronics-microfabrication-and-displays) · [Marine](#fungi-mosses-marine-life-and-biofilms) · [Urban](#urban-paving-and-architectural-finishes) · [Palette](#consistent-palette-game-vfx) · [Stylized](#stylized-multi-color-game-vfx) · [Realistic](#realistic-physically-based-vfx) · [Animated](#choreographed-animated-game-vfx) · [Microscopic Life](#microscopic-life) · [Collective Intelligence](#collective-intelligence) · [Living Growth](#living-growth) · [Animal Motion](#animal-motion) · [Fluid Dynamics](#fluid-dynamics) · [Everyday Phenomena](#everyday-phenomena) · [Astronomical Phenomena](#astronomical-phenomena) · [Sound and Resonance](#sound-and-resonance) · [Time and Memory](#time-and-memory) · [Coupled Phenomena](#coupled-phenomena) · [Shader Skills](#shader-skills-showcases)
 
 ## Mechanical parts
 
@@ -936,6 +936,206 @@
 | :---: | :---: | :---: |
 | [![Summoning circle ascension pillar](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/vfx_animated-10.webp)](vfx_animated/lib/10_summoning_circle_ascension_pillar.glsl) |  |  |
 
+## Microscopic Life
+
+[Back to collections](#collections) · [View larger previews](microscopic/README.md)
+
+| 01 · Amoeba reaching around a grain | 02 · Cilia in traveling waves | 03 · Gliding diatoms |
+| :---: | :---: | :---: |
+| [![Amoeba reaching around a grain](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-01.webp)](microscopic/lib/01_amoeba_reaching_around_a_grain.glsl) | [![Cilia in traveling waves](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-02.webp)](microscopic/lib/02_cilia_in_traveling_waves.glsl) | [![Gliding diatoms](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-03.webp)](microscopic/lib/03_gliding_diatoms.glsl) |
+
+| 04 · Rotifer feeding wheel | 05 · Red cells through a narrow bend | 06 · One cell becomes two |
+| :---: | :---: | :---: |
+| [![Rotifer feeding wheel](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-04.webp)](microscopic/lib/04_rotifer_feeding_wheel.glsl) | [![Red cells through a narrow bend](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-05.webp)](microscopic/lib/05_red_cells_through_a_narrow_bend.glsl) | [![One cell becomes two](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-06.webp)](microscopic/lib/06_one_cell_becomes_two.glsl) |
+
+| 07 · Pond water under the lens | 08 · Vorticella spring contraction | 09 · A rolling Volvox sphere |
+| :---: | :---: | :---: |
+| [![Pond water under the lens](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-07.webp)](microscopic/lib/07_pond_water_under_the_lens.glsl) | [![Vorticella spring contraction](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-08.webp)](microscopic/lib/08_vorticella_spring_contraction.glsl) | [![A rolling Volvox sphere](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-09.webp)](microscopic/lib/09_a_rolling_volvox_sphere.glsl) |
+
+| 10 · Cytoplasmic streaming | 11 · Tardigrade crossing moss |  |
+| :---: | :---: | :---: |
+| [![Cytoplasmic streaming](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-10.webp)](microscopic/lib/10_cytoplasmic_streaming.glsl) | [![Tardigrade crossing moss](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/microscopic-11.webp)](microscopic/lib/11_tardigrade_crossing_moss.glsl) |  |
+
+## Collective Intelligence
+
+[Back to collections](#collections) · [View larger previews](collective/README.md)
+
+| 01 · Fireflies finding a rhythm | 02 · Ant trail around a barrier | 03 · Fish school splitting around a rock |
+| :---: | :---: | :---: |
+| [![Fireflies finding a rhythm](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-01.webp)](collective/lib/01_fireflies_finding_a_rhythm.glsl) | [![Ant trail around a barrier](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-02.webp)](collective/lib/02_ant_trail_around_a_barrier.glsl) | [![Fish school splitting around a rock](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-03.webp)](collective/lib/03_fish_school_splitting_around_a_rock.glsl) |
+
+| 04 · A wave through a stadium | 05 · Bees choosing a landing spot | 06 · Reindeer crossing a bottleneck |
+| :---: | :---: | :---: |
+| [![A wave through a stadium](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-04.webp)](collective/lib/04_a_wave_through_a_stadium.glsl) | [![Bees choosing a landing spot](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-05.webp)](collective/lib/05_bees_choosing_a_landing_spot.glsl) | [![Reindeer crossing a bottleneck](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-06.webp)](collective/lib/06_reindeer_crossing_a_bottleneck.glsl) |
+
+| 07 · Midge swarm above a marker | 08 · Crab colony retreat | 09 · Penguin huddle in wind |
+| :---: | :---: | :---: |
+| [![Midge swarm above a marker](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-07.webp)](collective/lib/07_midge_swarm_above_a_marker.glsl) | [![Crab colony retreat](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-08.webp)](collective/lib/08_crab_colony_retreat.glsl) | [![Penguin huddle in wind](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-09.webp)](collective/lib/09_penguin_huddle_in_wind.glsl) |
+
+| 10 · Slime mold route selection | 11 · Starling murmuration |  |
+| :---: | :---: | :---: |
+| [![Slime mold route selection](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-10.webp)](collective/lib/10_slime_mold_route_selection.glsl) | [![Starling murmuration](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/collective-11.webp)](collective/lib/11_starling_murmuration.glsl) |  |
+
+## Living Growth
+
+[Back to collections](#collections) · [View larger previews](growth/README.md)
+
+| 01 · Bean seed breaking ground | 02 · Root tips around stones | 03 · Shoot bending toward a window |
+| :---: | :---: | :---: |
+| [![Bean seed breaking ground](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-01.webp)](growth/lib/01_bean_seed_breaking_ground.glsl) | [![Root tips around stones](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-02.webp)](growth/lib/02_root_tips_around_stones.glsl) | [![Shoot bending toward a window](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-03.webp)](growth/lib/03_shoot_bending_toward_a_window.glsl) |
+
+| 04 · Leaf vein branching | 05 · Poppy bud opening | 06 · Tree crown filling a gap |
+| :---: | :---: | :---: |
+| [![Leaf vein branching](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-04.webp)](growth/lib/04_leaf_vein_branching.glsl) | [![Poppy bud opening](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-05.webp)](growth/lib/05_poppy_bud_opening.glsl) | [![Tree crown filling a gap](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-06.webp)](growth/lib/06_tree_crown_filling_a_gap.glsl) |
+
+| 07 · Grass returning after a cut | 08 · Strawberry runners taking root | 09 · Ivy across a brick arch |
+| :---: | :---: | :---: |
+| [![Grass returning after a cut](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-07.webp)](growth/lib/07_grass_returning_after_a_cut.glsl) | [![Strawberry runners taking root](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-08.webp)](growth/lib/08_strawberry_runners_taking_root.glsl) | [![Ivy across a brick arch](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-09.webp)](growth/lib/09_ivy_across_a_brick_arch.glsl) |
+
+| 10 · Mushroom cap lifting leaf litter | 11 · Pond lilies claiming open water |  |
+| :---: | :---: | :---: |
+| [![Mushroom cap lifting leaf litter](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-10.webp)](growth/lib/10_mushroom_cap_lifting_leaf_litter.glsl) | [![Pond lilies claiming open water](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/growth-11.webp)](growth/lib/11_pond_lilies_claiming_open_water.glsl) |  |
+
+## Animal Motion
+
+[Back to collections](#collections) · [View larger previews](locomotion/README.md)
+
+| 01 · Inchworm on a twig | 02 · Sidewinder on sand | 03 · Gecko climbing glass |
+| :---: | :---: | :---: |
+| [![Inchworm on a twig](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-01.webp)](locomotion/lib/01_inchworm_on_a_twig.glsl) | [![Sidewinder on sand](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-02.webp)](locomotion/lib/02_sidewinder_on_sand.glsl) | [![Gecko climbing glass](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-03.webp)](locomotion/lib/03_gecko_climbing_glass.glsl) |
+
+| 04 · Dragonfly hovering | 05 · Snail on a window | 06 · Spider crossing uneven threads |
+| :---: | :---: | :---: |
+| [![Dragonfly hovering](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-04.webp)](locomotion/lib/04_dragonfly_hovering.glsl) | [![Snail on a window](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-05.webp)](locomotion/lib/05_snail_on_a_window.glsl) | [![Spider crossing uneven threads](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-06.webp)](locomotion/lib/06_spider_crossing_uneven_threads.glsl) |
+
+| 07 · Trout holding in a current | 08 · Hummingbird braking at a flower | 09 · Octopus arm reaching for a shell |
+| :---: | :---: | :---: |
+| [![Trout holding in a current](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-07.webp)](locomotion/lib/07_trout_holding_in_a_current.glsl) | [![Hummingbird braking at a flower](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-08.webp)](locomotion/lib/08_hummingbird_braking_at_a_flower.glsl) | [![Octopus arm reaching for a shell](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-09.webp)](locomotion/lib/09_octopus_arm_reaching_for_a_shell.glsl) |
+
+| 10 · Basilisk running on water | 11 · A heron taking one step |  |
+| :---: | :---: | :---: |
+| [![Basilisk running on water](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-10.webp)](locomotion/lib/10_basilisk_running_on_water.glsl) | [![A heron taking one step](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/locomotion-11.webp)](locomotion/lib/11_a_heron_taking_one_step.glsl) |  |
+
+## Fluid Dynamics
+
+[Back to collections](#collections) · [View larger previews](fluids/README.md)
+
+| 01 · Ink stirred with a stylus | 02 · Vortices behind a cylinder | 03 · Two vortices merging |
+| :---: | :---: | :---: |
+| [![Ink stirred with a stylus](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-01.webp)](fluids/lib/01_ink_stirred_with_a_stylus.glsl) | [![Vortices behind a cylinder](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-02.webp)](fluids/lib/02_vortices_behind_a_cylinder.glsl) | [![Two vortices merging](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-03.webp)](fluids/lib/03_two_vortices_merging.glsl) |
+
+| 04 · Dense dye falling through water | 05 · Shear waves between colored layers | 06 · Warm plumes in a shallow tank |
+| :---: | :---: | :---: |
+| [![Dense dye falling through water](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-04.webp)](fluids/lib/04_dense_dye_falling_through_water.glsl) | [![Shear waves between colored layers](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-05.webp)](fluids/lib/05_shear_waves_between_colored_layers.glsl) | [![Warm plumes in a shallow tank](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-06.webp)](fluids/lib/06_warm_plumes_in_a_shallow_tank.glsl) |
+
+| 07 · Viscous fingers in a narrow gap | 08 · Pouring honey onto a plate | 09 · Two wave sources in a basin |
+| :---: | :---: | :---: |
+| [![Viscous fingers in a narrow gap](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-07.webp)](fluids/lib/07_viscous_fingers_in_a_narrow_gap.glsl) | [![Pouring honey onto a plate](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-08.webp)](fluids/lib/08_pouring_honey_onto_a_plate.glsl) | [![Two wave sources in a basin](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-09.webp)](fluids/lib/09_two_wave_sources_in_a_basin.glsl) |
+
+| 10 · Flooding a miniature valley | 11 · Breaking a tiny dam |  |
+| :---: | :---: | :---: |
+| [![Flooding a miniature valley](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-10.webp)](fluids/lib/10_flooding_a_miniature_valley.glsl) | [![Breaking a tiny dam](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/fluids-11.webp)](fluids/lib/11_breaking_a_tiny_dam.glsl) |  |
+
+## Everyday Phenomena
+
+[Back to collections](#collections) · [View larger previews](everyday/README.md)
+
+| 01 · Tea leaves settling in a cup | 02 · Toothpaste folding onto a brush | 03 · A towel being wrung out |
+| :---: | :---: | :---: |
+| [![Tea leaves settling in a cup](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-01.webp)](everyday/lib/01_tea_leaves_settling_in_a_cup.glsl) | [![Toothpaste folding onto a brush](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-02.webp)](everyday/lib/02_toothpaste_folding_onto_a_brush.glsl) | [![A towel being wrung out](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-03.webp)](everyday/lib/03_a_towel_being_wrung_out.glsl) |
+
+| 04 · Tape peeling from a roll | 05 · A page turning in sunlight | 06 · A zipper catching on cloth |
+| :---: | :---: | :---: |
+| [![Tape peeling from a roll](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-04.webp)](everyday/lib/04_tape_peeling_from_a_roll.glsl) | [![A page turning in sunlight](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-05.webp)](everyday/lib/05_a_page_turning_in_sunlight.glsl) | [![A zipper catching on cloth](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-06.webp)](everyday/lib/06_a_zipper_catching_on_cloth.glsl) |
+
+| 07 · Sugar cube dissolving in tea | 08 · A suction cup letting go | 09 · Soap bubble leaving a wand |
+| :---: | :---: | :---: |
+| [![Sugar cube dissolving in tea](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-07.webp)](everyday/lib/07_sugar_cube_dissolving_in_tea.glsl) | [![A suction cup letting go](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-08.webp)](everyday/lib/08_a_suction_cup_letting_go.glsl) | [![Soap bubble leaving a wand](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-09.webp)](everyday/lib/09_soap_bubble_leaving_a_wand.glsl) |
+
+| 10 · An ice cube cracking in warm water |  |  |
+| :---: | :---: | :---: |
+| [![An ice cube cracking in warm water](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/everyday-10.webp)](everyday/lib/10_an_ice_cube_cracking_in_warm_water.glsl) |  |  |
+
+## Astronomical Phenomena
+
+[Back to collections](#collections) · [View larger previews](astronomy/README.md)
+
+| 01 · Solar granulation | 02 · Solar prominence at the limb | 03 · A moon shepherding a ring |
+| :---: | :---: | :---: |
+| [![Solar granulation](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-01.webp)](astronomy/lib/01_solar_granulation.glsl) | [![Solar prominence at the limb](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-02.webp)](astronomy/lib/02_solar_prominence_at_the_limb.glsl) | [![A moon shepherding a ring](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-03.webp)](astronomy/lib/03_a_moon_shepherding_a_ring.glsl) |
+
+| 04 · Comet rounding the Sun | 05 · Cloud bands on a gas giant | 06 · A transit across a spotted star |
+| :---: | :---: | :---: |
+| [![Comet rounding the Sun](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-04.webp)](astronomy/lib/04_comet_rounding_the_sun.glsl) | [![Cloud bands on a gas giant](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-05.webp)](astronomy/lib/05_cloud_bands_on_a_gas_giant.glsl) | [![A transit across a spotted star](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-06.webp)](astronomy/lib/06_a_transit_across_a_spotted_star.glsl) |
+
+| 07 · Eclipsing binary stars | 08 · Pulsar beams sweeping dust | 09 · Supernova light echo |
+| :---: | :---: | :---: |
+| [![Eclipsing binary stars](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-07.webp)](astronomy/lib/07_eclipsing_binary_stars.glsl) | [![Pulsar beams sweeping dust](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-08.webp)](astronomy/lib/08_pulsar_beams_sweeping_dust.glsl) | [![Supernova light echo](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-09.webp)](astronomy/lib/09_supernova_light_echo.glsl) |
+
+| 10 · Two galaxies passing |  |  |
+| :---: | :---: | :---: |
+| [![Two galaxies passing](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/astronomy-10.webp)](astronomy/lib/10_two_galaxies_passing.glsl) |  |  |
+
+## Sound and Resonance
+
+[Back to collections](#collections) · [View larger previews](resonance/README.md)
+
+| 01 · Plucked string in slow motion | 02 · Ripples on a drumhead | 03 · Chladni plate |
+| :---: | :---: | :---: |
+| [![Plucked string in slow motion](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-01.webp)](resonance/lib/01_plucked_string_in_slow_motion.glsl) | [![Ripples on a drumhead](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-02.webp)](resonance/lib/02_ripples_on_a_drumhead.glsl) | [![Chladni plate](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-03.webp)](resonance/lib/03_chladni_plate.glsl) |
+
+| 04 · Two tuning forks beating | 05 · A row of sympathetic strings | 06 · A singing wineglass |
+| :---: | :---: | :---: |
+| [![Two tuning forks beating](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-04.webp)](resonance/lib/04_two_tuning_forks_beating.glsl) | [![A row of sympathetic strings](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-05.webp)](resonance/lib/05_a_row_of_sympathetic_strings.glsl) | [![A singing wineglass](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-06.webp)](resonance/lib/06_a_singing_wineglass.glsl) |
+
+| 07 · Echoes in a curved hall | 08 · Moving sound source | 09 · Resonance in a sliding pipe |
+| :---: | :---: | :---: |
+| [![Echoes in a curved hall](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-07.webp)](resonance/lib/07_echoes_in_a_curved_hall.glsl) | [![Moving sound source](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-08.webp)](resonance/lib/08_moving_sound_source.glsl) | [![Resonance in a sliding pipe](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-09.webp)](resonance/lib/09_resonance_in_a_sliding_pipe.glsl) |
+
+| 10 · A drop on a vibrating bath |  |  |
+| :---: | :---: | :---: |
+| [![A drop on a vibrating bath](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/resonance-10.webp)](resonance/lib/10_a_drop_on_a_vibrating_bath.glsl) |  |  |
+
+## Time and Memory
+
+[Back to collections](#collections) · [View larger previews](memory/README.md)
+
+| 01 · A finger through fogged glass | 02 · Warm handprint on a cold table | 03 · Footsteps in deep carpet |
+| :---: | :---: | :---: |
+| [![A finger through fogged glass](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-01.webp)](memory/lib/01_a_finger_through_fogged_glass.glsl) | [![Warm handprint on a cold table](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-02.webp)](memory/lib/02_warm_handprint_on_a_cold_table.glsl) | [![Footsteps in deep carpet](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-03.webp)](memory/lib/03_footsteps_in_deep_carpet.glsl) |
+
+| 04 · A cushion after someone stands up | 05 · A path worn through grass | 06 · Sun fading a shop window poster |
+| :---: | :---: | :---: |
+| [![A cushion after someone stands up](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-04.webp)](memory/lib/04_a_cushion_after_someone_stands_up.glsl) | [![A path worn through grass](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-05.webp)](memory/lib/05_a_path_worn_through_grass.glsl) | [![Sun fading a shop window poster](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-06.webp)](memory/lib/06_sun_fading_a_shop_window_poster.glsl) |
+
+| 07 · Tree rings around an old wound | 08 · A phosphor trace fading | 09 · A dented metal sheet |
+| :---: | :---: | :---: |
+| [![Tree rings around an old wound](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-07.webp)](memory/lib/07_tree_rings_around_an_old_wound.glsl) | [![A phosphor trace fading](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-08.webp)](memory/lib/08_a_phosphor_trace_fading.glsl) | [![A dented metal sheet](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-09.webp)](memory/lib/09_a_dented_metal_sheet.glsl) |
+
+| 10 · River memory in an oxbow lake |  |  |
+| :---: | :---: | :---: |
+| [![River memory in an oxbow lake](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/memory-10.webp)](memory/lib/10_river_memory_in_an_oxbow_lake.glsl) |  |  |
+
+## Coupled Phenomena
+
+[Back to collections](#collections) · [View larger previews](coupled/README.md)
+
+| 01 · A spider web after rain | 02 · A bumblebee landing on a poppy | 03 · Snow sliding off a pine bough |
+| :---: | :---: | :---: |
+| [![A spider web after rain](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-01.webp)](coupled/lib/01_a_spider_web_after_rain.glsl) | [![A bumblebee landing on a poppy](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-02.webp)](coupled/lib/02_a_bumblebee_landing_on_a_poppy.glsl) | [![Snow sliding off a pine bough](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-03.webp)](coupled/lib/03_snow_sliding_off_a_pine_bough.glsl) |
+
+| 04 · A moth passing a candle | 05 · A water strider turning | 06 · A burrowing crab at the tideline |
+| :---: | :---: | :---: |
+| [![A moth passing a candle](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-04.webp)](coupled/lib/04_a_moth_passing_a_candle.glsl) | [![A water strider turning](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-05.webp)](coupled/lib/05_a_water_strider_turning.glsl) | [![A burrowing crab at the tideline](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-06.webp)](coupled/lib/06_a_burrowing_crab_at_the_tideline.glsl) |
+
+| 07 · A gust through a dandelion field | 08 · A flytrap sensing a visitor | 09 · A shoal lighting up a night sea |
+| :---: | :---: | :---: |
+| [![A gust through a dandelion field](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-07.webp)](coupled/lib/07_a_gust_through_a_dandelion_field.glsl) | [![A flytrap sensing a visitor](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-08.webp)](coupled/lib/08_a_flytrap_sensing_a_visitor.glsl) | [![A shoal lighting up a night sea](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-09.webp)](coupled/lib/09_a_shoal_lighting_up_a_night_sea.glsl) |
+
+| 10 · A sudden shower on a city street | 11 · A Pond After Rain |  |
+| :---: | :---: | :---: |
+| [![A sudden shower on a city street](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-10.webp)](coupled/lib/10_a_sudden_shower_on_a_city_street.glsl) | [![A Pond After Rain](https://github.com/gokayfem/glsl-studies/releases/download/readme-previews-v1/coupled-11.webp)](coupled/lib/11_a_pond_after_rain.glsl) |  |
+
 ## Shader Skills showcases
 
 [Back to collections](#collections) · [Original library and comparison viewer](https://github.com/gokayfem/shader-skills#compare-the-shaders)
@@ -1436,6 +1636,16 @@ The [animated previews](https://github.com/gokayfem/glsl-studies/releases/tag/an
 | [Stylized multi-color game VFX](vfx_stylized/README.md) | 10 | Standalone shaders |
 | [Realistic physically-based VFX](vfx_realistic/README.md) | 11 | Standalone shaders |
 | [Choreographed animated game VFX](vfx_animated/README.md) | 10 | Standalone shaders |
+| [Microscopic Life](microscopic/README.md) | 11 | Standalone shaders |
+| [Collective Intelligence](collective/README.md) | 11 | Standalone shaders |
+| [Living Growth](growth/README.md) | 11 | Standalone shaders |
+| [Animal Motion](locomotion/README.md) | 11 | Standalone shaders |
+| [Fluid Dynamics](fluids/README.md) | 11 | Standalone shaders |
+| [Everyday Phenomena](everyday/README.md) | 10 | Standalone shaders |
+| [Astronomical Phenomena](astronomy/README.md) | 10 | Standalone shaders |
+| [Sound and Resonance](resonance/README.md) | 10 | Standalone shaders |
+| [Time and Memory](memory/README.md) | 10 | Standalone shaders |
+| [Coupled Phenomena](coupled/README.md) | 11 | Standalone shaders |
 
 ## Offline gallery
 
@@ -1447,7 +1657,7 @@ python3 tools/studies.py gallery
 
 Open the generated `gallery.html` in a WebGL2 browser. Search by name or ID, such as `animal/04`. Choose **Render live** to explore the active controls, play an animation or save a PNG. Previews load on demand. Only the selected shader runs. Rebuild after editing GLSL. Keep the file next to the `tools` and `previews` directories. No server or package installation is required.
 
-The original 547 studies run in the gallery. Click **Play** to animate a shader. The browser uses local JPEG posters so you can explore the entire collection offline.
+All 653 studies in the 44 collections run in the offline gallery. Click **Play** to animate a shader. The browser uses local JPEG posters so you can explore the entire collection offline.
 
 ## Running a study
 
