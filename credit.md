@@ -4443,3 +4443,239 @@ These publications provide additional context for the named studies.
 | Windward rime and clear glaze | The World Meteorological Organization distinguishes rime, clear ice and glaze by the properties of the deposit. [International Cloud Atlas, Icing](https://cloudatlas.wmo.int/en/icing.html) |
 | Pine cone opening | Étienne Reyssat and L. Mahadevan measure how a cone scale bends as it dries and wets. [Hygromorphs](https://pmc.ncbi.nlm.nih.gov/articles/PMC2838359/) |
 | Compound-eye facets | Microscopy shows the packing of individual corneal lenses across the fruit fly eye. [Analysis of the corneal surface of Drosophila](https://pmc.ncbi.nlm.nih.gov/articles/PMC3141020/) |
+
+## Studies 895–1000
+
+These original animations use procedural geometry and shading. The subject and technique references below informed the studies. No external media are bundled in the shaders. See [third-party notices](THIRD_PARTY_NOTICES.md) for shared functions.
+
+### Microscopic Life
+
+- [895 · Amoeba reaching around a grain](microscopic/lib/01_amoeba_reaching_around_a_grain.glsl) — Extend two lobes around a drifting speck and close the gap behind it. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [896 · Cilia in traveling waves](microscopic/lib/02_cilia_in_traveling_waves.glsl) — Send a beat down a row of fine hairs while the return stroke folds close to the surface. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [897 · Gliding diatoms](microscopic/lib/03_gliding_diatoms.glsl) — Slide patterned glass shells past each other, shifting focus between depths. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [898 · Rotifer feeding wheel](microscopic/lib/04_rotifer_feeding_wheel.glsl) — Let suspended specks reveal the current around a rotating crown. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [NIES morphology descriptions](https://www.nies.go.jp/chiiki1/protoz/morpho/rotifera/r-philod.htm), [Quekett Microscopical Club guide](https://www.quekett.org/starting/microscopic-life/bdelloid-rotifers).
+
+- [899 · Red cells through a narrow bend](microscopic/lib/05_red_cells_through_a_narrow_bend.glsl) — Fold a flexible disc through a constriction and let it recover downstream. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [900 · One cell becomes two](microscopic/lib/06_one_cell_becomes_two.glsl) — Stretch a bright membrane, pinch it at the waist and separate the two bodies. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [901 · Pond water under the lens](microscopic/lib/07_pond_water_under_the_lens.glsl) — Refocus through three layers of drifting organisms and suspended grit. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [902 · Vorticella spring contraction](microscopic/lib/08_vorticella_spring_contraction.glsl) — Collapse a long stalk into a coil, then ease it back to full length. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [903 · A rolling Volvox sphere](microscopic/lib/09_a_rolling_volvox_sphere.glsl) — Reveal smaller green spheres turning inside a translucent outer colony. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [904 · Cytoplasmic streaming](microscopic/lib/10_cytoplasmic_streaming.glsl) — Follow bright granules circulating around the inside of a plant cell. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [905 · Tardigrade crossing moss](microscopic/lib/11_tardigrade_crossing_moss.glsl) — Coordinate eight short legs as they grip and release a curved strand. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [Nirody et al. on walking in Hypsibius exemplaris](https://pmc.ncbi.nlm.nih.gov/articles/PMC8536314/), [leg musculature in H. exemplaris](https://pmc.ncbi.nlm.nih.gov/articles/PMC6837179/), [Hypsibius claw asymmetry](https://www.tandfonline.com/doi/pdf/10.1080/03014223.1978.10428316#page=26).
+
+### Collective Intelligence
+
+- [906 · Fireflies finding a rhythm](collective/lib/01_fireflies_finding_a_rhythm.glsl) — Start with scattered flashes and let nearby groups synchronize. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [field observations](https://pmc.ncbi.nlm.nih.gov/articles/PMC8262802/), [swarm data](https://datadryad.org/dataset/doi%3A10.5061/dryad.2547d7wvn), [lantern anatomy](https://pmc.ncbi.nlm.nih.gov/articles/PMC3973271/), [Firefly Atlas key](https://www.fireflyatlas.org/wp-content/uploads/2024/05/Guide-to-Fireflies-of-the-Southwest_V1_2024.pdf).
+
+- [907 · Ant trail around a barrier](collective/lib/02_ant_trail_around_a_barrier.glsl) — Drop an obstacle on an established trail and watch a second route emerge. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit. See [Formica rufa species description](https://antwiki.org/wiki/Formica_rufa), [Stepping patterns in ants](https://pubmed.ncbi.nlm.nih.gov/9317406/), [wood ant locomotion](https://pubmed.ncbi.nlm.nih.gov/19617436/).
+
+- [908 · Fish school splitting around a rock](collective/lib/03_fish_school_splitting_around_a_rock.glsl) — Divide a school at the obstacle and let both halves find each other again. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [Northern Ireland Environment Agency dace guide](https://invasivespeciesni.co.uk/wp-content/uploads/2024/10/NIEA-ID-Guide-Leuciscus-leuciscus-Dace-V3-Oct24.pdf), [Canal & River Trust account](https://canalrivertrust.org.uk/things-to-do/fishing/caring-for-our-fish/freshwater-fish-species/dace).
+
+- [909 · A wave through a stadium](collective/lib/04_a_wave_through_a_stadium.glsl) — Trigger a short burst of activity that can travel through resting rows only once per pass. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [910 · Bees choosing a landing spot](collective/lib/05_bees_choosing_a_landing_spot.glsl) — Make each arrival occupy a place on a flower and redirect the next visitor. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [COLOSS worker anatomy](https://www.apiservices.biz/documents/articles-en/standard_methods_for_apis_mellifera_anatomy_and_dissection.pdf), [North Dakota worker bee plate](https://www.ndda.nd.gov/sites/www/files/documents/files/AnatomyofaWorkerHoneyBee.pdf), [Evangelista and colleagues](https://pubmed.ncbi.nlm.nih.gov/20038660/).
+
+- [911 · Reindeer crossing a bottleneck](collective/lib/06_reindeer_crossing_a_bottleneck.glsl) — Compress a herd at a narrow ford and fan it out on the far bank. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [Yukon species profile](https://yukon.ca/en/barren-ground-caribou), [Alaska Department of Fish and Game](https://www.awc.adfg.alaska.gov/index.cfm?adfg=caribouidentification.main), [Reindeer forelimb kinematics](https://pmc.ncbi.nlm.nih.gov/articles/PMC7666566/).
+
+- [912 · Midge swarm above a marker](collective/lib/07_midge_swarm_above_a_marker.glsl) — Keep a loose cloud centered on a landmark while individual paths wander. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields. See [Virginia Tech description](https://www.vt.edu/content/pubs_ext_vt_edu/en/ENTO/ENTO-438/ENTO-438.html), [Western Australia identification sheet](https://www.healthywa.health.wa.gov.au/~/media/Files/Corporate/general-documents/Mosquitoes/PDF/Mosquitoes-vs-Midges-Info-Sheet.pdf), [Marker-centered swarming in Chironomus riparius](https://pmc.ncbi.nlm.nih.gov/articles/PMC7115240/), [observed inward acceleration](https://doi.org/10.1103/PhysRevE.105.034601).
+
+- [913 · Crab colony retreat](collective/lib/08_crab_colony_retreat.glsl) — Move a shadow across a flat and let nearby crabs disappear into burrows in sequence. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [Austruca annulipes](https://www.fiddlercrab.info/photos/photo_u_annulipes01.html), [Dinesh Sharma's observation](https://www.inaturalist.org/observations/251861014), [Full and Herreid on the walking gait](https://polypedal.berkeley.edu/publications/006_Full_FiddlerCrabExercise_JExpBiol_1984.pdf), [homing in fiddlers](https://researchportalplus.anu.edu.au/en/publications/homing-in-fiddler-crabs-uca-lactea-annulipes-and-uca-vomeris-ocyp/), [escape and bracing behavior](https://www.sciencedirect.com/science/article/pii/S0960982222016219).
+
+- [914 · Penguin huddle in wind](collective/lib/09_penguin_huddle_in_wind.glsl) — Let exposed birds shuffle inward as the wind shifts around the group. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields. See [Australian Antarctic Program](https://www.antarctica.gov.au/news/stations/mawson/2026/4-september/), [Antarctic Logistics & Expeditions crèche caption](https://antarctic-logistics.com/emperor-chick-creche/).
+
+- [915 · Slime mold route selection](collective/lib/10_slime_mold_route_selection.glsl) — Move food markers and watch some paths thicken while unused ones fade. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [916 · Starling murmuration](collective/lib/11_starling_murmuration.glsl) — Pass a turning wave through a flock so the silhouette folds and briefly darkens. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [Cornell Lab of Ornithology](https://www.allaboutbirds.org/guide/european_starling/id), [Damping of waves of agitation in starling flocks](https://doi.org/10.1007/s00265-019-2734-4).
+
+### Living Growth
+
+- [917 · Bean seed breaking ground](growth/lib/01_bean_seed_breaking_ground.glsl) — Split the coat, extend the root and lift the folded leaves through soil. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+- [918 · Root tips around stones](growth/lib/02_root_tips_around_stones.glsl) — Send growing tips around buried obstacles while preserving earlier branches. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [919 · Shoot bending toward a window](growth/lib/03_shoot_bending_toward_a_window.glsl) — Move the light and curve only the newly grown portion of the stem. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [920 · Leaf vein branching](growth/lib/04_leaf_vein_branching.glsl) — Grow a branching supply network into the widening blade. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [921 · Poppy bud opening](growth/lib/05_poppy_bud_opening.glsl) — Peel wrinkled petals out of a tight casing in staggered layers. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [922 · Tree crown filling a gap](growth/lib/06_tree_crown_filling_a_gap.glsl) — Let neighboring branches compete for open space after a gap appears. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [923 · Grass returning after a cut](growth/lib/07_grass_returning_after_a_cut.glsl) — Reveal uneven regrowth across a strip with different local cutting times. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Jarzynski and Olano’s PCG hash.
+
+- [924 · Strawberry runners taking root](growth/lib/08_strawberry_runners_taking_root.glsl) — Send out arching stems that anchor at contact and start new rosettes. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [925 · Ivy across a brick arch](growth/lib/09_ivy_across_a_brick_arch.glsl) — Grow climbing stems through mortar channels and around projecting corners. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [926 · Mushroom cap lifting leaf litter](growth/lib/10_mushroom_cap_lifting_leaf_litter.glsl) — Push a cluster through overlapping leaves and tilt the leaves at contact. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [927 · Pond lilies claiming open water](growth/lib/11_pond_lilies_claiming_open_water.glsl) — Let new pads grow into gaps and stop at neighboring rims. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+### Animal Motion
+
+- [928 · Inchworm on a twig](locomotion/lib/01_inchworm_on_a_twig.glsl) — Alternate anchored feet as the middle of the body arches and straightens. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [USA National Phenology Network winter moth profile](https://mynpn.usanpn.org/npnapps/species/Operophtera/brumata), [UMass Extension guide](https://www.umass.edu/agriculture-food-environment/landscape/publications-resources/insect-mite-guide/operophtera-brumata).
+
+- [929 · Sidewinder on sand](locomotion/lib/02_sidewinder_on_sand.glsl) — Keep the planted portions still while the raised arcs move forward. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [Tucson Herpetological Society](https://tucsonherpsociety.info/amphibians-reptiles/snakes/sidewinder/), [Reptiles of Arizona](https://reptilesofaz.org/snakes-subpages/h-c-cerastes/), [Georgia Tech CRAB Lab review](https://crablab.gatech.edu/pages/publications/pdf/2020-JEB.pdf).
+
+- [930 · Gecko climbing glass](locomotion/lib/03_gecko_climbing_glass.glsl) — Show toes peeling away in order before each foot swings forward. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [Zoo Zürich](https://zoo.ch/en/conservation/animal-and-plant-encyclopedia/madagascar-giant-day-gecko), [ReptiFiles](https://reptifiles.com/giant-day-gecko), [Dynamic self-cleaning in gecko setae via digital hyperextension](https://pmc.ncbi.nlm.nih.gov/articles/PMC3479896/).
+
+- [931 · Dragonfly hovering](locomotion/lib/04_dragonfly_hovering.glsl) — Change the phase between front and rear wings as the body banks. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [British Dragonfly Society emperor profile](https://british-dragonflies.org.uk/species/emperor-dragonfly/), [Usherwood and Lehmann on hovering flight](https://pubmed.ncbi.nlm.nih.gov/17930724/).
+
+- [932 · Snail on a window](locomotion/lib/05_snail_on_a_window.glsl) — View muscular waves moving across the underside through the glass. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields. See [pedal wave direction and contact](https://pmc.ncbi.nlm.nih.gov/articles/PMC6514465/), [dark bands and air bubbles](https://pubmed.ncbi.nlm.nih.gov/22428315/), [Ian Gowland’s garden snail on glass](https://sciencephotogallery.com/featured/garden-snail-climbing-on-glass-ian-gowland.html), [Natural History Museum of Los Angeles County’s snail jaw study](https://nhmlac.org/stories/microscopic-look-snail-jaws).
+
+- [933 · Spider crossing uneven threads](locomotion/lib/06_spider_crossing_uneven_threads.glsl) — Plant feet at different heights and test the next strand before transferring weight. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit. See [Animal Diversity Web, Araneus diadematus](https://animaldiversity.org/accounts/Araneus_diadematus/), [European Society of Arachnology, European spider of the year 2010](https://european-arachnology.org/esa/?page_id=433).
+
+- [934 · Trout holding in a current](locomotion/lib/07_trout_holding_in_a_current.glsl) — Increase tail amplitude as the current rises and use fin corrections to hold position. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit. See [Michigan DNR trout identification](https://www.michigan.gov/dnr/-/media/Project/Websites/dnr/Documents/Education/Misc/ID-GL-Trout-Salmon.pdf), [Journal of Experimental Biology, 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC10984278/).
+
+- [935 · Hummingbird braking at a flower](locomotion/lib/08_hummingbird_braking_at_a_flower.glsl) — Tilt the wing stroke and fan the tail as the bird comes to a hover. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields. See [Cornell Lab identification guide](https://www.allaboutbirds.org/guide/Broad-billed_Hummingbird/id), [Active wing-pitching mechanism in hummingbird escape maneuvers](https://pubmed.ncbi.nlm.nih.gov/37567187/).
+
+- [936 · Octopus arm reaching for a shell](locomotion/lib/09_octopus_arm_reaching_for_a_shell.glsl) — Curl the tip around a shell while the rest of the arm shortens. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit. See [Octopus Suckers Identification Code](https://www.tandfonline.com/doi/full/10.1080/10236244.2013.856586), [Lessons for Robotics From the Control Architecture of the Octopus](https://pmc.ncbi.nlm.nih.gov/articles/PMC9339708/).
+
+- [937 · Basilisk running on water](locomotion/lib/10_basilisk_running_on_water.glsl) — Alternate rapid foot slaps with extraction from small air cavities. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [Hsieh and Lauder, Running on water](https://www.pnas.org/doi/full/10.1073/pnas.0405736101), [American Reptile Distributors](https://americanreptiles.com/products/green-basilisk-babies-basiliscus-plumifrons), [MS Reptilien](https://www.ms-reptilien.de/en/0.1-female-stirnlappenbasilisk-NZ-24-subadult-adult-Basiliscus-plumifrons-Symbolbild/elbp24s-f).
+
+- [938 · A heron taking one step](locomotion/lib/11_a_heron_taking_one_step.glsl) — Lift a folded leg, spread the toes and settle the body weight over the new foot. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields. See [Great blue heron in the Everglades](https://commons.wikimedia.org/wiki/File:Great_blue_heron_in_the_Everglades.jpg), [coastal wader](https://www.underwaterkwaj.com/land/bird-ca/Ardea-herodias-Great-blue-heron-240503-08.jpg), [walking heron](https://images.squarespace-cdn.com/content/6358623d973f972dd03f8a96/8d991014-b74e-42bf-b7c7-4753aaf41834/IMG_2045.jpg?content-type=image%2Fjpeg&format=1500w), [Urban Hawks](https://www.urbanhawks.com/wp-content/uploads/2020/12/img_5fd82a5d1cbb0.jpg), [Ron Dudley](https://www.featheredphotography.com/blog/wp-content/uploads/2014/01/great-blule-heron-7592-ron-dudley.jpg), [Allan Hack via BirdNote](https://www.birdnote.org/sites/default/files/Great-Blue-Heron-walking-800-Allan-Hack-CC.jpg).
+
+### Fluid Dynamics
+
+- [939 · Ink stirred with a stylus](fluids/lib/01_ink_stirred_with_a_stylus.glsl) — Drag through a dye cloud and watch the wake keep turning after release. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [940 · Vortices behind a cylinder](fluids/lib/02_vortices_behind_a_cylinder.glsl) — Grow an alternating wake downstream of an obstacle. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [941 · Two vortices merging](fluids/lib/03_two_vortices_merging.glsl) — Move two spinning cores together until they form one larger spiral. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [942 · Dense dye falling through water](fluids/lib/04_dense_dye_falling_through_water.glsl) — Follow a heavy plume as the head rolls back into lobes. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [943 · Shear waves between colored layers](fluids/lib/05_shear_waves_between_colored_layers.glsl) — Slide two layers past each other until the boundary curls over. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [944 · Warm plumes in a shallow tank](fluids/lib/06_warm_plumes_in_a_shallow_tank.glsl) — Move a heat source along the bottom and let rising fingers reorganize. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [945 · Viscous fingers in a narrow gap](fluids/lib/07_viscous_fingers_in_a_narrow_gap.glsl) — Inject one color into another and split the advancing front into fingers. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+- [946 · Pouring honey onto a plate](fluids/lib/08_pouring_honey_onto_a_plate.glsl) — Buckle a falling thread into a pile of coils that retain earlier loops. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [947 · Two wave sources in a basin](fluids/lib/09_two_wave_sources_in_a_basin.glsl) — Tap the water twice and follow overlapping ripples through wall reflections. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [948 · Flooding a miniature valley](fluids/lib/10_flooding_a_miniature_valley.glsl) — Raise the inlet level until separate pools connect over low saddles. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [949 · Breaking a tiny dam](fluids/lib/11_breaking_a_tiny_dam.glsl) — Release a wall of water that races across a dry floor and wraps around columns. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+### Everyday Phenomena
+
+- [950 · Tea leaves settling in a cup](everyday/lib/01_tea_leaves_settling_in_a_cup.glsl) — Stop stirring and track specks gathering near the bottom center. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [951 · Toothpaste folding onto a brush](everyday/lib/02_toothpaste_folding_onto_a_brush.glsl) — Lay a striped ribbon over bristles and lift the nozzle to form a point. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [952 · A towel being wrung out](everyday/lib/03_a_towel_being_wrung_out.glsl) — Twist both ends, tighten the folds and squeeze out hanging drops. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [953 · Tape peeling from a roll](everyday/lib/04_tape_peeling_from_a_roll.glsl) — Move the release point while the free strip bends toward the hand. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [954 · A page turning in sunlight](everyday/lib/05_a_page_turning_in_sunlight.glsl) — Let the page curl across the book and cast a traveling shadow. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [955 · A zipper catching on cloth](everyday/lib/06_a_zipper_catching_on_cloth.glsl) — Catch one fold in the slider and release it with a short recoil. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [956 · Sugar cube dissolving in tea](everyday/lib/07_sugar_cube_dissolving_in_tea.glsl) — Soften corners and release grains into a descending cloudy trail. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+- [957 · A suction cup letting go](everyday/lib/08_a_suction_cup_letting_go.glsl) — Lift one side of the rim and let an air front run underneath it. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+- [958 · Soap bubble leaving a wand](everyday/lib/09_soap_bubble_leaving_a_wand.glsl) — Stretch a film through a ring, pinch the neck and let the bubble wobble away. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [959 · An ice cube cracking in warm water](everyday/lib/10_an_ice_cube_cracking_in_warm_water.glsl) — Branch a fracture through the cube and trap bright reflections along it. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+### Astronomical Phenomena
+
+- [960 · Solar granulation](astronomy/lib/01_solar_granulation.glsl) — Follow bright cells as they swell, divide and fade into dark lanes. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [961 · Solar prominence at the limb](astronomy/lib/02_solar_prominence_at_the_limb.glsl) — Trace glowing strands that rise in an arch and drain back along curved paths. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [962 · A moon shepherding a ring](astronomy/lib/03_a_moon_shepherding_a_ring.glsl) — Pass a small moon near a band of particles and follow the ripples left in its wake. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [963 · Comet rounding the Sun](astronomy/lib/04_comet_rounding_the_sun.glsl) — Separate a curved dust tail from a straighter ion tail as the nucleus turns. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [964 · Cloud bands on a gas giant](astronomy/lib/05_cloud_bands_on_a_gas_giant.glsl) — Roll neighboring cloud belts into a long-lived oval storm. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [965 · A transit across a spotted star](astronomy/lib/06_a_transit_across_a_spotted_star.glsl) — Sweep a planet across the stellar disk and plot the brightness dip alongside it. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [966 · Eclipsing binary stars](astronomy/lib/07_eclipsing_binary_stars.glsl) — Track the changing silhouette and alternating brightness minima of two orbiting stars. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [967 · Pulsar beams sweeping dust](astronomy/lib/08_pulsar_beams_sweeping_dust.glsl) — Reveal a narrow rotating beam only where it crosses a dusty shell. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [968 · Supernova light echo](astronomy/lib/09_supernova_light_echo.glsl) — Let a flash reveal successive slices through an uneven dust cloud. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [969 · Two galaxies passing](astronomy/lib/10_two_galaxies_passing.glsl) — Pull long tidal tails from two star disks as their centers swing past each other. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+### Sound and Resonance
+
+- [970 · Plucked string in slow motion](resonance/lib/01_plucked_string_in_slow_motion.glsl) — Move the pluck point and inspect the changing balance of harmonics. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [971 · Ripples on a drumhead](resonance/lib/02_ripples_on_a_drumhead.glsl) — Strike the center or rim and compare the resulting nodal patterns. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [972 · Chladni plate](resonance/lib/03_chladni_plate.glsl) — Sweep the frequency and let grains settle along quiet lines. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [973 · Two tuning forks beating](resonance/lib/04_two_tuning_forks_beating.glsl) — Detune one fork slightly to reveal a slow pulse in the combined motion. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [974 · A row of sympathetic strings](resonance/lib/05_a_row_of_sympathetic_strings.glsl) — Excite one string and watch neighboring strings pick up selected frequencies. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [975 · A singing wineglass](resonance/lib/06_a_singing_wineglass.glsl) — Track a rotating oval deformation using reflections in the rim. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [976 · Echoes in a curved hall](resonance/lib/07_echoes_in_a_curved_hall.glsl) — Launch a short pulse and watch reflected fronts converge at a second point. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [977 · Moving sound source](resonance/lib/08_moving_sound_source.glsl) — Move a pulsing source and compare the spacing of wavefronts ahead and behind. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [978 · Resonance in a sliding pipe](resonance/lib/09_resonance_in_a_sliding_pipe.glsl) — Move a piston until the standing wave fits the new length. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit.
+
+- [979 · A drop on a vibrating bath](resonance/lib/10_a_drop_on_a_vibrating_bath.glsl) — Time repeated bounces against the waves left by earlier impacts. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+### Time and Memory
+
+- [980 · A finger through fogged glass](memory/lib/01_a_finger_through_fogged_glass.glsl) — Wipe a path and watch condensation return from the edges. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [981 · Warm handprint on a cold table](memory/lib/02_warm_handprint_on_a_cold_table.glsl) — Lift a palm and watch the residual heat spread and fade. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [982 · Footsteps in deep carpet](memory/lib/03_footsteps_in_deep_carpet.glsl) — Brush the pile in different directions and reveal earlier steps under grazing light. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [983 · A cushion after someone stands up](memory/lib/04_a_cushion_after_someone_stands_up.glsl) — Leave a compressed area that recovers at different rates across the fabric. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+- [984 · A path worn through grass](memory/lib/05_a_path_worn_through_grass.glsl) — Repeat a walk and compare short-lived bending with lasting wear. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [985 · Sun fading a shop window poster](memory/lib/06_sun_fading_a_shop_window_poster.glsl) — Move objects in front of the poster and reveal their old outlines later. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [986 · Tree rings around an old wound](memory/lib/07_tree_rings_around_an_old_wound.glsl) — Add annual growth layers that gradually close around a scar. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [987 · A phosphor trace fading](memory/lib/08_a_phosphor_trace_fading.glsl) — Draw a moving spot and compare the decay of its different colors. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [988 · A dented metal sheet](memory/lib/09_a_dented_metal_sheet.glsl) — Apply repeated presses and keep only the deformation that exceeds the yield threshold. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [989 · River memory in an oxbow lake](memory/lib/10_river_memory_in_an_oxbow_lake.glsl) — Let a bend migrate, cut through its neck and leave the former channel behind. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+### Coupled Phenomena
+
+- [990 · A spider web after rain](coupled/lib/01_a_spider_web_after_rain.glsl) — Merge beads on a strand until the extra weight sags the web and releases a drop. Related helpers include Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields.
+
+- [991 · A bumblebee landing on a poppy](coupled/lib/02_a_bumblebee_landing_on_a_poppy.glsl) — Bend the stem under the visitor and shake pollen loose when it takes off. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields. See [Bumblebee Conservation Trust species guide](https://www.bumblebeeconservation.org/learn-about-bumblebees/species-guide/buff-tailed-bumblebee/), [Kew Plants of the World Online](https://powo.science.kew.org/taxon/urn%3Alsid%3Aipni.org%3Anames%3A306058-2/general-information).
+
+- [992 · Snow sliding off a pine bough](coupled/lib/03_snow_sliding_off_a_pine_bough.glsl) — Accumulate snow until the branch dips, sheds its load and springs upward. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3, Inigo Quilez’s distance fields.
+
+- [993 · A moth passing a candle](coupled/lib/04_a_moth_passing_a_candle.glsl) — Deflect the flame with a wingbeat and let the changing light sweep across the table. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit, Inigo Quilez’s distance fields. See [UW Extension on Hyles lineata](https://hort.extension.wisc.edu/articles/white-lined-sphinx-moth-hyles-lineata/), [Utah Outdoors](https://www.bryant.utahoutdoors.com/wildlife/insects/lepidoptera/white-lined-sphinx/index.shtml).
+
+- [994 · A water strider turning](coupled/lib/05_a_water_strider_turning.glsl) — Press dimples into the surface, push off and leave intersecting wavelets. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [UBC Entomology, Gerridae](https://www.zoology.ubc.ca/entomology/main/Hemiptera/Gerridae/), [Hu, Chan and Bush, The hydrodynamics of water strider locomotion](https://math.mit.edu/sites/bush/wp-content/uploads/2012/11/nature03.pdf).
+
+- [995 · A burrowing crab at the tideline](coupled/lib/06_a_burrowing_crab_at_the_tideline.glsl) — Push a mound of damp sand outward and let the next wave reshape it. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [University of the West Indies guide to Ocypode quadrata](https://sta.uwi.edu/fst/lifesciences/sites/default/files/lifesciences/documents/ogatt/Ocypode_quadrata%20-%20Atlantic%20Ghost%20Crab.pdf), [Texas A&M Galveston species account](https://txmarspecies.tamug.edu/invertdetails.cfm?scinameID=Ocypode+quadrata).
+
+- [996 · A gust through a dandelion field](coupled/lib/07_a_gust_through_a_dandelion_field.glsl) — Move a gust across stems and release seeds only where the load is high enough. Related helpers include Krzysztof Narkowicz’s ACES fit.
+
+- [997 · A flytrap sensing a visitor](coupled/lib/08_a_flytrap_sensing_a_visitor.glsl) — Bend a trigger hair when a small insect touches it and let a second contact initiate closure. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [Shapeshifting in the Venus flytrap](https://pmc.ncbi.nlm.nih.gov/articles/PMC9478607/), [UF/IFAS account of Lucilia sericata](https://ask.ifas.ufl.edu/publication/in903), [Al-Mesbah's morphology plates](https://knowledge.lancashire.ac.uk/id/eprint/1763/2/Al-MesbahMSc_final_thesis.pdf#page=95), [Krzysztof Narkowicz, ACES Filmic Tone Mapping Curve](https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/), [Aranzadi account of carnivorous plants](https://www.aranzadi.eus/plantas-carnivoras-que-va), [Wikimedia closed cilia reference](https://commons.wikimedia.org/wiki/File:Dionaea_muscipula_closed_cilia.jpg).
+
+- [998 · A shoal lighting up a night sea](coupled/lib/09_a_shoal_lighting_up_a_night_sea.glsl) — Let a turning school leave glowing trails that follow the disturbed water. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3. See [NOAA Fisheries](https://www.fisheries.noaa.gov/species/pacific-sardine).
+
+- [999 · A sudden shower on a city street](coupled/lib/10_a_sudden_shower_on_a_city_street.glsl) — Let roof runoff fill a gutter until water spills across the pavement and breaks reflected lights. Related helpers include Krzysztof Narkowicz’s ACES fit, Austin Appleby’s MurmurHash3.
+
+- [1000 · A Pond After Rain](coupled/lib/11_a_pond_after_rain.glsl) — A gust bends a ginkgo leaf. A bead slips from its tip and hits the pond. The ripple reaches a school of fish, which scatters and slowly regroups. Related helpers include David Hoskins’s Hash without Sine, Krzysztof Narkowicz’s ACES fit. See [Parenti, 2008](https://repository.si.edu/bitstream/handle/10088/6936/Parenti2008.pdf?isAllowed=y&sequence=1#page=59), [DSS Aquatics medaka account](https://dssaquatics.com/resources/species-profiles/oryzias-latipes/).
