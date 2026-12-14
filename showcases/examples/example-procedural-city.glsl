@@ -792,9 +792,22 @@ vec3 citySky(vec3 rd) {
 
 
 
+// Storey bands for distant towers. Once a storey is under about 3 px tall, the
+// box-filtered windows average to one flat colour. Group storeys into power-of-two
+// bands that stay a few pixels tall, keep a dark slab line at each band edge and
+// vary the lit share per band. Returns vec2(slab line, lit share).
+vec2 storeyBand(float gy,float footY,vec2 id,float level){
+    float n=exp2(level);
+    float s=(gy+0.5)/n;
+    float fpb=footY/n;
+    float line=stripe(fract(s+0.5)-0.5,min(0.35*fpb,0.12),fpb);
+    float lit=hash13(vec3(id+51.0,floor(s)+level*977.0));
+    return vec2(line,lit);
+}
 // Same material evaluation for direct and water-reflected rays.
 vec3 district(vec3 ro,vec3 rd,vec3 hit,float blur,out float windows){
     windows=0.0;
+    float slabLine=0.0;
 #if DEBUG_MODE == 5
     if(hit.x<0.0)return vec3(0.0);
 #else
@@ -825,13 +838,22 @@ vec3 district(vec3 ro,vec3 rd,vec3 hit,float blur,out float windows){
         if(hero)fill=vec2(0.64,0.75);
         windows=facadeWindowMask(grid,fill,foot);
         float fascia=facadeWindowMask(grid,vec2(1.0,0.88),foot);
+        float bandLod=max(0.0,log2(3.0*foot.y));
+        vec2 band=mix(storeyBand(grid.y,foot.y,id,floor(bandLod)),
+                      storeyBand(grid.y,foot.y,id,floor(bandLod)+1.0),fract(bandLod));
+        float distant=smoothstep(0.2,0.5,foot.y);
+        slabLine=band.x*distant;
+        float bandLit=mix(0.5,band.y,distant);
+        // Divide by the mean slab cover so the facade keeps its average brightness.
+        float slabCover=0.85*distant*2.0*min(0.35*foot.y/exp2(bandLod),0.12);
+        windows*=(1.0-0.85*slabLine)/(1.0-slabCover);
         vec2 room=floor(grid+0.5);
         float floorId=hash13(vec3(id+51.0,room.y));
         float suite=hash13(vec3(floor(room.x/3.0),room.y,variation*89.0));
         float blind=hash13(vec3(room,variation*131.0));
         float keep=1.0-smoothstep(0.4,1.55,max(foot.x,foot.y));
         float lit=smoothstep(0.61,0.85,suite*0.43+floorId*0.22+blind*0.35+0.13*variation);
-        float lamp=mix(0.118,lit*(0.12+1.35*suite*suite),keep);
+        float lamp=mix(0.118*(0.3+1.4*bandLit),lit*(0.12+1.35*suite*suite),keep);
         vec3 light=mix(gold,vec3(0.59,0.83,1.0),smoothstep(0.61,0.85,floorId+variation*0.14));
         float shade=smoothstep(-0.36,0.09,grid.y-room.y+blind*0.48);
         float activeFloor=smoothstep(-0.051,0.14,sin(iTime*0.19+suite*48.0)+0.91);
@@ -839,7 +861,7 @@ vec3 district(vec3 ro,vec3 rd,vec3 hit,float blur,out float windows){
         emission+=light*windows*0.09*step(0.84,floorId)*activeFloor;
         // Recess, spandrel panel, bronze mullions and slightly bowed insulated glass.
         float reveal=facadeWindowMask(grid,fill+0.17,foot);
-        albedo*=0.31+0.69*fascia;
+        albedo*=(0.31+0.69*fascia)*(1.0-0.6*slabLine);
         albedo*=0.84+0.24*valueNoise(vec2(u*4.0,y*0.56)+id*76.0);
         albedo=mix(albedo,vec3(0.008,0.02,0.033),reveal);
         float grazing=1.0-clamp(dot(-rd,n),0.0,1.0);
@@ -858,6 +880,7 @@ vec3 district(vec3 ro,vec3 rd,vec3 hit,float blur,out float windows){
             emission+=gold*(flutes*0.74*smoothstep(11.0,17.0,y)+ledge*1.45);
             if(y>18.0) {
                 windows=0.0;
+                slabLine=0.0;
                 emission=gold*(0.36+3.8*flutes)*stripe(y-18.67,0.74,px);
             } else {
                 float fins=stripe(abs(u)-0.94,0.034,fp)+stripe(abs(u)-0.56,0.026,fp);
@@ -866,6 +889,7 @@ vec3 district(vec3 ro,vec3 rd,vec3 hit,float blur,out float windows){
         } else {
             if(y>b.x-0.08){
                 windows=0.0;
+                slabLine=0.0;
                 emission=vec3(1.8,0.012,0.004)*smoothstep(0.98,1.08,y-b.x);
             }
             if(variation>0.76)emission+=ledge*gold*0.35;
@@ -1086,7 +1110,8 @@ vec3 district(vec3 ro,vec3 rd,vec3 hit,float blur,out float windows){
 #endif
     float haze=heightFog(ro,rd,hit.x,0.037,0.044);
     vec3 fog=mix(vec3(0.039,0.089,0.162)+vec3(0.48,0.107,0.021)*exp(-9.0*length(rd-CITY_SUN)),citySky(normalize(vec3(rd.x,0.053,rd.z))),smoothstep(25.0,115.0,hit.x));
-    return mix(col,fog,haze*haze*0.98);
+    // Haze would erase the slab lines first. Keep a trace of them in the fogged colour.
+    return mix(col,fog,haze*haze*0.98)*(1.0-0.3*slabLine*haze);
 }
 
 vec3 renderCity(vec2 coord){
